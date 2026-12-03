@@ -256,8 +256,7 @@ async fn redis_response_store(settings: &ResponsesSettings) -> Result<Arc<dyn Re
             anyhow!("the response store's Redis did not answer at start (responses.store.redis)")
         })?;
     tracing::info!(
-        retention_secs = settings.retention.as_secs(),
-        "responses.store is on: responses are kept in Redis, under the account that made them"
+        "responses.store is on: responses are kept in Redis, under the account that made them, for responses.retention"
     );
     Ok(Arc::new(RedisResponseStore::new(
         redis,
