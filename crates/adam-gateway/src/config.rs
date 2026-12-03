@@ -65,7 +65,7 @@ use crate::catalogue::{
 };
 use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
 use crate::gemini::{GeminiSettings, GeminiThinking};
-use crate::provider::{TransportMode, UpstreamWire};
+use crate::provider::{ResponsesEndpoint, TransportMode, UpstreamWire};
 use crate::wire::Wire;
 
 /// The default port.
@@ -733,6 +733,11 @@ pub struct ProviderSection {
     /// The wire it speaks upstream: `responses` (default) or `chat_completions` (DeepInfra, Fireworks,
     /// Together, OpenRouter, llama.cpp, Mistral). The front door stays Responses; the gateway translates.
     pub upstream_wire: Option<UpstreamWire>,
+    /// The optional Responses endpoints a `responses` upstream implements: `input_tokens` and `compact` (default
+    /// none). A listed endpoint is passed through to `{baseUrl}/responses/<endpoint>`; any other is served by the
+    /// gateway (ADR-AG-0001). The other upstream wires ignore it.
+    #[serde(default)]
+    pub supports: Vec<ResponsesEndpoint>,
     /// What differs between Chat Completions providers. Only with `upstreamWire: chat_completions`.
     pub chat: Option<ChatSection>,
     /// What differs per Anthropic provider. Only with `upstreamWire: anthropic_messages`.
@@ -1235,6 +1240,8 @@ pub struct ProviderSettings {
     pub transport: TransportMode,
     /// The wire it speaks upstream.
     pub upstream_wire: UpstreamWire,
+    /// The optional Responses endpoints it implements.
+    pub supports: Vec<ResponsesEndpoint>,
     /// The Chat Completions differences.
     pub chat: ChatFlavour,
     /// The Anthropic differences.
@@ -1391,6 +1398,7 @@ impl Config {
                     read_timeout: Duration::from_secs(provider.read_timeout_secs.unwrap_or(900)),
                     transport: provider.transport.unwrap_or_default(),
                     upstream_wire: provider.upstream_wire.unwrap_or_default(),
+                    supports: provider.supports.clone(),
                     gemini: GeminiSettings {
                         thinking: provider
                             .gemini

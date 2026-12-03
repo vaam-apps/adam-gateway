@@ -129,6 +129,29 @@ async fn responses(
     json_response(StatusCode::OK, &response)
 }
 
+/// `POST /responses/compact`: OpenAI's `CompactedResponse`, as a Responses upstream that implements it answers
+/// (the model `fail-*` is a 429).
+async fn responses_compact(
+    State(stub): State<Arc<Stub>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    let request = record(&stub, "/responses/compact", &headers, &body);
+    if request["model"].as_str().unwrap_or("").starts_with("fail") {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"error": {"message": "slow down", "type": "rate_limit"}}),
+        );
+    }
+    json_response(
+        StatusCode::OK,
+        &json!({"id": "resp_cmp_upstream", "object": "response.compaction", "created_at": 1_790_000_000,
+            "output": [{"type": "compaction", "id": "cmp_upstream", "encrypted_content": "upstream-blob"}],
+            "usage": {"input_tokens": 1200, "input_tokens_details": {"cached_tokens": 200},
+                "output_tokens": 300, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 1500}}),
+    )
+}
+
 /// `POST /chat/completions`: Chat Completions chunks, scripted by the provider's model name. `stream-*` waits for
 /// the test's gate after its first chunk; `think-*` has reasoning; `tools-*` a tool call in pieces; `cut-*` stops
 /// with no finish reason; `error-*` sends an error chunk; `or-*` is OpenRouter-shaped; `fail-*` is a 429.
@@ -600,6 +623,7 @@ pub async fn start_stub() -> (Arc<Stub>, std::net::SocketAddr) {
     let stub = Arc::new(Stub::default());
     let app = Router::new()
         .route("/v1/openai/responses", post(responses).get(ws_responses))
+        .route("/v1/openai/responses/compact", post(responses_compact))
         .route("/v1/openai/chat/completions", post(chat_completions))
         .route("/v1/openai/messages", post(messages))
         .route("/v1/openai/models/{*rest}", post(generate_content))
@@ -680,6 +704,8 @@ pub struct Options {
     pub base_path: adam_service::base_path::BasePath,
     /// The surfaces' prefixes, as `main` applies them (default `/openai/v1`).
     pub surfaces: adam_gateway::api::Surfaces,
+    /// `providers[].supports` of a Responses provider.
+    pub supports: Vec<adam_gateway::provider::ResponsesEndpoint>,
 }
 
 impl Default for Options {
@@ -701,6 +727,7 @@ impl Default for Options {
             catalog: None,
             base_path: adam_service::base_path::BasePath::root(),
             surfaces: adam_gateway::api::Surfaces::default(),
+            supports: Vec::new(),
         }
     }
 }
@@ -717,6 +744,7 @@ pub async fn start(options: Options) -> Harness {
         None => PROVIDER_KEY.to_owned(),
     };
     let base = format!("http://{addr}/v1/openai");
+    let supports = options.supports.clone();
     let sse = |wires: Vec<Wire>, key: String| {
         OpenAiCompatible::new(
             "stub".to_owned(),
@@ -727,6 +755,7 @@ pub async fn start(options: Options) -> Harness {
             Duration::from_secs(10),
         )
         .unwrap()
+        .with_supports(supports.clone())
     };
     let provider: Arc<dyn ModelProvider> = if let Some(settings) = options.gemini {
         Arc::new(

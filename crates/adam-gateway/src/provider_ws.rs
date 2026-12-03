@@ -33,8 +33,8 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::event::{Chunk, Event, decode_responses, kind_of};
 use crate::provider::{
-    ModelProvider, OpenAiCompatible, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest,
-    UpstreamResponse, UpstreamTransport,
+    ModelProvider, OpenAiCompatible, ProviderError, ProviderTarget, ResponsesEndpoint,
+    UpstreamBody, UpstreamRequest, UpstreamResponse, UpstreamTransport,
 };
 use crate::wire::Wire;
 
@@ -349,11 +349,26 @@ impl ModelProvider for OpenAiWebSocket {
         &self.target
     }
 
+    /// An optional endpoint is an HTTP call, so only the SSE fallback can serve it.
+    fn supports(&self, endpoint: ResponsesEndpoint) -> bool {
+        self.fallback
+            .as_ref()
+            .is_some_and(|fallback| fallback.supports(endpoint))
+    }
+
     async fn send(
         &self,
         wire: Wire,
         request: UpstreamRequest,
     ) -> Result<UpstreamResponse, ProviderError> {
+        if request.endpoint.is_some() {
+            return match &self.fallback {
+                Some(fallback) => fallback.send(wire, request).await,
+                None => Err(ProviderError::Unsupported(
+                    "an optional Responses endpoint needs HTTP, and this provider is WebSocket only",
+                )),
+            };
+        }
         match self.call(request.clone()).await {
             Err(ProviderError::UpgradeRefused) if self.fallback.is_some() => {
                 let Some(fallback) = &self.fallback else {
