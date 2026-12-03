@@ -10,7 +10,7 @@ global:
       # so a published chart pulls the image its release published (ADR-0047). A deployment may
       # set another tag; production pins a release (`X.Y.Z`) with its digest.
       repository: "ghcr.io/vaam-apps/adam-gateway"
-      version: "4.0.1" # x-release-please-version
+      version: "4.1.0" # x-release-please-version
       # The image's digest (`sha256:...`), set beside `version` so the pod runs exactly the signed
       # image even if the tag moves. Empty here: release.yml pins it in the published chart only.
       digest: "" # x-release-digest
