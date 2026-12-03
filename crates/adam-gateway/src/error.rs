@@ -437,6 +437,16 @@ impl GatewayError {
     }
 }
 
+impl GatewayError {
+    /// This refusal as an `error` event of the Responses WebSocket mode (ADR-AG-0002): the same status, type, code,
+    /// param and message as the HTTP body it would have been.
+    #[must_use]
+    pub fn ws_event(&self) -> serde_json::Value {
+        let (status, kind, code, param, message) = self.parts();
+        crate::responses_ws::error_event(status.as_u16(), kind, code, &message, param)
+    }
+}
+
 impl IntoResponse for GatewayError {
     fn into_response(self) -> Response {
         let (status, kind, code, param, message) = self.parts();

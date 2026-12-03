@@ -824,3 +824,52 @@ fn the_response_store_is_checked_key_by_key() {
     let lonely = with_responses(dir.path(), "responses:\n  retention: 30d\n");
     assert!(errors_of(&lonely).contains("responses.retention"));
 }
+
+#[test]
+fn the_websocket_limits_have_defaults_and_are_validated() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let config = load(&text).expect("the example is valid");
+    assert_eq!(
+        config.websocket.idle_timeout,
+        std::time::Duration::from_secs(300)
+    );
+    assert_eq!(config.websocket.max_message_bytes, 32 << 20);
+    assert_eq!(
+        config.websocket.max_lifetime,
+        std::time::Duration::from_secs(3600)
+    );
+
+    let set = format!(
+        "{text}\nresponses: {{ websocket: {{ idleTimeout: 90s, maxMessageBytes: 1048576 }} }}\n"
+    );
+    let config = load(&set).unwrap();
+    assert_eq!(
+        config.websocket.idle_timeout,
+        std::time::Duration::from_secs(90)
+    );
+    assert_eq!(config.websocket.max_message_bytes, 1 << 20);
+    let minutes = format!("{text}\nresponses: {{ websocket: {{ idleTimeout: 2m }} }}\n");
+    assert_eq!(
+        load(&minutes).unwrap().websocket.idle_timeout,
+        std::time::Duration::from_secs(120)
+    );
+
+    for (bad, key) in [
+        ("idleTimeout: 0s", "responses.websocket.idleTimeout"),
+        ("idleTimeout: 2h", "responses.websocket.idleTimeout"),
+        ("idleTimeout: 5", "responses.websocket.idleTimeout"),
+        ("idleTimeout: soon", "responses.websocket.idleTimeout"),
+        ("maxMessageBytes: 10", "responses.websocket.maxMessageBytes"),
+        (
+            "maxMessageBytes: 999999999999",
+            "responses.websocket.maxMessageBytes",
+        ),
+    ] {
+        let refused = format!("{text}\nresponses: {{ websocket: {{ {bad} }} }}\n");
+        assert!(errors_of(&refused).contains(key), "{bad}");
+    }
+    // A key that does not exist is refused, not ignored.
+    let unknown = format!("{text}\nresponses: {{ websocket: {{ maxLifetime: 5m }} }}\n");
+    assert!(load(&unknown).is_err());
+}

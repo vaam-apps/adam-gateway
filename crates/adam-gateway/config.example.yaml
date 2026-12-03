@@ -154,6 +154,15 @@ catalog:
 #
 # `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key of one account and prints how many went.
 
+# The Responses API's own settings. `websocket` is OpenAI's WebSocket mode (`responses.connect`): the gateway serves
+# `GET {openai}/responses` with an upgrade itself (ADR-AG-0002). Both keys are optional; the values are the defaults.
+# A socket also lives at most 60 minutes, which is not a setting. Until the deployment's edge routes the upgrade (an edge
+# route and the proxy's WebSocket setting), the mode is reachable only inside the cluster.
+responses:
+  websocket:
+    idleTimeout: 5m          # no frame from the client and no response running for this long closes the socket (1s to 60m)
+    maxMessageBytes: 33554432  # a larger frame is refused (`message_too_large`) and the socket closes (code 1009)
+
 providers:
   - id: deepinfra
     baseUrl: https://api.deepinfra.com/v1/openai

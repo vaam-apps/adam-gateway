@@ -796,6 +796,8 @@ pub struct Options {
     pub surfaces: adam_gateway::api::Surfaces,
     /// `providers[].supports` of a Responses provider.
     pub supports: Vec<adam_gateway::provider::ResponsesEndpoint>,
+    /// The Responses WebSocket mode's limits (`responses.websocket`).
+    pub websocket: adam_gateway::responses_ws::WebsocketSettings,
 }
 
 impl Default for Options {
@@ -819,6 +821,7 @@ impl Default for Options {
             base_path: adam_service::base_path::BasePath::root(),
             surfaces: adam_gateway::api::Surfaces::default(),
             supports: Vec::new(),
+            websocket: adam_gateway::responses_ws::WebsocketSettings::default(),
         }
     }
 }
@@ -940,6 +943,7 @@ pub async fn start(options: Options) -> Harness {
             .usage
             .unwrap_or_else(|| usage.clone() as Arc<dyn UsageSink>),
         telemetry,
+        websocket: options.websocket,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

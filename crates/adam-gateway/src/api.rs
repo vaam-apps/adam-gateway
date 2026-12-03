@@ -67,6 +67,8 @@ pub struct Gateway {
     pub usage: Arc<dyn UsageSink>,
     /// Spans, metrics and logs (GenAI semantic conventions).
     pub telemetry: Telemetry,
+    /// The limits of the Responses WebSocket mode (`responses.websocket`, ADR-AG-0002).
+    pub websocket: crate::responses_ws::WebsocketSettings,
 }
 
 /// Where each provider-compatible surface is served, under the service's base path. Every surface
@@ -140,7 +142,7 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
     Router::new()
         .route("/models", get(list_models))
         .route("/models/{id}", get(get_model))
-        .route("/responses", post(call))
+        .route("/responses", post(call).get(crate::responses_ws::upgrade))
         .route(
             "/responses/input_tokens",
             post(crate::input_tokens::count_input_tokens),
@@ -288,6 +290,19 @@ pub(crate) async fn caller_of(
     }
 }
 
+/// How a call meets the response store (ADR-AG-0001) when one is configured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stateful {
+    /// Not at all: the call neither continues from a stored response nor leaves one.
+    No,
+    /// `previous_response_id` is resolved (a Responses provider that kept the response gets the id as it is) and the
+    /// answer is stored when the create's `store` is not `false`.
+    Yes,
+    /// As [`Stateful::Yes`], but the history always goes into `input` and the id is dropped, so the caller holds the
+    /// whole conversation of the call (the WebSocket mode remembers it for a `store: false` response).
+    EmulateOnly,
+}
+
 /// A call that passed the front steps (caller, model, effort, provider, limits, balance) and is not yet sent.
 pub(crate) struct Admitted {
     caller: Caller,
@@ -312,7 +327,7 @@ pub(crate) async fn forward(
     obs: &mut CallObs,
     build: impl FnOnce() -> Result<Value, GatewayError>,
 ) -> Result<(Answer, Arc<ModelEntry>), GatewayError> {
-    let admitted = admit(gateway, headers, signed, false, build).await?;
+    let admitted = admit(gateway, headers, signed, Stateful::No, build).await?;
     dispatch(gateway, headers, admitted, operation, stream, None, obs).await
 }
 
@@ -324,7 +339,7 @@ pub(crate) async fn admit(
     gateway: &Arc<Gateway>,
     headers: &HeaderMap,
     signed: Option<SignedCall>,
-    stateful: bool,
+    stateful: Stateful,
     build: impl FnOnce() -> Result<Value, GatewayError>,
 ) -> Result<Admitted, GatewayError> {
     let wire = Wire::Responses;
@@ -383,7 +398,9 @@ pub(crate) async fn admit(
     // The response store (ADR-AG-0001): what the create continues from, and what it will leave behind. The history is read
     // before the limits and the balance, so a call to an unknown response costs neither.
     let mut keep = None;
-    if stateful && let Some(store) = &gateway.responses {
+    if stateful != Stateful::No
+        && let Some(store) = &gateway.responses
+    {
         let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
             "the body is not a JSON object",
         ))?;
@@ -403,7 +420,11 @@ pub(crate) async fn admit(
                 &caller,
                 object,
                 &previous,
-                |stored| provider.keeps_responses() && stored.provider == entry.provider,
+                |stored| {
+                    stateful == Stateful::Yes
+                        && provider.keeps_responses()
+                        && stored.provider == entry.provider
+                },
             )
             .await?;
         }
@@ -433,6 +454,13 @@ pub(crate) async fn admit(
         provider,
         keep,
     })
+}
+
+impl Admitted {
+    /// The Responses request as it stands after the front steps (its `model` still the caller's).
+    pub(crate) fn request(&self) -> &Value {
+        &self.request
+    }
 }
 
 /// The provider call and the recorder of [`forward`], for a request that was admitted. `endpoint` is `None` for a
@@ -549,7 +577,10 @@ async fn proxy(
     // `Accept: application/cbor-seq` wins over the body (the owner, 2026-11-30): a caller that asks for
     // the compact stream gets it, so the call goes upstream streamed whatever `stream` says.
     let compact = wants_compact(headers);
-    let admitted = admit(gateway, headers, signed, true, || parse_expanded(&body)).await?;
+    let admitted = admit(gateway, headers, signed, Stateful::Yes, || {
+        parse_expanded(&body)
+    })
+    .await?;
     let (answer, entry) = dispatch(
         gateway,
         headers,
@@ -666,7 +697,10 @@ async fn compact_proxy(
     obs: &mut CallObs,
 ) -> Result<Response, GatewayError> {
     const OPERATION: &str = "compact";
-    let mut admitted = admit(gateway, headers, signed, false, || parse_expanded(body)).await?;
+    let mut admitted = admit(gateway, headers, signed, Stateful::No, || {
+        parse_expanded(body)
+    })
+    .await?;
     let (status, content_type, body) = if admitted.provider.supports(ResponsesEndpoint::Compact) {
         let (answer, _) = dispatch(
             gateway,

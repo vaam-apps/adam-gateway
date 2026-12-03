@@ -26,9 +26,10 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | Works now | Not in this version |
 |---|---|
 | `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Chat Completions and Completions as front doors; files and batches |
-| `POST /openai/v1/responses/compact`, passed through to a provider that declares `compact`, else emulated ([compact](#compact)) | The stored-state endpoints, and `input_tokens` |
+| `POST /openai/v1/responses/compact`, passed through to a provider that declares `compact`, else emulated ([compact](#compact)) | |
 | `POST /anthropic/v1/messages`, JSON and SSE, translated to the Responses request at the edge; Anthropic's error shape | Prompt caching, server tools, structured output and signed thinking on that front door |
 | `POST /openai/v1/responses/input_tokens`: the input tokens of a request, without running the model ([input token counts](#input-token-counts)) | |
+| `GET /openai/v1/responses` with a WebSocket upgrade: OpenAI's WebSocket mode ([below](#the-websocket-mode)) | The edge route and the proxy's WebSocket setting for it (deployment changes) |
 | `/openai/v1/models`, `/openai/v1/models/{id}`, `/anthropic/v1/models`, `/anthropic/v1/models/{id}` | |
 | Identity from the edge's headers: the verified mark and the account header; a request without them is a 401 | The verifier's realtime |
 | A cloud agent's signed call, checked here and billed to its run's account ([signed agents](#signed-agents), off by default) | |
@@ -92,62 +93,21 @@ A deployment adds, in its own configuration repository:
 
 With `budget.openbilling.debit` the gateway takes the balance down: after each metered answer it hands openbilling the call's tokens (`recordRawUsage`), once, off the answer's path, retried while openbilling is down. ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy and the metrics: [DEBIT.md](DEBIT.md).
 
+## The WebSocket mode
+
+`GET /openai/v1/responses` with an upgrade is OpenAI's WebSocket mode (ADR-AG-0002). It runs the same steps as a `POST` create, and continues from the response store when one is configured. Details: [the WebSocket mode](../../docs/websocket-mode.md).
+
 ## Rate limits
 
 `limits` caps each model's calls per window, per person and in total, counted in Redis. **Absent, the gateway limits nothing.** Over a limit: `429` with `Retry-After`; counters unreadable: `503`. Details: rate limits.
 
 ## Input token counts
 
-`POST /openai/v1/responses/input_tokens` takes the body of OpenAI's `responses.input_tokens.count` (`model`, `input`, `instructions`, `tools`, `text`, `reasoning`, `previous_response_id`, `conversation`, `tool_choice`, `parallel_tool_calls`, `truncation`). It answers `{"object": "response.input_tokens", "input_tokens": N}`.
+`POST /openai/v1/responses/input_tokens` counts the input of a create without running the model, passed through to the provider or counted here. Not metered. Details: [input token counts](../../docs/input-tokens.md).
 
-The call needs an identity (401 without) and a model of the catalogue (404 otherwise). It is not metered: it writes no usage event. The per-model rate limits and the balance check do not apply, and it uses up none of the model's rate-limit window.
-
-Who counts depends on the provider:
-
-| Provider | How the count is made |
-|---|---|
-| Responses | Passed through to `POST {baseUrl}/responses/input_tokens` when the provider lists `supports: [input_tokens]`. Otherwise counted here. |
-| Anthropic Messages | The request is translated as a call is and sent to `POST {baseUrl}/messages/count_tokens`. `input_tokens` is mapped back. |
-| Gemini | The request is translated as a call is and sent to `POST {baseUrl}/models/{model}:countTokens` as a `generateContentRequest`. `totalTokens` is mapped back. |
-| Chat Completions | Counted here. |
-
-A provider's own error comes back in OpenAI's error shape, as it does for a model call.
-
-**Counting here.** The gateway uses the tokenizer that the model's catalogue entry names in `countTokenizer` (`o200k_base` or `cl100k_base`), from the `tiktoken-rs` crate, which carries both tables so that nothing is fetched at run time. A model with no `countTokenizer`, whose provider does not count, is refused with 400 `input_tokens_unsupported`, and the message names the model. (`tokenizer` in the same entry is OpenRouter's display field and is unrelated.)
-
-The rules are OpenAI's cookbook rules for chat messages. Each message costs 3 tokens, plus the tokens of its role and of each text in its content. `instructions` is one `system` message. A string `input` is one `user` message. A function call is an `assistant` message of its name and arguments. A function call's output is a `tool` message. Tools and a `json_schema` text format are counted as their compact JSON. The reply adds 3 tokens. Reasoning items count nothing.
-
-**Tolerance.** The local count is an estimate. It is close for text. It is lower than a real call's `usage.input_tokens` by the parts it does not count: `tool_choice`, `reasoning`, `parallel_tool_calls`, `truncation`, and the framing OpenAI adds around tool definitions. Count on a difference of a few tokens for a plain conversation and of a few tens for a request with tools. It is exact only against the cookbook's own formula, which the tests check. A provider's own count (the first three rows) is the provider's figure.
-
-A local count refuses what it cannot count to within that tolerance, with 400 `unsupported_for_model`: images, files and audio parts, `previous_response_id` and `conversation` (the stored conversation is not here), and input items that are not messages, function calls or their outputs.
-
-`providers[].supports` lists the optional Responses endpoints a provider's upstream implements: `input_tokens` and `compact`. The default is none. Only an endpoint a provider lists is called upstream.
 ## Stored responses
 
-`responses.store` (off when absent) keeps each response the gateway answered, so a caller can read it again and continue from it
-(ADR-AG-0001). Without it, `GET`, `DELETE` and `GET …/input_items` of `{openai}/responses/{id}` answer `501`
-`response_store_disabled`, and a create keeps nothing.
-
-- **Where.** `redis: { url: { file }, mode, caFile, keyPrefix, timeoutMs }`, shaped like `limits.redis`, default prefix `gw:responses:`.
-  Or `memory: {}` for tests and one local process: nothing survives a restart and replicas do not share it.
-- **Whose.** Every key carries the account: `{prefix}{account_id}:{response_id}`, and the input items sit in `{…}#input`. The account is
-  the edge's `x-account-id`, or the payer on the signed-agent path. Another account's id is `404` `response_not_found`, never `403`.
-- **How long.** `responses.retention` (`30d` by default) is the TTL of every key. It is personal data: use Redis with TLS and ACLs.
-- **What is kept.** On `POST /responses`, when `store` is not `false`: the final `Response` object as the caller got it (from a JSON
-  answer, or the terminal event of the stream, SSE or compact), the input items (a string `input` is one user message; an item with no
-  `id` gets `msg_…`), `instructions`, the model id and the provider id. The write runs after the answer ends, from its own task. A
-  store that fails is a warning and a metric, never a failed call. No provider key and no request header is stored.
-- **Reads.** `GET {openai}/responses/{id}` (`include[]` is accepted and ignored; `stream=true` is `400` `stream_not_supported` for now).
-  `DELETE` answers `{"id", "object": "response", "deleted": true}`, then asks a provider that keeps Responses state to delete it too
-  (best effort, `llm_response_upstream_delete_failures_total`). `GET …/input_items` takes `after`, `limit` (1 to 100, default 20),
-  `order` (`asc` or `desc`, default `desc`) and `include[]`. A read is not metered, needs the identity a create needs (`401`), and
-  the limits and the balance do not apply to it. A store that does not answer is `503` `response_store_unavailable`.
-- **`previous_response_id`.** With a store, an id the account does not have is `404`. A Responses provider that answered the stored
-  response gets the id as it is. Any other upstream gets the stored input items, the stored output items and the new input in
-  `input`, with the id removed. The earlier `instructions` are not carried over, and reasoning items are dropped. `conversation` and
-  `background` are still refused on a translated upstream. Without a store, nothing changes.
-- **Purge an account.** `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key under the account's prefix (`SCAN`,
-  every primary on a cluster) and prints how many went. It needs a Redis store.
+`responses.store` (off when absent) keeps each response the gateway answered, per account, so a caller can retrieve, delete and list its input items, and continue from it with `previous_response_id` on any upstream. Details: [stored responses](../../docs/response-store.md).
 
 ## Signed agents
 
@@ -172,16 +132,7 @@ Each is a trait with a first adapter and a fake in `testkit`.
 
 ## Compact
 
-`POST {openai}/responses/compact` takes the body of OpenAI's `responses.compact` (`model`, `input`, `instructions`, `previous_response_id`) and answers OpenAI's `CompactedResponse` (`id`, `object: "response.compaction"`, `created_at`, `output`, `usage`). It goes through the same steps as a create: identity (401), model, the model's rate limit, the budget. It writes one usage event, with `operation` `compact`.
-
-Two ways to serve it:
-
-- **Pass through.** A provider with `upstreamWire: responses` and `supports: [compact]` is called at `{baseUrl}/responses/compact`. Its answer comes back as it is, and its usage is metered.
-- **Emulate.** Every other provider gets one non-streamed call to the same model. The call asks for a summary of the input, under a fixed instruction (`SUMMARY_INSTRUCTION` in `compaction.rs`). The `output` of the answer is the user messages of the input as they were, then one `compaction` item: `{"type": "compaction", "id": "cmp_…", "encrypted_content": "agc1.…"}`. The `usage` is the summarising call's.
-
-`encrypted_content` is `agc1.` and the base64url of `{"summary": …}`. It is opaque by contract and not secret: it holds only the caller's own conversation.
-
-On a later create (and a later compact), the gateway turns each of its own `compaction` items in `input` into a `developer` message, `Summary of the earlier conversation:` and the summary, before any provider sees the request. That includes a Responses provider, because no provider can read the gateway's blob. An `agc1.` blob that does not decode is a 400 `invalid_compaction_item`. A `compaction` item that is not the gateway's (OpenAI's own) goes only to a Responses provider. A Chat Completions, Anthropic or Gemini provider answers 400 `compaction_item_unsupported`.
+`POST {openai}/responses/compact` shrinks a conversation into a `compaction` item. A provider that declares `compact` is called as it is. Any other is asked for a summary. Details: [compact](../../docs/compact.md).
 
 ## Telemetry
 
