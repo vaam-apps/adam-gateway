@@ -179,6 +179,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         budget: BudgetGate::new(config.budget_mode, budget, telemetry.clone()),
         usage,
         telemetry,
+        websocket: config.websocket,
     });
     let catalog = config.catalog.clone();
     let base_path = config.base_path.clone();

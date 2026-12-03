@@ -27,6 +27,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 |---|---|
 | `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Chat Completions and Completions as front doors; files and batches |
 | `POST /anthropic/v1/messages`, JSON and SSE, translated to the Responses request at the edge; Anthropic's error shape | Prompt caching, server tools, structured output and signed thinking on that front door |
+| `GET /openai/v1/responses` with a WebSocket upgrade: OpenAI's WebSocket mode ([below](#the-websocket-mode)) | The edge route and the proxy's WebSocket setting for it (deployment changes) |
 | `/openai/v1/models`, `/openai/v1/models/{id}`, `/anthropic/v1/models`, `/anthropic/v1/models/{id}` | |
 | Identity from the edge's headers: the verified mark and the account header; a request without them is a 401 | The verifier's realtime |
 | A cloud agent's signed call, checked here and billed to its run's account ([signed agents](#signed-agents), off by default) | |
@@ -84,6 +85,21 @@ A deployment adds, in its own configuration repository:
 1. `budget.openbilling.url` in the gateway's file: openbilling's in-cluster URL.
 2. openbilling running `auth.mode: headers`, with its default header names `x-account-id` and `x-edge-sub`.
 3. A NetworkPolicy that admits the gateway's pods to openbilling (8080): the gateway's egress and openbilling's ingress.
+
+## The WebSocket mode
+
+`GET {openai}/responses` with an upgrade is OpenAI's WebSocket mode (`responses.connect` in the official SDKs). ADR-AG-0002 is the design.
+
+- **Identity comes first.** The upgrade request carries the edge's stamp (or a signed agent's signature), checked as for `POST`. Without it the answer is a plain `401` in OpenAI's error shape, and there is no upgrade.
+- **A frame is a JSON event.** `{"type": "response.create", ...}` takes the fields of a `POST` create and runs the same way: catalogue, limits, budget, provider call, and one usage event with operation `responses`. `stream` is ignored (it is implicit). `background: true` is refused with the `background_not_supported` event.
+- **The answer is a stream of text frames.** Each is one Responses event as JSON, the same events the SSE answer carries.
+- **One response at a time.** Creates sent while one runs wait and run in order.
+- **Errors are events, and the socket stays open.** A refusal or a provider failure is `{"type": "error", "status", "error": {"type", "code", "message", "param"}}`. The codes the mode adds are `invalid_json`, `unknown_event_type`, `background_not_supported`, `message_too_large` and `websocket_connection_limit_reached`. The others are the codes of `POST` (`model_not_found`, `budget_exhausted`, `rate_limit_exceeded`, ...).
+- **`previous_response_id`.** This socket remembers its last responses (up to 8) and carries the conversation for an id it holds. The memory is dropped with the socket and is never shared. An id it does not hold goes upstream as `POST` sends it.
+- **Limits** (`responses.websocket`, see `config.example.yaml`). `idleTimeout` (default `5m`) closes a socket with no frame from the client and no response running. `maxMessageBytes` (default 32 MiB, the HTTP body limit) refuses a larger frame with `message_too_large` and closes with code 1009. A socket lives at most 60 minutes, then gets `websocket_connection_limit_reached` and closes.
+- **Metrics.** `llm_websocket_opened_total`, `llm_websocket_closed_total` (label `reason`: `client`, `idle`, `lifetime`, `too_large`, `error`) and `llm_websocket_frames_refused_total` (label `reason`). No frame content is ever logged or labelled.
+
+The gateway serves the mode but the edge does not route it yet. Until the deployment's edge route and the proxy's WebSocket setting are in place, the mode is reachable only inside the cluster.
 
 ## Rate limits
 

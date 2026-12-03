@@ -42,6 +42,7 @@ pub mod provider_anthropic;
 pub mod provider_chat;
 pub mod provider_gemini;
 pub mod provider_ws;
+pub mod responses_ws;
 pub mod signed_agents;
 pub mod sse;
 pub mod telemetry;

@@ -62,6 +62,8 @@ pub struct Gateway {
     pub usage: Arc<dyn UsageSink>,
     /// Spans, metrics and logs (GenAI semantic conventions).
     pub telemetry: Telemetry,
+    /// The limits of the Responses WebSocket mode (`responses.websocket`, ADR-AG-0002).
+    pub websocket: crate::responses_ws::WebsocketSettings,
 }
 
 /// Where each provider-compatible surface is served, under the service's base path. Every surface
@@ -135,7 +137,7 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
     Router::new()
         .route("/models", get(list_models))
         .route("/models/{id}", get(get_model))
-        .route("/responses", post(call))
+        .route("/responses", post(call).get(crate::responses_ws::upgrade))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(gateway)
 }

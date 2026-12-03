@@ -104,6 +104,87 @@ pub struct FileConfig {
     /// Where each provider-compatible surface is served, under `listen.basePath`.
     #[serde(default)]
     pub surfaces: SurfacesSection,
+    /// The Responses API's own settings.
+    #[serde(default)]
+    pub responses: ResponsesSection,
+}
+
+/// `responses`: settings of the Responses API (ADR-AG-0001, ADR-AG-0002).
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResponsesSection {
+    /// The WebSocket mode (`GET {openai}/responses` with an upgrade).
+    #[serde(default)]
+    pub websocket: WebsocketSection,
+}
+
+/// `responses.websocket`: the limits of a socket. A socket also lives at most 60 minutes (not a setting).
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WebsocketSection {
+    /// A socket with no frame from the client, and no response running, for this long is closed. A whole number and a
+    /// unit (`ms`, `s`, `m`, `h`): `30s`, `5m`. From 1s to 60m, default `5m`.
+    pub idle_timeout: Option<String>,
+    /// The largest frame, bytes (1024 to 134217728, default 33554432: the HTTP body limit). A larger frame is
+    /// refused with the `message_too_large` event and the socket closes with code 1009.
+    pub max_message_bytes: Option<u64>,
+}
+
+/// A duration written as a whole number and a unit: `ms`, `s`, `m` or `h`.
+fn parse_duration(text: &str) -> Option<Duration> {
+    let digits = text.find(|c: char| !c.is_ascii_digit())?;
+    let (number, unit) = text.split_at(digits);
+    let number: u64 = number.parse().ok()?;
+    match unit {
+        "ms" => Some(Duration::from_millis(number)),
+        "s" => Some(Duration::from_secs(number)),
+        "m" => number.checked_mul(60).map(Duration::from_secs),
+        "h" => number.checked_mul(3600).map(Duration::from_secs),
+        _ => None,
+    }
+}
+
+impl WebsocketSection {
+    /// The rules, under `responses.websocket`.
+    fn rules(&self) -> Vec<FileError> {
+        let mut errors = Vec::new();
+        if let Some(text) = &self.idle_timeout {
+            let in_range = parse_duration(text)
+                .is_some_and(|d| d >= Duration::from_secs(1) && d <= Duration::from_secs(60 * 60));
+            if !in_range {
+                errors.push(FileError::rule(
+                    "responses.websocket.idleTimeout",
+                    "expected a whole number and a unit (ms, s, m, h) from 1s to 60m, such as `5m`",
+                ));
+            }
+        }
+        if let Some(bytes) = self.max_message_bytes
+            && !(1024..=128 << 20).contains(&bytes)
+        {
+            errors.push(FileError::rule(
+                "responses.websocket.maxMessageBytes",
+                "expected a whole number of bytes between 1024 and 134217728",
+            ));
+        }
+        errors
+    }
+
+    /// The settings, with the defaults. Run after the rules, so a value that does not parse is already refused.
+    fn settings(&self) -> crate::responses_ws::WebsocketSettings {
+        let defaults = crate::responses_ws::WebsocketSettings::default();
+        crate::responses_ws::WebsocketSettings {
+            idle_timeout: self
+                .idle_timeout
+                .as_deref()
+                .and_then(parse_duration)
+                .unwrap_or(defaults.idle_timeout),
+            max_message_bytes: self
+                .max_message_bytes
+                .and_then(|bytes| usize::try_from(bytes).ok())
+                .unwrap_or(defaults.max_message_bytes),
+            max_lifetime: defaults.max_lifetime,
+        }
+    }
 }
 
 /// `surfaces`: each provider-compatible surface's prefix. No surface is served at the bare root.
@@ -868,6 +949,7 @@ impl Rules for FileConfig {
             self.listen.base_path.as_deref(),
         ));
         errors.extend(self.surfaces.rules());
+        errors.extend(self.responses.websocket.rules());
         if self.listen.port == Some(0) {
             errors.push(FileError::rule(
                 "listen.port",
@@ -1274,6 +1356,8 @@ pub struct Config {
     pub models: Vec<ModelEntry>,
     /// The answer of `/.well-known/api-catalog` (ADR-0070), built from `catalog`.
     pub catalog: Catalog,
+    /// The Responses WebSocket mode's limits (`responses.websocket`).
+    pub websocket: crate::responses_ws::WebsocketSettings,
 }
 
 fn strings(values: Option<&Vec<String>>) -> Vec<String> {
@@ -1543,6 +1627,7 @@ impl Config {
                 otlp_headers: headers,
             },
             catalog,
+            websocket: file.responses.websocket.settings(),
             providers,
             models: file
                 .models
