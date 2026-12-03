@@ -1,0 +1,2249 @@
+{
+ "test_only": true,
+ "description": "Each case is the headers of one call (base64url COSE_Sign1 messages), the request they cover, what the verifier knows besides (context) and the answer. The reason is for the log, never the response. A case with Prompt-Statement is the cloud path, one with only Prompt-User-Signature the device path, one with only Request-Signature an ordinary call (the context's run_person is its owner).",
+ "config": {
+  "gateway_aud": "https://models.test.invalid",
+  "api_aud": "https://api.test.invalid",
+  "orchestrator_identity": "spiffe://another/ns/another-agentic/sa/orchestrator",
+  "signing_clients": [
+   "another-direct",
+   "another-direct-software",
+   "another-store",
+   "another-web"
+  ],
+  "statement_skew_s": 60,
+  "statement_lifetime_s": 86400,
+  "envelope_window_s": {
+   "before": 300,
+   "after": 60
+  },
+  "device_envelope_lifetime_s": 86400,
+  "turn_window_s": {
+   "before": 300,
+   "after": 60
+  },
+  "crl_max_age_s": 7200,
+  "kid_len": 8,
+  "nonce_len": 8,
+  "use": {
+   "statement": 1,
+   "prompt": 2,
+   "turn": 3,
+   "request": 4
+  },
+  "profile": 1
+ },
+ "key_registry": [
+  {
+   "kid": "4a845c65d8752c6c",
+   "stem": "orchestrator",
+   "chain": [
+    "MIICHTCCAc-gAwIBAgICEAEwBQYDK2VwMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMB4XDTI2MTExODEwMDY0MFoXDTI2MTEyMTEwMDY0MFowQTEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEhMB8GA1UEAwwYb3JjaGVzdHJhdG9yIChURVNUIE9OTFkpMCowBQYDK2VwAyEAd3dR8dHCJICRMXT3QNtQTCCq79GJXJGISlVDz_ufvL2jgdkwgdYwDAYDVR0TAQH_BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwMwYQYDVR0RBFowWIZWdXJuOmFub3RoZXI6dXNlOnN0YXRlbWVudDp3b3JrbG9hZDpzcGlmZmU6Ly9hbm90aGVyL25zL2Fub3RoZXItYWdlbnRpYy9zYS9vcmNoZXN0cmF0b3IwHQYDVR0OBBYEFBzac5Xrp5LIB4EsrvDcxri5eX_AMB8GA1UdIwQYMBaAFMy6NhunkATd4GgSjvapMqRt2Pn-MAUGAytlcANBAKxSyu6_Mwy7ITYYhnvFT0_Qdtud-ZAlL2rJY9zBYLKCP3JUSIIGZX5MKMygNIQLO4rNW-He4l5o7D0mRMJRvAQ",
+    "MIIBrzCCAWGgAwIBAgIBAjAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMCowBQYDK2VwAyEAYOH3y3n-z2PF_bcTOqHsf8ceLE5j0f0PL17LxnfrFkejZjBkMBIGA1UdEwEB_wQIMAYBAf8CAQAwDgYDVR0PAQH_BAQDAgEGMB0GA1UdDgQWBBTMujYbp5AE3eBoEo72qTKkbdj5_jAfBgNVHSMEGDAWgBT9G6OHc2Wfge524NEHmf_HZ8FF1TAFBgMrZXADQQBHZQY2ttDxLOtrQHYLVag3-0Nmr_37WWPH1nAznEnSklQpUsALBanYZQG4Bc-y1RrWBe5FjFN-CqqrS3tKNvUK"
+   ]
+  },
+  {
+   "kid": "121bc572122f7138",
+   "stem": "orchestrator-revoked",
+   "chain": [
+    "MIICJTCCAdegAwIBAgICEAIwBQYDK2VwMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMB4XDTI2MTExODEwMDY0MFoXDTI2MTEyMTEwMDY0MFowSTEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEpMCcGA1UEAwwgb3JjaGVzdHJhdG9yLXJldm9rZWQgKFRFU1QgT05MWSkwKjAFBgMrZXADIQBKb-rGBVL6fvZ79_XvCEFWtBnpf6p4ssp-R1TIAe2hs6OB2TCB1jAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB_wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDAzBhBgNVHREEWjBYhlZ1cm46YW5vdGhlcjp1c2U6c3RhdGVtZW50Ondvcmtsb2FkOnNwaWZmZTovL2Fub3RoZXIvbnMvYW5vdGhlci1hZ2VudGljL3NhL29yY2hlc3RyYXRvcjAdBgNVHQ4EFgQUoFpltlfbke4xPHfbwqe_8TA1DE8wHwYDVR0jBBgwFoAUzLo2G6eQBN3gaBKO9qkypG3Y-f4wBQYDK2VwA0EAyhvuoAdxStEqsofr9MizPWPFXrp2m378V0LB3yhfbG-lZCgwz0sfSpUzgk5bgRY6g-yEu8_MmiXalCSL_Mr8BA",
+    "MIIBrzCCAWGgAwIBAgIBAjAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMCowBQYDK2VwAyEAYOH3y3n-z2PF_bcTOqHsf8ceLE5j0f0PL17LxnfrFkejZjBkMBIGA1UdEwEB_wQIMAYBAf8CAQAwDgYDVR0PAQH_BAQDAgEGMB0GA1UdDgQWBBTMujYbp5AE3eBoEo72qTKkbdj5_jAfBgNVHSMEGDAWgBT9G6OHc2Wfge524NEHmf_HZ8FF1TAFBgMrZXADQQBHZQY2ttDxLOtrQHYLVag3-0Nmr_37WWPH1nAznEnSklQpUsALBanYZQG4Bc-y1RrWBe5FjFN-CqqrS3tKNvUK"
+   ]
+  },
+  {
+   "kid": "8333345f410ce233",
+   "stem": "adam",
+   "chain": [
+    "MIICADCCAbKgAwIBAgICIAEwBQYDK2VwMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMB4XDTI2MTExODEwMDY0MFoXDTI2MTEyMTEwMDY0MFowOTEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEZMBcGA1UEAwwQYWRhbSAoVEVTVCBPTkxZKTAqMAUGAytlcAMhAEvMrPWzPScpziciggcvUR0QHDCIRn_3NM4aAK-jXYyDo4HEMIHBMAwGA1UdEwEB_wQCMAAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMEwGA1UdEQRFMEOGQXVybjphbm90aGVyOnVzZTp0dXJuOnBlcnNvbjp0ZXN0LXBlcnNvbi1hbGljZTphZ2VudDpydW4tdGVzdC0wMDAxMB0GA1UdDgQWBBQwRstXj-iTwDIoNlAirz2GiOY1NDAfBgNVHSMEGDAWgBTMujYbp5AE3eBoEo72qTKkbdj5_jAFBgMrZXADQQCVrNHmK6SRolVM8UEM4-3G-fWu8229h7FZrUE1UE4nUPNOdMIHtvAmZYIF2E2F-qXwshuSJTF9XlWXjhs-3f0M",
+    "MIIBrzCCAWGgAwIBAgIBAjAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMCowBQYDK2VwAyEAYOH3y3n-z2PF_bcTOqHsf8ceLE5j0f0PL17LxnfrFkejZjBkMBIGA1UdEwEB_wQIMAYBAf8CAQAwDgYDVR0PAQH_BAQDAgEGMB0GA1UdDgQWBBTMujYbp5AE3eBoEo72qTKkbdj5_jAfBgNVHSMEGDAWgBT9G6OHc2Wfge524NEHmf_HZ8FF1TAFBgMrZXADQQBHZQY2ttDxLOtrQHYLVag3-0Nmr_37WWPH1nAznEnSklQpUsALBanYZQG4Bc-y1RrWBe5FjFN-CqqrS3tKNvUK"
+   ]
+  },
+  {
+   "kid": "e1bffd122a628d2a",
+   "stem": "adam-revoked",
+   "chain": [
+    "MIICCDCCAbqgAwIBAgICIAIwBQYDK2VwMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMB4XDTI2MTExODEwMDY0MFoXDTI2MTEyMTEwMDY0MFowQTEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEhMB8GA1UEAwwYYWRhbS1yZXZva2VkIChURVNUIE9OTFkpMCowBQYDK2VwAyEAQA0oGnjWur_7KRwHFf2RMtlY7vVOx_SBJqQeiDbAGbWjgcQwgcEwDAYDVR0TAQH_BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwMwTAYDVR0RBEUwQ4ZBdXJuOmFub3RoZXI6dXNlOnR1cm46cGVyc29uOnRlc3QtcGVyc29uLWFsaWNlOmFnZW50OnJ1bi10ZXN0LTAwMDEwHQYDVR0OBBYEFEWisj7xdUS5KOHDDQK5xXmZI3WlMB8GA1UdIwQYMBaAFMy6NhunkATd4GgSjvapMqRt2Pn-MAUGAytlcANBAGKepkVceCJLnLy1M8dyZqBouvQODnadWxvztrXQLHXEXGms0upR9OS97Fn3fKR8sm6IQ9HvJ_BEVyAP8DEqdg8",
+    "MIIBrzCCAWGgAwIBAgIBAjAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMCowBQYDK2VwAyEAYOH3y3n-z2PF_bcTOqHsf8ceLE5j0f0PL17LxnfrFkejZjBkMBIGA1UdEwEB_wQIMAYBAf8CAQAwDgYDVR0PAQH_BAQDAgEGMB0GA1UdDgQWBBTMujYbp5AE3eBoEo72qTKkbdj5_jAfBgNVHSMEGDAWgBT9G6OHc2Wfge524NEHmf_HZ8FF1TAFBgMrZXADQQBHZQY2ttDxLOtrQHYLVag3-0Nmr_37WWPH1nAznEnSklQpUsALBanYZQG4Bc-y1RrWBe5FjFN-CqqrS3tKNvUK"
+   ]
+  },
+  {
+   "kid": "2e54dc8bbf8ac4bc",
+   "stem": "adam-run-2",
+   "chain": [
+    "MIICBjCCAbigAwIBAgICIAMwBQYDK2VwMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMB4XDTI2MTExODEwMDY0MFoXDTI2MTEyMTEwMDY0MFowPzEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEfMB0GA1UEAwwWYWRhbS1ydW4tMiAoVEVTVCBPTkxZKTAqMAUGAytlcAMhAEvMrPWzPScpziciggcvUR0QHDCIRn_3NM4aAK-jXYyDo4HEMIHBMAwGA1UdEwEB_wQCMAAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMEwGA1UdEQRFMEOGQXVybjphbm90aGVyOnVzZTp0dXJuOnBlcnNvbjp0ZXN0LXBlcnNvbi1hbGljZTphZ2VudDpydW4tdGVzdC0wMDAyMB0GA1UdDgQWBBQwRstXj-iTwDIoNlAirz2GiOY1NDAfBgNVHSMEGDAWgBTMujYbp5AE3eBoEo72qTKkbdj5_jAFBgMrZXADQQBMo2-0VFQcafaMh5KJxjkW8uCPleJQK4ATSUOuqP9w3Fmfatb0ZZ4Em2yczUmuVB6EXAutDmzJKj3dtIHAHW4D",
+    "MIIBrzCCAWGgAwIBAgIBAjAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMCowBQYDK2VwAyEAYOH3y3n-z2PF_bcTOqHsf8ceLE5j0f0PL17LxnfrFkejZjBkMBIGA1UdEwEB_wQIMAYBAf8CAQAwDgYDVR0PAQH_BAQDAgEGMB0GA1UdDgQWBBTMujYbp5AE3eBoEo72qTKkbdj5_jAfBgNVHSMEGDAWgBT9G6OHc2Wfge524NEHmf_HZ8FF1TAFBgMrZXADQQBHZQY2ttDxLOtrQHYLVag3-0Nmr_37WWPH1nAznEnSklQpUsALBanYZQG4Bc-y1RrWBe5FjFN-CqqrS3tKNvUK"
+   ]
+  },
+  {
+   "kid": "b4e5e455109c9f0f",
+   "stem": "person-ed25519",
+   "chain": [
+    "MIICEDCCAcKgAwIBAgICMAEwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBDMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSMwIQYDVQQDDBpwZXJzb24tZWQyNTUxOSAoVEVTVCBPTkxZKTAqMAUGAytlcAMhANdamAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1Eao4HLMIHIMAwGA1UdEwEB_wQCMAAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMFMGA1UdEQRMMEqGSHVybjphbm90aGVyOnVzZTpwcm9tcHQ6cGVyc29uOnRlc3QtcGVyc29uLWFsaWNlOmRlc2t0b3A6ZGV2LXRlc3QtZWQyNTUxOTAdBgNVHQ4EFgQUWyeqVYkXl3DkdXWxYqHe2XuL_G0wHwYDVR0jBBgwFoAUyRxkhfv3GFXN4ca7cgaHcuw1dgswBQYDK2VwA0EAtz93zJPv3nbQ2j_qdm6T2wqIslBLFbg-48sRY1Xb8qqsf_HqfMzvGagw5SLpY7WAkswmMUfNnvJqdVwBYGoTBA",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "e5f7373473c0a20d",
+   "stem": "person-p256",
+   "chain": [
+    "MIICNzCCAemgAwIBAgICMAIwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBAMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSAwHgYDVQQDDBdwZXJzb24tcDI1NiAoVEVTVCBPTkxZKTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABHyRMvJcRNYLMwhOW6xuSyqYaVjseXHJZYzimcbfWj9RktN8WSQwnNWnpRo-pcrqB0v0wK47qlzXaRlhgZvMiyejgcYwgcMwDAYDVR0TAQH_BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwMwTgYDVR0RBEcwRYZDdXJuOmFub3RoZXI6dXNlOnByb21wdDpwZXJzb246dGVzdC1wZXJzb24tYWxpY2U6cGhvbmU6ZGV2LXRlc3QtcDI1NjAdBgNVHQ4EFgQUXad_RBjl2ZKsdWMM42i5NCPjgOIwHwYDVR0jBBgwFoAUyRxkhfv3GFXN4ca7cgaHcuw1dgswBQYDK2VwA0EAqsjGFRHQ7uKgAHt939gKqBNL2TeU55ipGX19DL9PIZvAIftny-Ao3bqZf44o63vQO8aLGsUj83-9VCp2-i_oDA",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "a8d2d604702aa30c",
+   "stem": "device-turn",
+   "chain": [
+    "MIICCzCCAb2gAwIBAgICMAMwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBAMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSAwHgYDVQQDDBdkZXZpY2UtdHVybiAoVEVTVCBPTkxZKTAqMAUGAytlcAMhAFIOlanF2b68AH8R46bTlf8cgmEdJd3d-5VyvWxgbnXzo4HJMIHGMAwGA1UdEwEB_wQCMAAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMFEGA1UdEQRKMEiGRnVybjphbm90aGVyOnVzZTp0dXJuOnBlcnNvbjp0ZXN0LXBlcnNvbi1hbGljZTpkZXNrdG9wOmRldi10ZXN0LWVkMjU1MTkwHQYDVR0OBBYEFJAVkCk7QqCENxQLLKeUUouZtPQIMB8GA1UdIwQYMBaAFMkcZIX79xhVzeHGu3IGh3LsNXYLMAUGAytlcANBAHafqw9EXETBqaFrjqKUf7itpOm82KfmAM4E2GgGGsssLgSCI5yco65UMUmuhFcWOj2sr9pkuGamvGZuZY3ZxQM",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "3bb26a6f5ccfefb7",
+   "stem": "device-revoked",
+   "chain": [
+    "MIICDjCCAcCgAwIBAgICMAQwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBDMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSMwIQYDVQQDDBpkZXZpY2UtcmV2b2tlZCAoVEVTVCBPTkxZKTAqMAUGAytlcAMhAJhHePkA9nSN-P5Pun7tELcqXUMPj0tqozEjXA_c34qbo4HJMIHGMAwGA1UdEwEB_wQCMAAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMFEGA1UdEQRKMEiGRnVybjphbm90aGVyOnVzZTpwcm9tcHQ6cGVyc29uOnRlc3QtcGVyc29uLWFsaWNlOnBob25lOmRldi10ZXN0LXJldm9rZWQwHQYDVR0OBBYEFJ1KbUdtKR85Zw_tr3OviKm8JV88MB8GA1UdIwQYMBaAFMkcZIX79xhVzeHGu3IGh3LsNXYLMAUGAytlcANBAA_5H3ojdskoVf-F6Q1iENPjUILOx0HV3ogQcI3IbENYDs72w7-KgoNzsWsE_Fo8SXzoQwFYUVRidQtzDkofkQw",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "3c62e08d2dc79f13",
+   "stem": "device-expired",
+   "chain": [
+    "MIICDjCCAcCgAwIBAgICMAUwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTExMTAwNjQwWhcNMjYxMTE4MTEwNTQwWjBDMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSMwIQYDVQQDDBpkZXZpY2UtZXhwaXJlZCAoVEVTVCBPTkxZKTAqMAUGAytlcAMhAHHIRpwTHgFK1L0p21h0mq-VzDQNFlkhueD7YAnFCJelo4HJMIHGMAwGA1UdEwEB_wQCMAAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMFEGA1UdEQRKMEiGRnVybjphbm90aGVyOnVzZTpwcm9tcHQ6cGVyc29uOnRlc3QtcGVyc29uLWFsaWNlOnBob25lOmRldi10ZXN0LWV4cGlyZWQwHQYDVR0OBBYEFC44yy36gFyIoAHfLo05YoqQElnpMB8GA1UdIwQYMBaAFMkcZIX79xhVzeHGu3IGh3LsNXYLMAUGAytlcANBAPgZ5YXWHmZ9J4g1U2hPLkJAzAiBoapdUA7MfLj9ONig6Ar136L2lw5DvJ5pz93wcyFPX-1-oHcIMB-WwWXBYgM",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "14fbc07a8cb9e9ad",
+   "stem": "orchestrator-wrong-ca",
+   "chain": [
+    "MIICJTCCAdegAwIBAgICMAcwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBKMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSowKAYDVQQDDCFvcmNoZXN0cmF0b3Itd3JvbmctY2EgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCXNF1yuIKpqSiziceozq0dmQDhmar-RXOOgpd3aFw-RKOB2TCB1jAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB_wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDAzBhBgNVHREEWjBYhlZ1cm46YW5vdGhlcjp1c2U6c3RhdGVtZW50Ondvcmtsb2FkOnNwaWZmZTovL2Fub3RoZXIvbnMvYW5vdGhlci1hZ2VudGljL3NhL29yY2hlc3RyYXRvcjAdBgNVHQ4EFgQU1mFXQSp4pYsVhddtoN4DAGBCN8IwHwYDVR0jBBgwFoAUyRxkhfv3GFXN4ca7cgaHcuw1dgswBQYDK2VwA0EALWRwavCPMjqQ6S-NXAEXCtMDi7Vdf0RH7nV_r-p4uEtqtAwR6tGJ03rApyJUajuK157HvmVvVkHllQLkmJFrBw",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "9cd4133975048d75",
+   "stem": "person-web",
+   "chain": [
+    "MIICMzCCAeWgAwIBAgICMAgwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjA_MRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMR8wHQYDVQQDDBZwZXJzb24td2ViIChURVNUIE9OTFkpMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtgPtxdvrXDN_gOtIMOoa4uYRPUOJGxIwIg9m5udUienLnKsIGv46fXqUnJ42A7zGXDIZPyLIbyg6ZNeC2s2rOqOBwzCBwDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB_wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDAzBLBgNVHREERDBChkB1cm46YW5vdGhlcjp1c2U6cHJvbXB0OnBlcnNvbjp0ZXN0LXBlcnNvbi1hbGljZTp3ZWI6ZGV2LXRlc3Qtd2ViMB0GA1UdDgQWBBQ44n2mhVfmFfN9VU9CQxBhI25XyzAfBgNVHSMEGDAWgBTJHGSF-_cYVc3hxrtyBody7DV2CzAFBgMrZXADQQAcJom68v86JA3QkpFNfFUpiA0GTUFbxySv-1vIWCgKiUYw36ePdBKAjzl-iicTjlTB1Up2D5UDGT2d6fe2w1IA",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "0420ed55ffa9503c",
+   "stem": "person-web-ed25519",
+   "chain": [
+    "MIICFDCCAcagAwIBAgICMAkwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBHMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMScwJQYDVQQDDB5wZXJzb24td2ViLWVkMjU1MTkgKFRFU1QgT05MWSkwKjAFBgMrZXADIQBA42-h96GiADm6QFxWw0iDc0Z7h8fbBXGSmkFvS303eqOByzCByDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB_wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDAzBTBgNVHREETDBKhkh1cm46YW5vdGhlcjp1c2U6cHJvbXB0OnBlcnNvbjp0ZXN0LXBlcnNvbi1hbGljZTp3ZWI6ZGV2LXRlc3Qtd2ViLWVkMjU1MTkwHQYDVR0OBBYEFEWrcNJRZIKJmjBe9K8yAHRbGtBAMB8GA1UdIwQYMBaAFMkcZIX79xhVzeHGu3IGh3LsNXYLMAUGAytlcANBAJHF4j78_JH-9E7KZXbXsNDYFgrqdkEGLIq21cAqDQCADh2jeYXwxxGPu6R1beqj04akqGQDLgrtff72nIAjJw8",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "ad0e80f17fddd88e",
+   "stem": "request-ed25519",
+   "chain": [
+    "MIICDzCCAcGgAwIBAgICMBAwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBEMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSQwIgYDVQQDDBtyZXF1ZXN0LWVkMjU1MTkgKFRFU1QgT05MWSkwKjAFBgMrZXADIQBHASGJm0Sz1OGkYzGuBvqEfvBOd_9jNc4ARsjJW7Kr5qOByTCBxjAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB_wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDAzBRBgNVHREESjBIhkZ1cm46YW5vdGhlcjp1c2U6cmVxdWVzdDpwZXJzb246dGVzdC1wZXJzb24tYWxpY2U6cGhvbmU6ZGV2LXRlc3QtcmVxLWVkMB0GA1UdDgQWBBRVi6yOkxS7c6eEgwmIQ1qDK2H3aDAfBgNVHSMEGDAWgBTJHGSF-_cYVc3hxrtyBody7DV2CzAFBgMrZXADQQBvm5MBTCsHtegJqydwB4Z9LoNTbmnHT0DIKcaRjUSAQLri_PB1Q9Ux4IPrAfRKdNLszIFIAmzi7DmEEvUIiEoJ",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "5e7b544df881e3eb",
+   "stem": "request-p256",
+   "chain": [
+    "MIICPTCCAe-gAwIBAgICMBEwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBBMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSEwHwYDVQQDDBhyZXF1ZXN0LXAyNTYgKFRFU1QgT05MWSkwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASVSCDPZe4cBU9RBePokdYEhZ7H1F0pE4Ibt9eA7C8JLd1Wx6s8BGJQs48Qtfx3unJFVKiLu6spva9LAZu7CNYMo4HLMIHIMAwGA1UdEwEB_wQCMAAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMFMGA1UdEQRMMEqGSHVybjphbm90aGVyOnVzZTpyZXF1ZXN0OnBlcnNvbjp0ZXN0LXBlcnNvbi1hbGljZTpwaG9uZTpkZXYtdGVzdC1yZXEtcDI1NjAdBgNVHQ4EFgQU2OuzB17xeRv37e7vaA1i0bgkc_YwHwYDVR0jBBgwFoAUyRxkhfv3GFXN4ca7cgaHcuw1dgswBQYDK2VwA0EAPSRB7RB2hiAcjVVGTA5ex4yuAX5kCgSZENxzREK0rCr3lvklKFlCy0oSTiR-zzi70I1YFWTfqx_DUqNyxWwpAQ",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "ba5344a5b99dc5db",
+   "stem": "request-two-uses",
+   "chain": [
+    "MIICVDCCAgagAwIBAgICMBIwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBFMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSUwIwYDVQQDDBxyZXF1ZXN0LXR3by11c2VzIChURVNUIE9OTFkpMCowBQYDK2VwAyEARwEhiZtEs9ThpGMxrgb6hH7wTnf_YzXOAEbIyVuyq-ajggEMMIIBCDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB_wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDAzCBkgYDVR0RBIGKMIGHhkN1cm46YW5vdGhlcjp1c2U6cmVxdWVzdDpwZXJzb246dGVzdC1wZXJzb24tYWxpY2U6cGhvbmU6ZGV2LXRlc3QtdHdvhkB1cm46YW5vdGhlcjp1c2U6dHVybjpwZXJzb246dGVzdC1wZXJzb24tYWxpY2U6cGhvbmU6ZGV2LXRlc3QtdHdvMB0GA1UdDgQWBBRVi6yOkxS7c6eEgwmIQ1qDK2H3aDAfBgNVHSMEGDAWgBTJHGSF-_cYVc3hxrtyBody7DV2CzAFBgMrZXADQQDfDGGxscIKqcieqVoXyEJADtUsDvdb5WexxrWbv_7Tg4bZpYiHGmJOQUvpW_JfPHF2z7qSb7stAQH2C_0C2K8M",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  },
+  {
+   "kid": "2ed8ea8204909c95",
+   "stem": "request-old-san",
+   "chain": [
+    "MIICADCCAbKgAwIBAgICMBMwBQYDK2VwMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwHhcNMjYxMTE4MTAwNjQwWhcNMjYxMTI1MTAwNjQwWjBEMRwwGgYDVQQKDBNBbm90aGVyIChURVNUIE9OTFkpMSQwIgYDVQQDDBtyZXF1ZXN0LW9sZC1zYW4gKFRFU1QgT05MWSkwKjAFBgMrZXADIQBHASGJm0Sz1OGkYzGuBvqEfvBOd_9jNc4ARsjJW7Kr5qOBujCBtzAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB_wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDAzBCBgNVHREEOzA5hjd1cm46YW5vdGhlcjpwZXJzb246dGVzdC1wZXJzb24tYWxpY2U6cGhvbmU6ZGV2LXRlc3Qtb2xkMB0GA1UdDgQWBBRVi6yOkxS7c6eEgwmIQ1qDK2H3aDAfBgNVHSMEGDAWgBTJHGSF-_cYVc3hxrtyBody7DV2CzAFBgMrZXADQQBJZWZk9UPYAxk5EGdvcriWQt_ybWX_OHxwaN73bCkbdD6Qab854Ys5CGmZeGe9SSRzlog_-p3Y1Xnc_0edVYwJ",
+    "MIIBrjCCAWCgAwIBAgIBAzAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFExHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMTAvBgNVBAMMKEFub3RoZXIgZGV2aWNlcyBpbnRlcm1lZGlhdGUgKFRFU1QgT05MWSkwKjAFBgMrZXADIQCA8gitLmgGkGv8lKqge3xpXczlSQXRi7NHeooXxK4Ng6NmMGQwEgYDVR0TAQH_BAgwBgEB_wIBADAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFMkcZIX79xhVzeHGu3IGh3LsNXYLMB8GA1UdIwQYMBaAFP0bo4dzZZ-B7nbg0QeZ_8dnwUXVMAUGAytlcANBABRcpq8YmpUEITig65NGidiCyHh0BVu5VJ019rOdcCwZZwpAatp44I_WOOO6AYaFyBCpHXwGtGFZ-DbhIAngCAs"
+   ]
+  }
+ ],
+ "cases": [
+  {
+   "id": "C1",
+   "description": "An honest cloud call: the orchestrator's statement, the person's Ed25519 envelope, cloud adam's turn signature.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "C2",
+   "description": "The same with a phone's ES256 envelope. Verify it, never compare its bytes.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIkZZmSPgMwnegWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIO_WTTfu0CBq0VAmgw3TzSvhfCWx8h9TGOYG-mslp2XTZGNoYXRYQM0m5Gzv1qBbEirA2vaIteaj1tC3GMZdPFLwQzEsvvN6wYh0fTcIvX8YZ7Xs5DYmQxTNorFxjeI-jy4v995IAgg",
+    "Prompt-User-Signature": "hFgdogRI5fc3NHPAog0PogYaav2GuwdI4SeyK0Sa6x2gWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA6stqpB78E3zeVjkqOn7mg_AKC8sxOBOBChFrbJiT9EIUMcTXeuqIGEOqIbiYmp8GYJCBbWe1SFJ0rNf2ut7XAg",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdIzDHfGLV2yWCg9lhA-0nzWPjt2LAzdVihm75D59T9IFumEsCxNZU6BBZe-UwGpS0-sjLAE-OyfOooxf1PilujHhHsK_7vHqbfDaURBA"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "C3",
+   "description": "A web browser's envelope: a P-256 key under a certificate of kind web, the statement's client another-web.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdI6iUwTjTwdBqgWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIP12cNcRvDQVdmDtdnRVi1M6SChZr_C6_Zrh1WWGfeCvZGNoYXRYQNGQqmpKTVKFAoH3vsAz_NCcnSn4Kpx39fmlrPK8SZ5AXPSJs7v9USn7nquiPGwon2XA6ulogjZyDFU5bingSwE",
+    "Prompt-User-Signature": "hFgdogRInNQTOXUEjXUPogYaav2GuwdIBbbrIKk8M4GgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhAtAb1kuQIiHC2vH2SZG8MKV6LPLcMPs3s4JG7ul1vgKmnyFfFeEmPHibKsIxCF0h0sjNIrBG4cm-krbTY5zk1Rw",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdISxOJYdkzLGGg9lhAcuWm_Jkf7h1N9Kkg9rSb6uXsSpbBLbn69k4BSNtfqocVWYZ8pOKsIjx1Rpkm9--C3FKn1FscYFGtiKfe-AKBDg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-web",
+    "seen": []
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "D1",
+   "description": "An honest device call: the envelope for the gateway and the desktop's own turn signature.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2I-gdItPk2i3m91HegWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhA_ex0UZRaf-lU9ag5jod6cL0LsizvCYkw2Uvq4pn05wagywU6rWR1F2Dj6NnUhSikgYRRO_Qo7fHjb0MtBwnFBA",
+    "Turn-Signature": "hFgdogRIqNLWBHAqowwPogYaav2JFwdIHUUxtLnRBSmg9lhAJscMV2Shaby-yq0dSkhj7AwI-J2H1gK1PHfxzKl-YOhT07qRj0-ATDiXawFxA3ENQhsJqQ4OCYPPOHikt624Ag"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "D2",
+   "description": "The same with a phone's ES256 envelope.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRI5fc3NHPAog0PogYaav2I-gdIctJEsltHZCOgWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhAb0gT-E6ZGWoVBi3gxoXplAwtZ_HXzEV32OEKwA3Al5bmAKQltBCFyE4OCByuZlAlBTndEbZwea_LssS0DE_EyQ",
+    "Turn-Signature": "hFgdogRIqNLWBHAqowwPogYaav2JFwdIn32Rxg1LJbGg9lhA5zqDAsGNCk5aauk1-V9bXqH9FOUGU4-z2EE4GTmHUW2nQExg3SkJfayBakYv1y5zrwbk2W9d0F-bd3NYqjK3BA"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "Q1",
+   "description": "An ordinary call's request signature, Ed25519.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIPWfzrYlbs6Wg9lhAu9HJfWIQ-nI-DmH5Nh16tBIfonviV9Rlx4lVIPHE8G149BukSPhGctv0uIdcptAIQnALnc0Ag6AbaLBpRU_DDQ"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "Q2",
+   "description": "The same with a P-256 request key.",
+   "headers": {
+    "Request-Signature": "hFgdogRIXntUTfiB4-sPogYaav2JFQdIr-saDHdWE5Kg9lhAjZquEGvCuZXfhjvqeHYKotEm1MM2ojLY8czNlajqufYcWg2b3ogJ-zcIrGOLPxF85UlNFW3LxGAkSET23Qll8Q"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "N1",
+   "description": "A bit of the turn signature flipped.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCw"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N2",
+   "description": "A bit of the statement's signature flipped.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvAw",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N3",
+   "description": "A bit of the envelope's signature flipped after the statement was made: the statement's hash of the envelope no longer matches.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBA",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "mismatch"
+   }
+  },
+  {
+   "id": "N3b",
+   "description": "The statement vouches for an envelope whose signature has a flipped bit: the envelope's own signature fails.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIF2TmUW5klUygsLR7z8VNwqvMkGszW9nAHs88s5wc041ZGNoYXRYQMMZtaakLIWVghazy7J6ruRnjPkJb6KENZM-EaD7JngohqeEMWFjqE7ZXjMVVgHGIZ_xFB-mU4Kvov0P64XBKwI",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBA",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N4",
+   "description": "The body changed after the turn was signed.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":false}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N5",
+   "description": "Another path.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/responses",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N6",
+   "description": "Another method.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N7",
+   "description": "A query the signature does not cover.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": "a=1",
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N8",
+   "description": "The call is run 2 and the turn leaf names run 1.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0002",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "N9",
+   "description": "The turn signature binds another prompt `jti`.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhABNi3m3-rkLS3Sugmb8uCC6Gtc4geLspQ7LXi0gGoV6bidS8xr9gNcR3XR2oTF0UjCZEsGLol7C9Hvf6srkqbCQ"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N10",
+   "description": "The statement holds a hash that is not the envelope's.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIEXnpxOe7m6Kv_aPEYIWZ_GeEM1-1p9DHVQY2wTl-92XZGNoYXRYQOon7Fy6Oy86A86RBelfemmEmLRXwCZ3JBEUGkTQlgzmkElAhlAHirPfGbF799AlxNWxERBK5eSV4V5T8jQOHQY",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "mismatch"
+   }
+  },
+  {
+   "id": "N11",
+   "description": "A signing client's statement with no envelope.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWGCHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3P2ZGNoYXRYQHEvU6bQk72BnGPXhJ6T4WWY6vIIkA7aR28Hfpykcvi7crEPo2fTnHSmzlY7BS7Vp9QOayDEj_CXGlLoLWtP2Q8",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "missing"
+   }
+  },
+  {
+   "id": "N12",
+   "description": "The statement is signed for another audience.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQNyF11XtiFg4wLXI1c9eYowEcpUm2xO2IC1xwFTKvCpHeFK1XvgtUQeKDg2uBVq-w6O7VFP3VSz1IDydmwlDnAE",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N13",
+   "description": "The statement names another person than the run's.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQKF_8iLbdoazQPhW7SgRUbY-s2z66s7RYRlKT7JAuZaOFyFqaGH_KOg7GsGU2klKRhk8VW1T7cyN35eTPz866QE",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N14",
+   "description": "The statement names another client than the token's.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQL7WbO9Y4j84nncDCBL2PyVYmo53ReY9zb-72-8uyqkZzGdBfOFSOs9Dia7of2s87YHsEY5qH_4OalXNybKWUAw",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N15",
+   "description": "The envelope is signed for the gateway: the cloud path wants the API origin.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIDAa-ZQPjxlBXY7xQkRTJItXv3DhEehNcBwlBhhdDsHiZGNoYXRYQIFmyUCtgeJ4hQfli2ZlfkbN_NRHZ7pxf5xvkubzks58VFNvwhkdAXdzwA72Zk_NIKMvh_TSfNnb9MNrqySFCwc",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA0HTMWwmwb9CS2-NP4VD2_bAt2jY5ExE8BiH35BItpAl7ven3MQkfNulzwduACj6ZoGQ0fMpDpDzAAjT5IYwRAQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "N16",
+   "description": "The statement is older than 24 hours.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav7opwdITBWeAjR0sIGg9lhAtD67oN-w6Urk2Kaoxs2o_yqZBKEK5YMVmxRbZAWG_KlMrjF41CAveCgosssInvHRikW9omGUt0drFqUVWiQcCw"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795090600,
+    "crl_fetched_at": 1795088800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "expired"
+   }
+  },
+  {
+   "id": "N17",
+   "description": "The envelope is more than 300 seconds before the statement.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIAWDSaYWXWTTSuNfcfbw1fQcWZxPla05gdz96C8Ys5uWZGNoYXRYQAW8D917Vi6e_Hj-7lRtHztmojvyt5LUsvc0hk0gigYnwtwrsO-m8Z0TB2bAyWPAAZ2IyV9tZl013u83a-CeDQ8",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2FkwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhAgDv1P43qj19mfsdI-lecSbsGCE2tTq7CIxNNPPvxCh99HHcyC89guoAnlqQ8u6kcN4hVW1OeSzPWDiT15RFGAg",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "expired"
+   }
+  },
+  {
+   "id": "N18",
+   "description": "The turn signature is 301 seconds old.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2H6wdITBWeAjR0sIGg9lhALYMeCEep-ikuj5CDQ6_uuJIO5a8ywWTwKahGSq4JcSJEoG9toCkdK6RaLBmpGQrRQ1__3WMLEqrLlIo3ly9UDA"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "expired"
+   }
+  },
+  {
+   "id": "N19",
+   "description": "The statement is signed by a revoked leaf.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRIEhvFchIvcTgPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQGtcvCT70XamtQ8_9s7zSA7Z9MqNYL6e4ko35up-nBBarHc9T8df0wVIBs__4kX3r1Q3Ynt48rqzls9iun7S5Q0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "revoked"
+   }
+  },
+  {
+   "id": "N20",
+   "description": "The statement is signed by a leaf nobody registered.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRIISvhUOKs_rAPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQBV_GtpYIKF9peTMdQ4SX1V0EKxrKPd4fVV4fOW3c5DgPKD5yU0YFqML0hFthItTwmQJWe3Rgkxl5cTWf8C1igo",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "unknown_key"
+   }
+  },
+  {
+   "id": "N21",
+   "description": "The statement's leaf has the orchestrator's identity and was issued by the devices intermediate.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRIFPvAeoy56a0PogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQEaSRS6jFYEGOaNCKKMdenZQn3GDpa7irXqxIUqR6sKVsqM57Kg1yA1BDP__aPL02H5zGGzaNwXAm7XXdrsbfAA",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "N22",
+   "description": "The turn signature is made by the orchestrator's key: a statement key is not a turn key.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRISoRcZdh1LGwPogYaav2JFwdITBWeAjR0sIGg9lhA7sQoMKsH207KTfpiggqT8MEAFPoJPos-1mcyOXTfMNIRiTP1-gmFaRiGkrpavxxWxLwnud42f8dSTeiCn1CZCQ"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "N35",
+   "description": "The turn signature is made by the leaf of another run of the same person.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRILlTci7-KxLwPogYaav2JFwdITBWeAjR0sIGg9lhA25akYW1xTP8fLeGoDQj5OFTJU32zawFZPviNjUq9jtGfJFd3Bg8ogkwM8jj8juOLer8FTq1o31paMweGD78qAA"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "N23",
+   "description": "The turn signature is made by a revoked cloud adam leaf.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRI4b_9EipijSoPogYaav2JFwdITBWeAjR0sIGg9lhANQeGoIn0RKFUIToI43CUzySos0Xipw17VRgUJ5xt_Mxr0ldTzc1V0VslG_mEnM3x3OUL4SwUhOTLjSKGckItDg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "revoked"
+   }
+  },
+  {
+   "id": "N24",
+   "description": "The envelope is signed by a prompt key of a person who is not the run's (the web leaf with an Ed25519 key).",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYILya5BnSWwG6LdT4-roGNPdV50kh78JpXIlQDiM_j0C0ZGNoYXRYQJVkJWCj4mFtjEbG4yRXxe8m_cGzXFEHUm2WX_wNXCTxFuaBX7ghpfhHsgM3ua_7Ny4v_Kv0tsobTzDVk8C6fg4",
+    "Prompt-User-Signature": "hFgdogRIBCDtVf-pUDwPogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhAdUuntRr5IQx043UlND6CzfGrDOKktq2lsmF8VOVzNRdfF8wqIhKA5IxRHTuQJohHtUcNjyr61PTo0IhxwHgpDg",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "N25",
+   "description": "The envelope's leaf is past its seven days.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIMvOVJlTmb7au6l4RlQq-oOuz5FYoFpfI7Ep89lQOS3XZGNoYXRYQN0YFpGby1Lg-LYqbR6eNK0xbKs6wG7A-MH4C9aRuTMF3DtvfGc0brMWcgFwQLXokA9tRTtlyrVAeaUMSFuf-Aw",
+    "Prompt-User-Signature": "hFgdogRIPGLgjS3HnxMPogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhAwpsnIvY-2vHHn96iC2aalGSzATYRqVMWlVfjIDWizt1f5-BCZtwdIJjUGIFl-ObNTDD63JF1gAeb57nICgrnAQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "expired"
+   }
+  },
+  {
+   "id": "N26",
+   "description": "The envelope's leaf is on the devices CRL.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIIkpFiPzLh7to0ZH2rbGXS092F259yt8kGH2Db46KjmeZGNoYXRYQMLXXuLiEIxSKhGKvXSTzjig4fF5iT7h9xHqDB3HvJ62Old5gVbpZRR8-A-bUrcqEqzmbIFK0fTW5OukqqLKrQ4",
+    "Prompt-User-Signature": "hFgdogRIO7Jqb1zP77cPogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhAQ9n4RhtK-OCZVlMjoi69D3tLG6izmpKchXL-l9DQ3ylxyzsBz9GCLS0uY3afCDZMgLj3amt7POGpzOwYBZWMAA",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "revoked"
+   }
+  },
+  {
+   "id": "N27",
+   "description": "The envelope is signed by a turn key: a turn certificate is not a prompt certificate.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIFyUNEEYnS0v2WVuIsqCGJagTWd43afdn6spSmV8tFK6ZGNoYXRYQOPi_Y0R976sGrE9rUkacpXpSHiqpDam2k-b-AaVXiELbB1qPKdpvHHo3bkeCp2I80hoafDo_wTYjsBYIhMWZAM",
+    "Prompt-User-Signature": "hFgdogRIqNLWBHAqowwPogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhAimnmudX7yTVWJCIOtjkLHzetYRXmawV0azZcb5YEzqrtkbz3gFo59h6aInuiIPAtus5g3b-_kdotBl8NNAp_CQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "N28",
+   "description": "The CRL was fetched three hours ago.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794989800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "crl_stale"
+   }
+  },
+  {
+   "id": "N29",
+   "description": "No turn signature.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "missing"
+   }
+  },
+  {
+   "id": "N30",
+   "description": "The statement's `jti` was first seen with another run.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": [
+     {
+      "kind": "statement_jti",
+      "id": "WWTaBVrjHPg",
+      "run": "run-test-0002"
+     }
+    ]
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "replayed"
+   }
+  },
+  {
+   "id": "N31",
+   "description": "The envelope's (kid, nonce) was first seen with another run.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": [
+     {
+      "kind": "envelope",
+      "id": "tOXkVRCcnw8",
+      "nonce": "mfuKJ1N-7wI",
+      "run": "run-test-0002"
+     }
+    ]
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "replayed"
+   }
+  },
+  {
+   "id": "N32",
+   "description": "The turn signature's (kid, nonce) was seen.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": [
+     {
+      "kind": "turn",
+      "id": "gzM0X0EM4jM",
+      "nonce": "TBWeAjR0sIE",
+      "run": "run-test-0001"
+     }
+    ]
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "replayed"
+   }
+  },
+  {
+   "id": "N33",
+   "description": "The same call with the run's own seen entries is not a replay.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": [
+     {
+      "kind": "statement_jti",
+      "id": "WWTaBVrjHPg",
+      "run": "run-test-0001"
+     }
+    ]
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "N34",
+   "description": "A certificate registered under a kid that is not its own hash (the registry is patched): the leaf of another key.",
+   "headers": {
+    "Prompt-Statement": "hFgdogRISoRcZdh1LGwPogYaav2GwAdIWWTaBVrjHPigWIGHbWN0eC10ZXN0LTAwMDFxYTJhLW1zZy10ZXN0LTAwMDFlY29kZXJwdGhyZWFkLXRlc3QtMDAwMVgg7XACtDnprIRfIjV9giusFERzD722AW0-yUMil7nsn3NYIC9QmPGYwDW2xfZ2_sEZTqU1dL6MeUjXlmBK4yww5PcbZGNoYXRYQMgHtnife3DB6zi-Vcvqhc1Rt28_nqYeXQN3dJD17CFU6kyJE6KB3sNouystu9GCdbj6MS6OL87k-xwa9HICvA0",
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2GuwdImfuKJ1N-7wKgWCAbU3ESrxBicn4CoTIjwa-TUKrhtxn2YaBtppgbQlMHLVhA565rs_zZKDUcJme4F6QhpgUSmlWuF1hJkw13jvSdZR3nUPEs-yzJtUOcQfNKfsdPvVxe5MFV-wmb4-AFkSpwBQ",
+    "Turn-Signature": "hFgdogRIgzM0X0EM4jMPogYaav2JFwdITBWeAjR0sIGg9lhANcq-aqJ9nRsDN6Us4vnTYDzWrfOn4ae6ZmtXk-GQ2r6WtyYbbFRK_KspotAmA9Mi1HQnRYP32XZCoCkQmWaqCg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   },
+   "registry_patch": {
+    "SoRcZdh1LGw": [
+     "MIICADCCAbKgAwIBAgICIAEwBQYDK2VwMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMB4XDTI2MTExODEwMDY0MFoXDTI2MTEyMTEwMDY0MFowOTEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEZMBcGA1UEAwwQYWRhbSAoVEVTVCBPTkxZKTAqMAUGAytlcAMhAEvMrPWzPScpziciggcvUR0QHDCIRn_3NM4aAK-jXYyDo4HEMIHBMAwGA1UdEwEB_wQCMAAwDgYDVR0PAQH_BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMDMEwGA1UdEQRFMEOGQXVybjphbm90aGVyOnVzZTp0dXJuOnBlcnNvbjp0ZXN0LXBlcnNvbi1hbGljZTphZ2VudDpydW4tdGVzdC0wMDAxMB0GA1UdDgQWBBQwRstXj-iTwDIoNlAirz2GiOY1NDAfBgNVHSMEGDAWgBTMujYbp5AE3eBoEo72qTKkbdj5_jAFBgMrZXADQQCVrNHmK6SRolVM8UEM4-3G-fWu8229h7FZrUE1UE4nUPNOdMIHtvAmZYIF2E2F-qXwshuSJTF9XlWXjhs-3f0M",
+     "MIIBrzCCAWGgAwIBAgIBAjAFBgMrZXAwSDEcMBoGA1UECgwTQW5vdGhlciAoVEVTVCBPTkxZKTEoMCYGA1UEAwwfQW5vdGhlciBwcm9tcHQgcm9vdCAoVEVTVCBPTkxZKTAeFw0yNjAxMDEwMDAwMDBaFw0yODAxMDEwMDAwMDBaMFIxHDAaBgNVBAoME0Fub3RoZXIgKFRFU1QgT05MWSkxMjAwBgNVBAMMKUFub3RoZXIgd29ya2xvYWQgaW50ZXJtZWRpYXRlIChURVNUIE9OTFkpMCowBQYDK2VwAyEAYOH3y3n-z2PF_bcTOqHsf8ceLE5j0f0PL17LxnfrFkejZjBkMBIGA1UdEwEB_wQIMAYBAf8CAQAwDgYDVR0PAQH_BAQDAgEGMB0GA1UdDgQWBBTMujYbp5AE3eBoEo72qTKkbdj5_jAfBgNVHSMEGDAWgBT9G6OHc2Wfge524NEHmf_HZ8FF1TAFBgMrZXADQQBHZQY2ttDxLOtrQHYLVag3-0Nmr_37WWPH1nAznEnSklQpUsALBanYZQG4Bc-y1RrWBe5FjFN-CqqrS3tKNvUK"
+    ]
+   }
+  },
+  {
+   "id": "DN1",
+   "description": "A bit of the envelope's signature flipped.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2I-gdItPk2i3m91HegWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhA_ex0UZRaf-lU9ag5jod6cL0LsizvCYkw2Uvq4pn05wagywU6rWR1F2Dj6NnUhSikgYRRO_Qo7fHjb0MtBwnFBQ",
+    "Turn-Signature": "hFgdogRIqNLWBHAqowwPogYaav2JFwdIHUUxtLnRBSmg9lhAJscMV2Shaby-yq0dSkhj7AwI-J2H1gK1PHfxzKl-YOhT07qRj0-ATDiXawFxA3ENQhsJqQ4OCYPPOHikt624Ag"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "DN2",
+   "description": "The envelope is signed for the API origin: the device path wants the gateway.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2I-gdItPk2i3m91HegWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhADdlxTJQjgbKO9ZoBhHN08Hzqufu6IjGcjIgs2iIlaUnlV-PaJPm8-UkuRXIHtAtb94UIFYo2gMNvmyeiioj8DQ",
+    "Turn-Signature": "hFgdogRIqNLWBHAqowwPogYaav2JFwdIHUUxtLnRBSmg9lhAJscMV2Shaby-yq0dSkhj7AwI-J2H1gK1PHfxzKl-YOhT07qRj0-ATDiXawFxA3ENQhsJqQ4OCYPPOHikt624Ag"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "DN3",
+   "description": "The envelope is more than 24 hours old.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaavw3lwdItPk2i3m91HegWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhAawbDm4DsnYDx3CBtz7e528oq_CM-e2el_5OIRW8OmUlZLJSRLv9pUOXBnIyNpMxYXqjtlW6Dt2siwdTuSM9FCw",
+    "Turn-Signature": "hFgdogRIqNLWBHAqowwPogYaav2JFwdIHUUxtLnRBSmg9lhAJscMV2Shaby-yq0dSkhj7AwI-J2H1gK1PHfxzKl-YOhT07qRj0-ATDiXawFxA3ENQhsJqQ4OCYPPOHikt624Ag"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "expired"
+   }
+  },
+  {
+   "id": "DN4",
+   "description": "The envelope's leaf is another person's: the run's person is Bob.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2I-gdItPk2i3m91HegWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhA_ex0UZRaf-lU9ag5jod6cL0LsizvCYkw2Uvq4pn05wagywU6rWR1F2Dj6NnUhSikgYRRO_Qo7fHjb0MtBwnFBA",
+    "Turn-Signature": "hFgdogRIqNLWBHAqowwPogYaav2JFwdIHUUxtLnRBSmg9lhAJscMV2Shaby-yq0dSkhj7AwI-J2H1gK1PHfxzKl-YOhT07qRj0-ATDiXawFxA3ENQhsJqQ4OCYPPOHikt624Ag"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-bob",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "not_owner"
+   }
+  },
+  {
+   "id": "DN5",
+   "description": "A turn signature made by the person's prompt key.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2I-gdItPk2i3m91HegWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhA_ex0UZRaf-lU9ag5jod6cL0LsizvCYkw2Uvq4pn05wagywU6rWR1F2Dj6NnUhSikgYRRO_Qo7fHjb0MtBwnFBA",
+    "Turn-Signature": "hFgdogRItOXkVRCcnw8PogYaav2JFwdIHUUxtLnRBSmg9lhAW-p--uCHxTiMyl2ik21FzXjw4zlWbeMrRmgXRNUIvZDuF2LNd2rwotuoGBFodn4rsEV78SElOlnZzLVJYClZAQ"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "DN6",
+   "description": "A turn leaf nobody registered.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2I-gdItPk2i3m91HegWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhA_ex0UZRaf-lU9ag5jod6cL0LsizvCYkw2Uvq4pn05wagywU6rWR1F2Dj6NnUhSikgYRRO_Qo7fHjb0MtBwnFBA",
+    "Turn-Signature": "hFgdogRIFkBuOM0mfdUPogYaav2JFwdIHUUxtLnRBSmg9lhA6CoretwJE_wGG7ITZtQmRuBC40WNw2CII8bAOLScfY8m6oBnvkdIIhqDHo9rtvq98TrkwBVW4XIfTzY_jNHuAQ"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "unknown_key"
+   }
+  },
+  {
+   "id": "DN7",
+   "description": "No envelope and no statement: only a turn signature.",
+   "headers": {
+    "Turn-Signature": "hFgdogRIqNLWBHAqowwPogYaav2JFwdIHUUxtLnRBSmg9lhAJscMV2Shaby-yq0dSkhj7AwI-J2H1gK1PHfxzKl-YOhT07qRj0-ATDiXawFxA3ENQhsJqQ4OCYPPOHikt624Ag"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "missing"
+   }
+  },
+  {
+   "id": "DN8",
+   "description": "The envelope's (kid, nonce) was first seen with another run.",
+   "headers": {
+    "Prompt-User-Signature": "hFgdogRItOXkVRCcnw8PogYaav2I-gdItPk2i3m91HegWCC2jSiqIRFHehtEwlxEZ3E3XplRPqzmPzy5FTeNWI88tVhA_ex0UZRaf-lU9ag5jod6cL0LsizvCYkw2Uvq4pn05wagywU6rWR1F2Dj6NnUhSikgYRRO_Qo7fHjb0MtBwnFBA",
+    "Turn-Signature": "hFgdogRIqNLWBHAqowwPogYaav2JFwdIHUUxtLnRBSmg9lhAJscMV2Shaby-yq0dSkhj7AwI-J2H1gK1PHfxzKl-YOhT07qRj0-ATDiXawFxA3ENQhsJqQ4OCYPPOHikt624Ag"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "query": null,
+    "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": [
+     {
+      "kind": "envelope",
+      "id": "tOXkVRCcnw8",
+      "nonce": "tPk2i3m91Hc",
+      "run": "run-test-0002"
+     }
+    ]
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "replayed"
+   }
+  },
+  {
+   "id": "Q3",
+   "description": "The body changed.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIT6r-jdRMcseg9lhA5sXID2menG1dm__TJOD5u9FrSth5A9Xz_7wZOkqdDYoHH_WBeKAMKtyFqzxi9OKkqKoFW7edw5GZvH5W7IZKDg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":2}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "Q4",
+   "description": "Another path.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIT6r-jdRMcseg9lhA5sXID2menG1dm__TJOD5u9FrSth5A9Xz_7wZOkqdDYoHH_WBeKAMKtyFqzxi9OKkqKoFW7edw5GZvH5W7IZKDg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/8",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "Q5",
+   "description": "No query where the signature covers one.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIT6r-jdRMcseg9lhA5sXID2menG1dm__TJOD5u9FrSth5A9Xz_7wZOkqdDYoHH_WBeKAMKtyFqzxi9OKkqKoFW7edw5GZvH5W7IZKDg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": null,
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "Q6",
+   "description": "Another method.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIT6r-jdRMcseg9lhA5sXID2menG1dm__TJOD5u9FrSth5A9Xz_7wZOkqdDYoHH_WBeKAMKtyFqzxi9OKkqKoFW7edw5GZvH5W7IZKDg"
+   },
+   "request": {
+    "method": "POST",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "Q7",
+   "description": "Signed for the gateway's audience.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIT6r-jdRMcseg9lhA972WgxCVciH5wZCL7tS-4WrFy9T8PAiBK49mBii2lj4e0rXuyrPa0w-8uTGdAZnPF3cSxB6p4VmSvXZimWSZBg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "Q8",
+   "description": "A request signature 301 seconds old.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2H6wdIT6r-jdRMcseg9lhAgm-eAzs2BdTkILHIrymYC1hxp9b8ZhLlpAivwudIYv3uVUo_T7qd9tnYv-_HMlLbjuRbJS6UAm6aIXS2m4MCBQ"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "expired"
+   }
+  },
+  {
+   "id": "Q9",
+   "description": "The request key of another person: the call is Bob's.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIT6r-jdRMcseg9lhA5sXID2menG1dm__TJOD5u9FrSth5A9Xz_7wZOkqdDYoHH_WBeKAMKtyFqzxi9OKkqKoFW7edw5GZvH5W7IZKDg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-bob",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "not_owner"
+   }
+  },
+  {
+   "id": "Q10",
+   "description": "A prompt key used as a request key.",
+   "headers": {
+    "Request-Signature": "hFgdogRItOXkVRCcnw8PogYaav2JFQdIT6r-jdRMcseg9lhAkeHRrBMBGcNVPG1uf7Kc3i74p0KruOaMXK7d5BeV01MK_0k9Xo7STO3nnGvjhUGg1g9kmFeohquAzFIFC4_IBQ"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "Q11",
+   "description": "A leaf with two purposes in its SANs.",
+   "headers": {
+    "Request-Signature": "hFgdogRIulNEpbmdxdsPogYaav2JFQdIT6r-jdRMcseg9lhAHLNTxdxqCoOUelDFapD7Zm4JVndk4C3WamfM4hpK_OSOUdwrhvC2BCkxg1MsBkAmvF4Nq57H0BioTyx6CbsJAg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "Q12",
+   "description": "A leaf in the grammar before the purpose moved into the SAN.",
+   "headers": {
+    "Request-Signature": "hFgdogRILtjqggSQnJUPogYaav2JFQdIT6r-jdRMcseg9lhAW5JwrTsOG2dGxWkGeQMl3_yus31WVGmcIUa_5BrpS462-FtF7323uqXOSb7zHS9COlW4cplWmjpPbyIR6dR2Bg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_chain"
+   }
+  },
+  {
+   "id": "Q13",
+   "description": "The (kid, nonce) of this request signature was seen.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdI4r51jzCveLCg9lhA_7-xTMaHcBlskqOP2vv3acT1teLQhrykmqs0jAI6Z1qeRLDfDJ1Gv8Jr_S_hVi9UBzlvs7sLmRH3rPfthKZLBQ"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": [
+     {
+      "kind": "request",
+      "id": "rQ6A8X_d2I4",
+      "nonce": "4r51jzCveLA",
+      "run": ""
+     }
+    ]
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "replayed"
+   }
+  },
+  {
+   "id": "Q14",
+   "description": "Algorithm substitution: signed under the AAD of ES256 with an Ed25519 key.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIoimNBf_ck6mg9lhAWD0EkQPqOQ0snD93Bm6C0midhajCXHjwmqX-ONiJsVLlFVbPIGsVF-vhqF39CFdCcyRPMFGqEU8lpmJTG6awCQ"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "Q15",
+   "description": "Algorithm substitution the other way: signed under the AAD of Ed25519 with a P-256 key.",
+   "headers": {
+    "Request-Signature": "hFgdogRIXntUTfiB4-sPogYaav2JFQdIc4_r7oQ3o02g9lhAvnqLLW4eUEjA8MTUbnkxW70tJeZn4_z6elA2zsGLqnj9Qpk0HJjjnkg0CfbbM_x78zFquL_uQ3VU2b_Mq8Cz8Q"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "S1",
+   "description": "An explicit `alg` in the protected header, even the right one.",
+   "headers": {
+    "Request-Signature": "hFgfowEyBEitDoDxf93Yjg-iBhpq_YkVB0hRVjFdVz8N_KD2WEDjM7cAbpPYYy63OnkNgdsF-ErYy_24fj-EYwdTPm9fAI5nFXL_GIWBGM5zFdfAzvZDD2LxhdQQgVa3cg-KzsMD"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S2",
+   "description": "An explicit deprecated `alg`, EdDSA -8.",
+   "headers": {
+    "Request-Signature": "hFgfowEnBEitDoDxf93Yjg-iBhpq_YkVB0hRVjFdVz8N_KD2WECsEd9G7iIFIPokWjcN2QXPLp1owQv6Kp1CWw1SNb_Spj-1nq1M-LSurpCf_wYALKc2DU1l4FDkToGOtdTFiPMK"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S3",
+   "description": "A payload where the request signature is detached.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIUVYxXVc_DfygQXhYQB0S7hEBpMUJnJvoLQ5YawmPV-S8EEOMOHfy3_UJczDQP6g3s5QWgvxSvLxFg9FTkKlX1XiV__LdrHJU_UZxyw0"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S4",
+   "description": "A `kid` in the unprotected header.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIUVYxXVc_DfyhBEhzbXVnZ2xlZPZYQN7bEOmpE3mr7LaPtrPPduxjA32d5JlPCfVRt9iwMQif-AFq9j-rJPuSeanRqDEfbJP2S7OF5QRZKuZ1aLSPvwE"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S5",
+   "description": "A CBOR tag 18 in front of the message.",
+   "headers": {
+    "Request-Signature": "0oRYHaIESK0OgPF_3diOD6IGGmr9iRUHSFFWMV1XPw38oPZYQN7bEOmpE3mr7LaPtrPPduxjA32d5JlPCfVRt9iwMQif-AFq9j-rJPuSeanRqDEfbJP2S7OF5QRZKuZ1aLSPvwE"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S6",
+   "description": "An extra member in the protected header (a content type).",
+   "headers": {
+    "Request-Signature": "hFggowNheARIrQ6A8X_d2I4PogYaav2JFQdIUVYxXVc_Dfyg9lhAUqEXgiaj0y2i28b_Pc_HnHIwKVgZ3f5nWVlLeY3VqNi08qOsIGGrAFDkYEDxAFOoLm_E9vLt7bTNHBxjO2FMBQ"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S7",
+   "description": "A `kid` of 7 bytes.",
+   "headers": {
+    "Request-Signature": "hFgcogRHrQ6A8X_d2A-iBhpq_YkVB0hRVjFdVz8N_KD2WED-eEkEdn6UhC-bRy1pUlIbmI-z9YrixCP0vXPMtitePfugjzMfGQZZF-mtV9bVa_xkg9sZrqmNI2x9JZbD478J"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S8",
+   "description": "A nonce of 16 bytes.",
+   "headers": {
+    "Request-Signature": "hFglogRIrQ6A8X_d2I4PogYaav2JFQdQ_GbwIcZ9BkwUkKErWk1NL6D2WEC6bSBG8CUTAZfG5NCCdp-DZozg9ROBOvD43fa8i3V1VsH_s-psi6KbFjwphvqLF3uSbN-Ty1_nXEdMk0axR3UB"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S9",
+   "description": "The protected header's entries in the other order (not deterministic), signed validly.",
+   "headers": {
+    "Request-Signature": "hFgdog-iBhpq_YkVB0hRVjFdVz8N_ARIrQ6A8X_d2I6g9lhAyx0B3HXa6qasHWtIdlibCfm0qzgNuwfVE79rNITBVtXuNpoGzzHXRWS9kd57EyVErSwwHkccloa8164_5AHbBg"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S10",
+   "description": "`iat` written as an eight-byte integer (not the shortest form), signed validly.",
+   "headers": {
+    "Request-Signature": "hFghogRIrQ6A8X_d2I4PogYbAAAAAGr9iRUHSFFWMV1XPw38oPZYQGrlBAmqV4-67sCeFUhZBYO0YQKD4blOjkRStJowPII8gCp45VZYfLfA_Ou0aOdsU9qzw5EBTjO2en3O0u_XfwU"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S11",
+   "description": "The signature is 63 bytes.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIUVYxXVc_Dfyg9lg_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S12",
+   "description": "A tampered protected header: `iat` changed by one second, the signature kept.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFAdIUVYxXVc_Dfyg9lhA3tsQ6akTeavsto-2s8927GMDfZ3kmU8J9VG32LAxCJ_4AWr2P6sk-5J5qdGoMR9sk_ZLs4XlBFkq5nVotI-_AQ"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "S13",
+   "description": "A message with trailing bytes.",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIUVYxXVc_Dfyg9lhA3tsQ6akTeavsto-2s8927GMDfZ3kmU8J9VG32LAxCJ_4AWr2P6sk-5J5qdGoMR9sk_ZLs4XlBFkq5nVotI-_AQA"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  },
+  {
+   "id": "S14",
+   "description": "Signed under the use of a turn signature (the use is in the AAD).",
+   "headers": {
+    "Request-Signature": "hFgdogRIrQ6A8X_d2I4PogYaav2JFQdIUVYxXVc_Dfyg9lhAms_y-NGW_bGVnCth5bsYkrSC1NbO_lRHTyIiitwiRKbZGcccQhmPBJuzlYvquSjiATDKUUieIb-5ijWuJ7lSAA"
+   },
+   "request": {
+    "method": "PUT",
+    "path": "/api/threads/7",
+    "query": "a=1",
+    "body": "{\"x\":1}"
+   },
+   "context": {
+    "now": 1795000600,
+    "crl_fetched_at": 1794998800,
+    "run_id": "run-test-0001",
+    "run_person": "test-person-alice",
+    "azp": "another-direct",
+    "seen": []
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  }
+ ]
+}

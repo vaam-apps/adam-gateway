@@ -1,0 +1,7 @@
+# cratestack's MSRV is 1.98.0 (every cratestack-* 0.16.0 crate declares rust-version = "1.98.0"),
+# so the whole workspace builds on it. Pinned to a patch release so a local build, CI and the
+# Docker builder agree; bump it deliberately, not by floating on `stable`.
+[toolchain]
+channel = "1.98.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

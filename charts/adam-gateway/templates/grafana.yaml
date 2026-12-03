@@ -1,0 +1,40 @@
+{{- /*
+This service's Grafana dashboard, for a cluster that runs the Grafana operator (ANR-1545).
+
+Off by default: `grafana.enabled` is false in `values.yaml`, because a cluster without the
+operator must not receive a custom resource it cannot serve. The deployment turns it on.
+
+`files/dashboard.json` is not in git, and this repository has no generator for it yet:
+rendering with `grafana.enabled` fails without it. The deployment supplies the file.
+*/}}
+{{- if .Values.grafana.enabled }}
+{{- $folder := required "grafana.folder is required when grafana.enabled" .Values.grafana.folder }}
+{{- $selector := required "grafana.instanceSelector is required when grafana.enabled" .Values.grafana.instanceSelector }}
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaFolder
+metadata:
+  name: {{ $folder | quote }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+spec:
+  instanceSelector:
+    {{- toYaml $selector | nindent 4 }}
+  title: {{ $folder | quote }}
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: {{ printf "%s-golden-signals" .Chart.Name | trunc 63 | trimSuffix "-" | quote }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+spec:
+  instanceSelector:
+    {{- toYaml $selector | nindent 4 }}
+  folderRef: {{ $folder | quote }}
+  json: |-
+{{ required "files/dashboard.json is missing: run cargo xtask dashboards" (.Files.Get "files/dashboard.json") | indent 4 }}
+{{- end }}

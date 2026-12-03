@@ -1,0 +1,35 @@
+# The checks CI runs, runnable before you push. CI calls the same scripts (tools/ci/), so a pass
+# here is a pass there. `just` lists the recipes; https://just.systems installs just.
+
+# List the recipes.
+default:
+    @just --list --unsorted
+
+# Everything CI runs on a pull request, on this machine's tools: fmt, clippy, the tests, cargo-deny and helm lint when installed.
+check:
+    tools/ci/check.sh
+
+# The same, inside a Rust container (Docker or podman).
+check-in-container:
+    tools/ci/check.sh --container
+
+# fmt, clippy and every test, with Redis and a Redis cluster started as local processes.
+rust:
+    tools/ci/rust.sh
+
+# cargo deny: advisories, bans, licenses, sources.
+deny:
+    tools/ci/deny.sh
+
+# The chart lints and renders.
+chart:
+    tools/ci/chart.sh
+
+# Start Redis and a Redis cluster for running tests by hand; `just services-down` stops them.
+services-up:
+    tools/ci/services.sh up local
+    @echo "Then:"; tools/ci/services.sh env | sed 's/^/  export /'
+
+# Stop the test servers.
+services-down:
+    tools/ci/services.sh down

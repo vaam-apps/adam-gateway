@@ -1,0 +1,305 @@
+//! The provider port (ADR-0058): something that answers a model call on a wire. The first adapter,
+//! [`OpenAiCompatible`], serves any endpoint that speaks `/responses` (DeepInfra, a llama.cpp
+//! server, vLLM) by passing the call through over SSE. [`crate::provider_ws::OpenAiWebSocket`] serves the
+//! Responses WebSocket mode. Both hand the gateway the same [`Chunk`] stream (`event.rs`).
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::http::{HeaderName, HeaderValue};
+use bytes::Bytes;
+use futures_util::stream::BoxStream;
+use futures_util::{Stream, StreamExt as _};
+
+use crate::event::{Chunk, decode_responses};
+use crate::sse::SseReader;
+use crate::wire::Wire;
+
+/// How a provider is reached, as the configuration says (`providers[].transport`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportMode {
+    /// Server-sent events over HTTP. The default, and what every provider speaks.
+    #[default]
+    Sse,
+    /// The Responses WebSocket mode. A refused upgrade fails the call.
+    Websocket,
+    /// WebSocket, and only when the upgrade is refused (before anything is sent), SSE.
+    WebsocketThenSse,
+}
+
+/// The wire a provider speaks upstream (`providers[].upstreamWire`). The front door is always the caller's
+/// wire; the gateway translates at its edge, never between two provider wires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamWire {
+    /// OpenAI's Responses API, passed through.
+    #[default]
+    Responses,
+    /// Chat Completions (`POST {baseUrl}/chat/completions`), translated from and to Responses.
+    ChatCompletions,
+    /// Anthropic's Messages API (`POST {baseUrl}/messages`), translated from and to Responses.
+    AnthropicMessages,
+    /// Gemini's native `streamGenerateContent`, translated from and to Responses.
+    GeminiGenerateContent,
+}
+
+/// The transport that answered a call. A metric label (`another.llm.upstream.transport`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpstreamTransport {
+    /// Server-sent events.
+    Sse,
+    /// A WebSocket.
+    WebSocket,
+}
+
+impl UpstreamTransport {
+    /// The label value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sse => "sse",
+            Self::WebSocket => "websocket",
+        }
+    }
+}
+
+/// What goes upstream: the body (the model name already the provider's) and the few request headers
+/// worth keeping. Never the caller's `Authorization`, never an identity header.
+#[derive(Clone, Debug)]
+pub struct UpstreamRequest {
+    /// The JSON body.
+    pub body: Bytes,
+    /// Request headers to forward, already filtered.
+    pub headers: Vec<(HeaderName, HeaderValue)>,
+}
+
+/// What came back.
+pub struct UpstreamResponse {
+    /// The provider's status, passed to the caller as it is.
+    pub status: u16,
+    /// The provider's `content-type`.
+    pub content_type: Option<String>,
+    /// The transport that answered.
+    pub transport: UpstreamTransport,
+    /// The body.
+    pub body: UpstreamBody,
+}
+
+/// A body is whole, or a stream that is forwarded as it arrives.
+pub enum UpstreamBody {
+    /// A JSON answer, an error body, anything that is not a stream of events.
+    Full(Bytes),
+    /// A streamed answer, never buffered: [`Chunk`]s as they arrive, whatever the transport.
+    Stream(BoxStream<'static, Result<Chunk, ProviderError>>),
+}
+
+/// A provider could not answer. Names no value (a URL, a key, a body).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProviderError {
+    /// It did not answer in time.
+    #[error("the provider timed out")]
+    Timeout,
+    /// The connection could not be made.
+    #[error("the provider is unreachable")]
+    Unreachable,
+    /// The answer stopped in the middle.
+    #[error("the provider's answer was cut off")]
+    Interrupted,
+    /// The request has something the provider's wire cannot carry (a hosted tool, server-held state on a
+    /// Chat Completions provider). The caller's fault: a `400` naming what.
+    #[error("the provider's wire cannot carry the request")]
+    Unsupported(&'static str),
+    /// A WebSocket provider did not accept the upgrade (any HTTP answer but `101`). Nothing was sent.
+    #[error("the provider refused the WebSocket upgrade")]
+    UpgradeRefused,
+}
+
+/// How a provider is named in telemetry. Taken from the configuration, never from a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderTarget {
+    /// `gen_ai.provider.name`: the telemetry format flavour the provider speaks (`openai` for an
+    /// OpenAI-compatible endpoint, whoever hosts it).
+    pub name: String,
+    /// `server.address`: the host the calls go to.
+    pub address: String,
+    /// `server.port`.
+    pub port: u16,
+    /// The transport the configuration chose (the one tried first).
+    pub transport: UpstreamTransport,
+}
+
+/// The provider port.
+#[async_trait]
+pub trait ModelProvider: Send + Sync {
+    /// The name the configuration gives it.
+    fn id(&self) -> &str;
+    /// Whether it answers `wire` as it is (no translation).
+    fn speaks(&self, wire: Wire) -> bool;
+    /// What the GenAI conventions need to name it: `gen_ai.provider.name`, `server.address`, `server.port`.
+    fn target(&self) -> &ProviderTarget;
+    /// Send one call and return as soon as the answer's headers arrive.
+    ///
+    /// # Errors
+    /// A [`ProviderError`] when no answer came. A provider's own error status is an `Ok` response.
+    async fn send(
+        &self,
+        wire: Wire,
+        request: UpstreamRequest,
+    ) -> Result<UpstreamResponse, ProviderError>;
+}
+
+/// A provider that speaks OpenAI's wires at `base_url` (`https://api.deepinfra.com/v1/openai`) and
+/// takes a bearer key, read from a mounted file at start.
+pub struct OpenAiCompatible {
+    id: String,
+    base_url: String,
+    wires: Vec<Wire>,
+    key: Option<String>,
+    target: ProviderTarget,
+    client: reqwest::Client,
+}
+
+impl OpenAiCompatible {
+    /// A provider. `read_timeout` bounds the wait for each piece of the answer (not the whole
+    /// answer: a generation may run for minutes while it streams).
+    ///
+    /// # Errors
+    /// When the HTTP client cannot be built.
+    pub fn new(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+    ) -> Result<Self, reqwest::Error> {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(read_timeout)
+            // A provider that redirects is misconfigured; following would send the key elsewhere.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let url = reqwest::Url::parse(base_url).ok();
+        let address = url
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .unwrap_or_default()
+            .to_owned();
+        let port = url
+            .as_ref()
+            .and_then(reqwest::Url::port_or_known_default)
+            .unwrap_or(0);
+        let target = ProviderTarget {
+            name: genai_name,
+            address,
+            port,
+            transport: UpstreamTransport::Sse,
+        };
+        Ok(Self {
+            id,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            wires,
+            key,
+            target,
+            client,
+        })
+    }
+}
+
+#[async_trait]
+impl ModelProvider for OpenAiCompatible {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn speaks(&self, wire: Wire) -> bool {
+        self.wires.contains(&wire)
+    }
+
+    fn target(&self) -> &ProviderTarget {
+        &self.target
+    }
+
+    async fn send(
+        &self,
+        wire: Wire,
+        request: UpstreamRequest,
+    ) -> Result<UpstreamResponse, ProviderError> {
+        let mut call = self
+            .client
+            .post(format!("{}{}", self.base_url, wire.upstream_path()))
+            .header(axum::http::header::CONTENT_TYPE, "application/json");
+        for (name, value) in request.headers {
+            call = call.header(name, value);
+        }
+        if let Some(key) = &self.key {
+            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(|_| ProviderError::Unreachable)?;
+            value.set_sensitive(true);
+            call = call.header(axum::http::header::AUTHORIZATION, value);
+        }
+        let response = call.body(request.body).send().await.map_err(classify)?;
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let streaming = response.status().is_success()
+            && content_type
+                .as_deref()
+                .is_some_and(|ct| ct.starts_with("text/event-stream"));
+        let body = if streaming {
+            UpstreamBody::Stream(
+                sse_chunks(response.bytes_stream().map(|chunk| chunk.map_err(classify))).boxed(),
+            )
+        } else {
+            UpstreamBody::Full(response.bytes().await.map_err(classify)?)
+        };
+        Ok(UpstreamResponse {
+            status,
+            content_type,
+            transport: UpstreamTransport::Sse,
+            body,
+        })
+    }
+}
+
+/// Raw SSE bytes as [`Chunk`]s: each network chunk goes on untouched in `raw`, with the Responses events
+/// it completes. Events that complete only at the end of the stream follow in a last chunk with no bytes.
+pub fn sse_chunks<S>(bytes: S) -> impl Stream<Item = Result<Chunk, ProviderError>> + Send
+where
+    S: Stream<Item = Result<Bytes, ProviderError>> + Send + Unpin + 'static,
+{
+    let mut bytes = bytes;
+    async_stream::stream! {
+        let mut reader = SseReader::new();
+        while let Some(item) = bytes.next().await {
+            match item {
+                Ok(raw) => {
+                    let events = reader.feed(&raw).iter().map(|d| decode_responses(d)).collect();
+                    yield Ok(Chunk { raw, events });
+                }
+                Err(error) => {
+                    yield Err(error);
+                    return;
+                }
+            }
+        }
+        let events: Vec<_> = reader.finish().iter().map(|d| decode_responses(d)).collect();
+        if !events.is_empty() {
+            yield Ok(Chunk { raw: Bytes::new(), events });
+        }
+    }
+}
+
+pub(crate) fn classify(error: reqwest::Error) -> ProviderError {
+    if error.is_timeout() {
+        ProviderError::Timeout
+    } else if error.is_connect() {
+        ProviderError::Unreachable
+    } else {
+        ProviderError::Interrupted
+    }
+}

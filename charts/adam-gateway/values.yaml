@@ -1,0 +1,266 @@
+# No credentials are included in the chart. The deployment supplies the Secret referenced here:
+# `another-llm-gateway-upstream` (key `apiKey`: the upstream provider's bearer key), and, when the telemetry
+# collector wants a token, `another-llm-gateway-otel` (key `authorization`). There is no database, no
+# migration and no environment variable but the platform's PORT: every setting is a key of `config` below.
+
+global:
+  anotherLlmGateway:
+    image:
+      # The tag: this component's release, which release-please writes with the chart's version,
+      # so a published chart pulls the image its release published (ADR-0047). A deployment may
+      # set another tag; production pins a release (`X.Y.Z`) with its digest.
+      repository: "ghcr.io/vaam-apps/adam-gateway"
+      version: "4.0.1" # x-release-please-version
+      # The image's digest (`sha256:...`), set beside `version` so the pod runs exactly the signed
+      # image even if the tag moves. Empty here: release.yml pins it in the published chart only.
+      digest: "" # x-release-digest
+
+defaultPodOptions:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+
+controllers:
+  main:
+    # Autoscaling: bjw-s common 5.x renders a HorizontalPodAutoscaler from `horizontalPodAutoscaler`.
+    # Off as shipped. The load study scales on the gauge
+    # `llm_streams_active`, at about 10,000 streams a pod (an estimate, not yet measured). When it is set,
+    # `replicas` below must go.
+    type: deployment
+    replicas: 1
+    strategy: RollingUpdate
+    rollingUpdate:
+      unavailable: "0"
+      surge: 1
+    # A changed `config` rolls the pods: the file below is read once at start.
+    pod:
+      annotations:
+        checksum/config: '{{ tpl (toYaml .Values.config) . | sha256sum }}'
+    containers:
+      main:
+        image:
+          repository: "{{ .Values.global.anotherLlmGateway.image.repository }}"
+          tag: "{{ .Values.global.anotherLlmGateway.image.version }}"
+          digest: "{{ .Values.global.anotherLlmGateway.image.digest }}"
+          pullPolicy: IfNotPresent
+        ports:
+          - name: api
+            containerPort: 3010
+            protocol: TCP
+        env:
+          # The platform's listen address (`PORT` wins over `config.listen.port`).
+          PORT: "3010"
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+        probes:
+          liveness:
+            enabled: true
+            custom: true
+            spec:
+              periodSeconds: 10
+              timeoutSeconds: 2
+              failureThreshold: 3
+              httpGet:
+                path: /healthz
+                port: api
+          readiness:
+            enabled: true
+            custom: true
+            spec:
+              periodSeconds: 10
+              timeoutSeconds: 3
+              failureThreshold: 3
+              httpGet:
+                path: /readyz
+                port: api
+          startup:
+            enabled: true
+            custom: true
+            spec:
+              failureThreshold: 30
+              periodSeconds: 2
+              timeoutSeconds: 2
+              httpGet:
+                path: /healthz
+                port: api
+
+service:
+  main:
+    controller: main
+    ports:
+      api:
+        port: 3010
+        # The container port's name, so the Service follows a randomised listen port.
+        targetPort: api
+
+# The service's configuration file (ADR-0050, ADR-0053): rendered as YAML into a ConfigMap
+# (templates/config.yaml), mounted at /etc/another/another-llm-gateway/config.yaml. A secret is never in
+# it: `{ file: PATH }` names a mounted file. The values below are placeholders that make the chart render and
+# the file load: a deployment overrides the provider's `baseUrl`, the `models` and the telemetry endpoint
+# (lists replace wholesale in Helm). Check a file the way the service does:
+# `adam-gateway --config FILE --check`.
+config:
+  listen:
+    port: 3010
+    # The path the business routes are served under (default `/`): one public host, a path per service
+    # (the owner's decision of 2026-12-03). The probes and `/.well-known/api-catalog` stay at the root.
+    basePath: /
+  # Each provider-compatible surface's prefix under `listen.basePath`; none is at the bare root (the owner's
+  # decision of 2026-12-03). The OpenAI-compatible surface (`/responses`, `/models`) defaults to `/openai/v1`,
+  # Anthropic's Messages surface (`/messages`, `/models`) to `/anthropic/v1`.
+  surfaces:
+    openai:
+      basePath: /openai/v1
+    anthropic:
+      basePath: /anthropic/v1
+  # Who is calling: the edge's stamped headers (ADR-0068). A request without
+  # `x-edge-verified: 1` and `x-account-id` (the edge's `x-edge-sub`, stamped under this name) is refused
+  # 401. The names are a deployment's to set. The pods must be reachable by the edge's pods alone (networkpolicies).
+  # A deployment that serves the in-cluster cloud agent adds `signedAgents` (off when absent; see the service's
+  # config.example.yaml and README, "Signed agents"): the signer's calls come straight here, signed, and the gateway
+  # checks them itself, and bills the person whose device signed the prompt they carry. It then also admits the signer's
+  # pods below, mounts the edge's Redis URL, and may reach the edge's Redis.
+  identity:
+    mode: edge
+    verifiedHeader: x-edge-verified
+    verifiedValue: "1"
+    accountHeader: x-account-id
+    clientHeader: x-edge-kind
+  # The balance check (ADR-0058, slice 3). A deployment adds `openbilling: { url: ... }` (openbilling in its
+  # headers mode; no Secret, no idp client; see the service's config.example.yaml). Without it every metered
+  # call is a 503 `budget_unavailable`.
+  budget:
+    mode: enforce
+  # The rate limit of each model, per person and in total (default off: nothing is limited). A deployment adds, in
+  # its values, `limits` (see the service's README, "Rate limits"), counted in a Redis shared by every replica:
+  #   limits:
+  #     windowSecs: 60
+  #     redis: { url: { file: /etc/another-llm-gateway/secrets/limits-redis/url } }
+  #     default: { perAccount: 30 }
+  #     models: { llama: { perAccount: 60, total: 600 } }
+  # It then also mounts that Redis URL as a Secret and lets the pods reach the Redis (egress). Redis down is a 503.
+  usage:
+    sink: otel
+  telemetry:
+    logFormat: json
+    logFilter: info
+    otlpEndpoint: http://otel-collector.invalid:4318
+  providers:
+    - id: llama
+      baseUrl: http://llama.invalid/v1
+      wires: [responses]
+      apiKey: { file: /etc/another-llm-gateway/secrets/upstream/apiKey }
+      readTimeoutSecs: 900
+  # Each model may also carry OpenRouter's list fields, all optional: `description`, `canonicalSlug`,
+  # `huggingFaceId`, `modality`, `tokenizer`, `instructType`, `isModerated`, `perRequestLimits`,
+  # `defaultParameters`, extra `displayPricing` prices, and `reasoning: { mandatory, defaultEnabled,
+  # supportedEfforts, defaultEffort }`. An effort is a Responses API `reasoning.effort` value
+  # (none, minimal, low, medium, high, xhigh, max); a model that lists efforts refuses any other with a 400.
+  # The service's `config.example.yaml` documents every key (ADR-0058, amended 2026-11-30).
+  models:
+    - id: llama
+      name: Llama placeholder
+      provider: llama
+      providerModel: llama
+      contextLength: 8192
+      maxCompletionTokens: 2048
+      supportedParameters: [max_output_tokens]
+      displayPricing: { inputNanoPerMillion: 0, outputNanoPerMillion: 0 }
+  # What `/.well-known/api-catalog` publishes (ADR-0070; the shape is docs/api-catalog.md). `baseUrl` is this
+  # service's PUBLIC origin and `serviceDoc` its public documentation: a deployment sets both (the defaults are
+  # structural, like `publicBaseUrl`). Only an API a caller may reach is listed, never an operator path.
+  catalog:
+    baseUrl: "http://localhost:3010"
+    apis:
+      - anchor: /openai/v1/responses
+        title: Responses API
+        serviceDoc:
+          - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
+        status:
+          - { href: /readyz }
+        serviceMeta:
+          - { href: /openai/v1/models, type: application/json, title: Model list }
+      - anchor: /openai/v1/models
+        title: Model list
+        serviceDoc:
+          - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
+        status:
+          - { href: /readyz }
+      - anchor: /anthropic/v1/messages
+        title: Anthropic Messages API
+        serviceDoc:
+          - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md", type: text/html }
+        status:
+          - { href: /readyz }
+        serviceMeta:
+          - { href: /anthropic/v1/models, type: application/json, title: "Model list, Anthropic's shape" }
+      - anchor: /anthropic/v1/models
+        title: "Model list, Anthropic's shape"
+        serviceDoc:
+          - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md", type: text/html }
+        status:
+          - { href: /readyz }
+
+persistence:
+  # The configuration file, from the ConfigMap templates/config.yaml renders.
+  config:
+    type: configMap
+    name: '{{ .Release.Name }}-config'
+    advancedMounts:
+      main:
+        main:
+          - path: /etc/another/another-llm-gateway/config.yaml
+            subPath: config.yaml
+            readOnly: true
+  # The upstream's bearer key. Provisioned outside this chart (an ExternalSecret in the deployment's own
+  # overlay), never by it.
+  upstream:
+    type: secret
+    name: another-llm-gateway-upstream
+    globalMounts:
+      - path: /etc/another-llm-gateway/secrets/upstream
+        readOnly: true
+
+ingress:
+  main:
+    enabled: false
+
+# Who may reach the gateway. On by default, and templates/validate.yaml refuses to render without it: the gateway
+# takes the account from the edge's stamp and authenticates nobody (ADR-0058, ADR-0075), so this policy is the whole
+# trust. The default names the edge's pods in the release's namespace; a deployment in several namespaces adds a
+# namespaceSelector beside it.
+networkpolicies:
+  main:
+    enabled: true
+    controller: main
+    policyTypes: [Ingress]
+    rules:
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: another-edge
+          ports:
+            - {port: api, protocol: TCP}
+
+# The service's Grafana dashboard: the golden signals of the shared telemetry. Off by default.
+grafana:
+  enabled: false
+  folder: llm-gateway
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana

@@ -1,0 +1,36 @@
+{
+  "architecture": {
+    "input_modalities": [
+      "text"
+    ],
+    "instruct_type": null,
+    "modality": "text->text",
+    "output_modalities": [
+      "text"
+    ],
+    "tokenizer": "Other"
+  },
+  "canonical_slug": "minimal-1",
+  "context_length": 8192,
+  "created": 0,
+  "default_parameters": {},
+  "description": "",
+  "hugging_face_id": null,
+  "id": "minimal-1",
+  "name": "minimal-1",
+  "object": "model",
+  "owned_by": "Another",
+  "per_request_limits": null,
+  "pricing": {
+    "completion": "0.0000013000",
+    "input_cache_read": "0.0000001300",
+    "prompt": "0.0000001300"
+  },
+  "reasoning": null,
+  "supported_parameters": [],
+  "top_provider": {
+    "context_length": 8192,
+    "is_moderated": false,
+    "max_completion_tokens": 1024
+  }
+}

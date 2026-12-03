@@ -1,0 +1,277 @@
+//! The port and its types, in micro-units of the account's own currency (never floats, never converted).
+
+use chrono::{DateTime, Utc};
+
+use crate::BillingError;
+
+/// The person a call is for, as the edge stamps them (ADR-0071 decision 2): the two headers of openbilling's headers mode
+/// (`auth.mode: headers`, openbilling ADR 0016, *verified* 2026-12-02 in openbilling-rs v0.12.0). In that mode openbilling
+/// verifies no token: a call that acts for a person sends these headers, and every argument that names the owner or the
+/// member must equal them, or openbilling refuses the call with a 403 (decision 457 of 2026-12-02).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// The owner whose accounts pay, sent as [`OWNER_HEADER`](crate::OWNER_HEADER): the edge's `x-account-id`.
+    pub owner: String,
+    /// The person acting (the member of `getAllowed`), sent as [`SUBJECT_HEADER`](crate::SUBJECT_HEADER): the edge's
+    /// `x-edge-sub`.
+    pub subject: String,
+}
+
+impl Stamp {
+    /// The stamp of a person acting for their own personal account: the edge stamps both headers with the person's
+    /// `sub`, which is also the id of their personal account.
+    #[must_use]
+    pub fn person(sub: impl Into<String>) -> Self {
+        let sub = sub.into();
+        Self {
+            owner: sub.clone(),
+            subject: sub,
+        }
+    }
+}
+
+/// Whose authority a call carries.
+#[derive(Clone, Debug)]
+pub enum Caller {
+    /// This service itself, with no token and no [`Stamp`]: a call no person started (a reconciliation, a webhook, an
+    /// operator's procedure). A headers-mode openbilling reads no header for those; its NetworkPolicy names the callers.
+    Service,
+    /// A person's own access token, passed through (ADR-0007), and the [`Stamp`] of the same person. A token-mode
+    /// openbilling reads the token and lets it read what it owns (`sub` is the owner) and nothing else; a headers-mode
+    /// one ignores the token and holds the call to the stamp. Both are sent, so the call works against either mode.
+    Person {
+        /// The access token, without its scheme.
+        token: String,
+        /// The person the token was issued to.
+        stamp: Stamp,
+    },
+    /// No token: only the [`Stamp`], for a headers-mode openbilling. openbilling verifies nothing in that mode; the
+    /// network decides who reaches it (a NetworkPolicy).
+    Edge(Stamp),
+}
+
+/// What kind of credit a lot holds (openbilling's `LotKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LotKind {
+    /// The monthly allowance.
+    Allowance,
+    /// A promotion.
+    Promotion,
+    /// An operator's adjustment.
+    Adjustment,
+    /// A payment.
+    Payment,
+}
+
+/// A pot of credit and what is left of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lot {
+    /// The lot's id.
+    pub lot_id: String,
+    /// The openbilling account that holds it.
+    pub account_id: String,
+    /// The kind.
+    pub kind: LotKind,
+    /// The credit id that opened it, for a payment the payment id.
+    pub credit_id: Option<String>,
+    /// What it opened with.
+    pub amount_micros: i64,
+    /// What is left.
+    pub remaining_micros: i64,
+    /// When it stops being spendable, if ever.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// When it opened.
+    pub opened_at: DateTime<Utc>,
+}
+
+/// One of an owner's accounts in the currency, in draw order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountBalance {
+    /// The account's id.
+    pub account_id: String,
+    /// Its label (`main`, `promo`).
+    pub label: String,
+    /// What its drawable lots hold now.
+    pub available_micros: i64,
+}
+
+/// An owner's balance in one currency, as openbilling reads it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Balance {
+    /// The owner (a person's account id, or an organisation's).
+    pub owner: String,
+    /// The currency.
+    pub currency: String,
+    /// Each account, in draw order. Empty for an owner openbilling has never seen.
+    pub accounts: Vec<AccountBalance>,
+    /// What the owner can draw, all accounts together.
+    pub available_micros: i64,
+    /// What the owner owes (usage that found no credit).
+    pub debt_micros: i64,
+    /// Available less debt: signed.
+    pub net_micros: i64,
+    /// The owner's debt limit, if one is set.
+    pub debt_limit_micros: Option<i64>,
+    /// Whether the debt is above the limit.
+    pub past_limit: bool,
+    /// Every lot of every account, open and spent, as openbilling lists them.
+    pub lots: Vec<Lot>,
+}
+
+/// Where a credit came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreditSource {
+    /// A payment the provider confirmed.
+    Payment,
+    /// A promotion.
+    Promotion,
+    /// An operator's adjustment.
+    Adjustment,
+}
+
+/// One credit booked on an owner's accounts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Credit {
+    /// Its source.
+    pub source: CreditSource,
+    /// Its id: the payment id for a payment.
+    pub credit_id: String,
+    /// The account it went to.
+    pub account_id: String,
+    /// The amount, positive.
+    pub amount_micros: i64,
+    /// When it stops being spendable, if ever.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// When it was booked.
+    pub booked_at: DateTime<Utc>,
+}
+
+/// Applied usage on one UTC day (`YYYY-MM-DD`). A day with no usage has no row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DayUsage {
+    /// The UTC day.
+    pub day: String,
+    /// What was applied, positive.
+    pub amount_micros: i64,
+}
+
+/// An account opened, or found open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    /// openbilling's account id.
+    pub account_id: String,
+    /// True when it already existed.
+    pub replayed: bool,
+}
+
+/// A payment credited or a refund reversed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settled {
+    /// openbilling's account id.
+    pub account_id: String,
+    /// The ledger transaction: stored on the order as its entry id.
+    pub transaction: String,
+    /// True when it had been booked before (a retry).
+    pub replayed: bool,
+}
+
+/// A top-up openbilling started at the payment provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopUp {
+    /// The provider's payment id: the id the credit is booked under once it succeeds.
+    pub payment_id: String,
+    /// The provider's checkout id.
+    pub checkout_id: String,
+    /// Where the payer pays, when the provider gave one.
+    pub checkout_url: Option<String>,
+}
+
+/// openbilling's verdict on whether a member may spend for an owner now (`getAllowed`). openbilling decides it by the
+/// deployer's policy (its configuration file); this crate reads the verdict and applies no rule of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Allowed {
+    /// The member may spend.
+    Yes,
+    /// The member may not, by the check that decided: `debt_limit`, `balance` or `member_cap`, or `unknown_account` when
+    /// no currency was given and the owner holds no account to choose from (a word of `[a-z0-9_]`, safe to log).
+    Refused(String),
+}
+
+/// What the Another services ask of openbilling.
+#[async_trait::async_trait]
+pub trait Billing: Send + Sync {
+    /// The currencies this deployment offers (configuration), the first being the one shown when a caller has no
+    /// other. An owner holds one account per currency and nothing ever converts between them (ADR-0052).
+    fn currencies(&self) -> Vec<String>;
+
+    /// The owner's balance in `currency`, with its lots. An owner openbilling has never seen reads as zero, never as an
+    /// error. A currency the deployment does not offer is a `BadValue`.
+    async fn balance(
+        &self,
+        who: &Caller,
+        owner: &str,
+        currency: &str,
+    ) -> Result<Balance, BillingError>;
+
+    /// Whether `member` may spend for `owner` now (`getAllowed`). With a `currency`, in that currency: an owner with no
+    /// account in it holds no credit, so openbilling refuses it on the balance. With none, openbilling chooses the
+    /// currency from the owner's accounts (openbilling ADR 0017), and an owner with no account at all is refused
+    /// `unknown_account`. An answer that contradicts itself (allowed and refused, or neither) is a `BadValue`, never a
+    /// verdict. (`Caller::Service` with role `producer` or `operator`, or a `Caller` with a [`Stamp`] against a
+    /// headers-mode openbilling.)
+    async fn allowed(
+        &self,
+        who: &Caller,
+        owner: &str,
+        currency: Option<&str>,
+        member: &str,
+    ) -> Result<Allowed, BillingError>;
+
+    /// Every credit booked on the owner's accounts in `currency`, newest first.
+    async fn credits(
+        &self,
+        who: &Caller,
+        owner: &str,
+        currency: &str,
+    ) -> Result<Vec<Credit>, BillingError>;
+
+    /// The owner's applied usage in `currency` per UTC day from the day of `from` to the day of `to`, both included,
+    /// oldest first.
+    async fn usage_days(
+        &self,
+        who: &Caller,
+        owner: &str,
+        currency: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<DayUsage>, BillingError>;
+
+    /// Opens the owner's account in `currency`, once. A repeat is `replayed`. (`Caller::Service`, role `operator`.)
+    async fn open_account(&self, owner: &str, currency: &str) -> Result<Opened, BillingError>;
+
+    /// Asks openbilling to start a payment in `currency` that credits `owner`'s account in that currency `amount_micros`
+    /// (micro-units of `currency`) once it succeeds. openbilling records the terms and asks the provider for the payment and its checkout, so a payment it
+    /// later reads back is compared with what was asked. `key` makes a repeat answer the first start. A top-up is always
+    /// a person's (their order), so it carries the service's token (role `operator`, for a token-mode openbilling) and
+    /// the `stamp` of the person who asked (for a headers-mode one, which refuses an `owner` that is not the stamp's).
+    #[allow(clippy::too_many_arguments)] // the stamp, then the top-up's six terms
+    async fn start_top_up(
+        &self,
+        stamp: &Stamp,
+        key: &str,
+        owner: &str,
+        currency: &str,
+        amount_micros: i64,
+        success_url: &str,
+        cancel_url: &str,
+    ) -> Result<TopUp, BillingError>;
+
+    /// Has openbilling read the payment `payment_id` back from the provider and credit it, once by that id. A payment
+    /// that is not paid yet is [`BillingError::NotSettled`]; one that differs from what openbilling expects is a
+    /// `Conflict`. (`Caller::Service`, role `operator`.)
+    async fn settle_payment(&self, payment_id: &str) -> Result<Settled, BillingError>;
+
+    /// Has openbilling read the refund `refund_id` back from the provider and reverse it, once by that id, capped at
+    /// its payment. (`Caller::Service`, role `operator`.)
+    async fn settle_refund(&self, refund_id: &str) -> Result<Settled, BillingError>;
+}

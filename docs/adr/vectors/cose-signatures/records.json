@@ -1,0 +1,86 @@
+{
+ "test_only": true,
+ "description": "The record another-idp writes to Redis under cert:<kid> at issuance, sealed with its key.",
+ "records": [
+  {
+   "stem": "orchestrator",
+   "kid": "4a845c65d8752c6c",
+   "sealed": "glhnifVYIHd3UfHRwiSAkTF090DbUEwgqu_RiVyRiEpVQ8_7n7y9eDNzcGlmZmU6Ly9hbm90aGVyL25zL2Fub3RoZXItYWdlbnRpYy9zYS9vcmNoZXN0cmF0b3JgYAQBGmr9eLAaawFtMFhAoq5ccesCw5R_BPBvYpU3iNWIOAmkZRQnQDHFk98KCSvjXTe67CIKKFossvpCUGQ6QJC12bZJRu3PidZUR-mMDw"
+  },
+  {
+   "stem": "orchestrator-revoked",
+   "kid": "121bc572122f7138",
+   "sealed": "glhnifVYIEpv6sYFUvp-9nv39e8IQVa0Gel_qniyyn5HVMgB7aGzeDNzcGlmZmU6Ly9hbm90aGVyL25zL2Fub3RoZXItYWdlbnRpYy9zYS9vcmNoZXN0cmF0b3JgYAQBGmr9eLAaawFtMFhAccBl1yMJYj2K_ye3bgNVbpp9y076f-YMD5hvoHzvVDocnQW-iY_Guz0Gng0Fc4YWBtBL6xI5ehV0sm_rjKFSDw"
+  },
+  {
+   "stem": "adam",
+   "kid": "8333345f410ce233",
+   "sealed": "glhWifVYIEvMrPWzPScpziciggcvUR0QHDCIRn_3NM4aAK-jXYyDcXRlc3QtcGVyc29uLWFsaWNlbXJ1bi10ZXN0LTAwMDFlYWdlbnQCARpq_XiwGmsBbTBYQBMQaT_EjIH4xl2pmkoj5w1lg2G44lDqYEs_gmL7IduWc6I5LlsZET4UQsoLw6Riq8u3bLZT0_laAemYUci6IwA"
+  },
+  {
+   "stem": "adam-revoked",
+   "kid": "e1bffd122a628d2a",
+   "sealed": "glhWifVYIEANKBp41rq_-ykcBxX9kTLZWO71Tsf0gSakHog2wBm1cXRlc3QtcGVyc29uLWFsaWNlbXJ1bi10ZXN0LTAwMDFlYWdlbnQCARpq_XiwGmsBbTBYQFc1b2ZaF6Mm-ZM7zU1NmvykvmCR2nupRoUd_xqqFnnYDVVlc0YESzEaO9aiLsc1CEQ0M6zcUp0CS1eUPHrUdgY"
+  },
+  {
+   "stem": "adam-run-2",
+   "kid": "2e54dc8bbf8ac4bc",
+   "sealed": "glhWifVYIEvMrPWzPScpziciggcvUR0QHDCIRn_3NM4aAK-jXYyDcXRlc3QtcGVyc29uLWFsaWNlbXJ1bi10ZXN0LTAwMDJlYWdlbnQCARpq_XiwGmsBbTBYQJ_RUaOrJLzdNg-fsZsI5hhm4f0tseLLb4VmKKM8_GHdjeo0fXMrNySwwRM6B9-K--acPYtNxo9ev9FuKzUnzg0"
+  },
+  {
+   "stem": "person-ed25519",
+   "kid": "b4e5e455109c9f0f",
+   "sealed": "glhbifVYINdamAGCsQq31Uv-08lkBzoO4XLz2qYjJa8CGmj3B1EacXRlc3QtcGVyc29uLWFsaWNlcGRldi10ZXN0LWVkMjU1MTlnZGVza3RvcAECGmr9eLAaawazMFhAmGfkAsZxupD9c4qylrb6Dr1n9pVStTybykIwbiEYT5yKIJ_CEGlocUlB0n2KMnvCuPE3B6PTkLTgE_d0_H7nCA"
+  },
+  {
+   "stem": "person-p256",
+   "kid": "e5f7373473c0a20d",
+   "sealed": "glh3ifRYQQR8kTLyXETWCzMITlusbksqmGlY7HlxyWWM4pnG31o_UZLTfFkkMJzVp6UaPqXK6gdL9MCuO6pc12kZYYGbzIsncXRlc3QtcGVyc29uLWFsaWNlbWRldi10ZXN0LXAyNTZlcGhvbmUBAhpq_XiwGmsGszBYQFfO0djGzDUEwKDYBpdXzbhC4IZq8KX0V81SZHbChy_l8G6y7O2xgYPnS3QwwRl-0viIQfnUMU93NiGY359pIwI"
+  },
+  {
+   "stem": "device-turn",
+   "kid": "a8d2d604702aa30c",
+   "sealed": "glhbifVYIFIOlanF2b68AH8R46bTlf8cgmEdJd3d-5VyvWxgbnXzcXRlc3QtcGVyc29uLWFsaWNlcGRldi10ZXN0LWVkMjU1MTlnZGVza3RvcAICGmr9eLAaawazMFhAKuE915AQjvbujo1gQnNGp-zvv4kzvQ0h5wCb1F2qzUXQUi6SdjuzIxi0iC5bXVvrybYOnC4FClzlsEj70JsPCQ"
+  },
+  {
+   "stem": "device-revoked",
+   "kid": "3bb26a6f5ccfefb7",
+   "sealed": "glhZifVYIJhHePkA9nSN-P5Pun7tELcqXUMPj0tqozEjXA_c34qbcXRlc3QtcGVyc29uLWFsaWNlcGRldi10ZXN0LXJldm9rZWRlcGhvbmUBAhpq_XiwGmsGszBYQCvxR6PxvouRSc2R2Djj5DAw0vQH2VTEGA6ZLH-X049mnnyHdiH_LmyK4xUpxLx4UC4PMDfYFxMzdABq-kxsKgQ"
+  },
+  {
+   "stem": "device-expired",
+   "kid": "3c62e08d2dc79f13",
+   "sealed": "glhZifVYIHHIRpwTHgFK1L0p21h0mq-VzDQNFlkhueD7YAnFCJelcXRlc3QtcGVyc29uLWFsaWNlcGRldi10ZXN0LWV4cGlyZWRlcGhvbmUBAhpq9D4wGmr9hoRYQNOza-NSMOsiXcBgK2PFxdPRSPW8407ZRYqhaWwaNH2BnuHvP-6IuZX76cWE0maXq2073x2S-4joaVYWXP0olAg"
+  },
+  {
+   "stem": "orchestrator-wrong-ca",
+   "kid": "14fbc07a8cb9e9ad",
+   "sealed": "glhnifVYIJc0XXK4gqmpKLOJx6jOrR2ZAOGZqv5Fc46Cl3doXD5EeDNzcGlmZmU6Ly9hbm90aGVyL25zL2Fub3RoZXItYWdlbnRpYy9zYS9vcmNoZXN0cmF0b3JgYAQCGmr9eLAaawazMFhANhbm8KJhpODOHGlWNbhKh9UI3aZYDmQIxlCDRUUNvYV5lsw5k0Z7Cj-pPRYa6E3DkXffsWhEU9kXaTgTIJWKCQ"
+  },
+  {
+   "stem": "person-web",
+   "kid": "9cd4133975048d75",
+   "sealed": "glh0ifRYQQS2A-3F2-tcM3-A60gw6hri5hE9Q4kbEjAiD2bm51SJ6cucqwga_jp9epScnjYDvMZcMhk_IshvKDpk14Lazas6cXRlc3QtcGVyc29uLWFsaWNlbGRldi10ZXN0LXdlYmN3ZWIBAhpq_XiwGmsGszBYQAi8nFb1IGK_NpXPTrb-kqna2-7dD5SsU7NNJbit6plwIeXah0WcY3i2DUB1eo5tBPJIxWtn5TUeOQyUqlZ8jQk"
+  },
+  {
+   "stem": "person-web-ed25519",
+   "kid": "0420ed55ffa9503c",
+   "sealed": "glhbifVYIEDjb6H3oaIAObpAXFbDSINzRnuHx9sFcZKaQW9LfTd6cXRlc3QtcGVyc29uLWFsaWNldGRldi10ZXN0LXdlYi1lZDI1NTE5Y3dlYgECGmr9eLAaawazMFhAa1SybRRSVszlhHq_oNpFURucYal0Vc6SgbYRIzu-krohQ0huCq_HseCt_lo20YV1ybpIvao_DEQ2JxvLLZC5BA"
+  },
+  {
+   "stem": "request-ed25519",
+   "kid": "ad0e80f17fddd88e",
+   "sealed": "glhYifVYIEcBIYmbRLPU4aRjMa4G-oR-8E53_2M1zgBGyMlbsqvmcXRlc3QtcGVyc29uLWFsaWNlb2Rldi10ZXN0LXJlcS1lZGVwaG9uZQMCGmr9eLAaawazMFhAiMyaDnmkoCEhOvUa9ef6PhgMrfxl5rsBqOajB4WWjm2pAYvAj659zj7j8u5wq5tw8DLcNOYckxH-xNNNy3pqAA"
+  },
+  {
+   "stem": "request-p256",
+   "kid": "5e7b544df881e3eb",
+   "sealed": "glh7ifRYQQSVSCDPZe4cBU9RBePokdYEhZ7H1F0pE4Ibt9eA7C8JLd1Wx6s8BGJQs48Qtfx3unJFVKiLu6spva9LAZu7CNYMcXRlc3QtcGVyc29uLWFsaWNlcWRldi10ZXN0LXJlcS1wMjU2ZXBob25lAwIaav14sBprBrMwWECyhiWNa1hqZqGUxWYhs-AQIrX9RZvtvcP5g198sVqVgPr7oH5KK_03BUXUIbirNBu1fn5t3ZZguY_oteJwvW0O"
+  },
+  {
+   "stem": "request-two-uses",
+   "kid": "ba5344a5b99dc5db",
+   "sealed": "glhVifVYIEcBIYmbRLPU4aRjMa4G-oR-8E53_2M1zgBGyMlbsqvmcXRlc3QtcGVyc29uLWFsaWNlbGRldi10ZXN0LXR3b2VwaG9uZQMCGmr9eLAaawazMFhAIynccNBn1QRCnq_uRiQqH6QFs7_UB8Q1IAmgbWdShQF-l_wCI60ORL3fdQpPHH5ZFAnJY88WW1LRIU3A6eiCDA"
+  }
+ ]
+}

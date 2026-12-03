@@ -1,0 +1,1601 @@
+//! Process configuration (ADR-0053): one YAML file, `--config`; no environment variable is read.
+//! Every secret is a reference to a mounted file, resolved once at start; the file never holds a value.
+//!
+//! ```yaml
+//! listen: { port: 3010, basePath: /llm }  # basePath defaults to `/`
+//! surfaces: { openai: { basePath: /openai/v1 }, anthropic: { basePath: /anthropic/v1 } }  # the defaults
+//! identity:
+//!   mode: edge
+//!   accountHeader: x-account-id
+//!   signedAgents:                       # off when absent: a cloud agent's signed calls, checked here
+//!     audience: gateway                 # what another-signer signs for
+//!     seal: { publicKeysHex: ["c22b..."] }        # another-idp's seal keys, as the edge's file
+//!     redis: { url: { file: /secrets/edge-redis/url }, keyPrefix: "edge:" }   # the edge's Redis
+//!     prompt: { audience: "https://api.example.invalid", maxAgeSecs: 86400 }   # the person's signed prompt pays
+//! budget:
+//!   mode: enforce
+//!   openbilling: { url: http://openbilling.billing.svc.cluster.local:8080 }
+//! limits:                              # off when absent: no model is limited
+//!   windowSecs: 60                     # a fixed window, default 60
+//!   redis: { url: { file: /secrets/limits-redis/url } }   # shared by every replica; fails closed
+//!   default: { perAccount: 30 }        # for a model that names none
+//!   models: { example-model: { perAccount: 60, total: 600 } }
+//! usage: { sink: otel }
+//! telemetry:
+//!   otlpEndpoint: http://otel-collector:4318
+//!   otlpHeaders: [{ name: authorization, value: { file: /secrets/otel/authorization } }]
+//! providers:
+//!   - id: deepinfra
+//!     baseUrl: https://api.deepinfra.com/v1/openai
+//!     wires: [responses]
+//!     apiKey: { file: /secrets/deepinfra/apiKey }
+//! models:
+//!   - id: example-model
+//!     provider: deepinfra
+//!     providerModel: example-org/example-model
+//!     ...
+//! ```
+//!
+//! There is no API key, no JWT and no JWKS setting here, on purpose: the gateway checks no token (ADR-0058). The one
+//! credential it checks itself is a cloud agent's request signature (`identity.signedAgents`). `deny_unknown_fields` refuses one if somebody adds it. openbilling needs no credential either: it runs in
+//! its headers mode and the gateway forwards the caller's edge identity (`budget.openbilling`). There is no price
+//! or currency setting, other than a model's *display* price: the gateway does not price calls, and openbilling chooses
+//! the currency of a balance check.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use adam_service::base_path::BasePath;
+use adam_service::catalog::{Catalog, CatalogSection};
+use adam_service::config::file::{
+    FileError, Loaded, ProcessResolver, Rules, SecretRef, SecretString, Secrets,
+};
+use adam_service::config::startup::TelemetrySettings;
+use axum::http::HeaderName;
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::anthropic::{AnthropicSettings, Auth, Thinking};
+use crate::api::Surfaces;
+use crate::budget::BudgetMode;
+use crate::catalogue::{
+    DisplayPrice, ModelEntry, ModelExtras, REASONING_EFFORTS, Reasoning, RequestLimits,
+};
+use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
+use crate::gemini::{GeminiSettings, GeminiThinking};
+use crate::provider::{TransportMode, UpstreamWire};
+use crate::wire::Wire;
+
+/// The default port.
+pub const DEFAULT_PORT: u16 = 3010;
+/// A listed price above this (nano-USD per million tokens: USD 100 per million) is a typo. It is also the
+/// bound the collector's integer arithmetic is designed for (ADR-0058, "The collector prices").
+const MAX_PRICE: u64 = 100_000_000_000;
+
+/// The file.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FileConfig {
+    /// Where to bind.
+    #[serde(default)]
+    pub listen: ListenSection,
+    /// Where the caller's identity comes from.
+    #[serde(default)]
+    pub identity: IdentitySection,
+    /// The balance check.
+    #[serde(default)]
+    pub budget: BudgetSection,
+    /// The rate limit of each model, per account and in total (off when absent).
+    pub limits: Option<LimitsSection>,
+    /// Where usage events go.
+    #[serde(default)]
+    pub usage: UsageSection,
+    /// Logs, spans, metrics and the usage record: `adam_service`'s telemetry, as the other services.
+    #[serde(default)]
+    pub telemetry: TelemetryFileSection,
+    /// The model providers.
+    pub providers: Vec<ProviderSection>,
+    /// The catalogue.
+    pub models: Vec<ModelSection>,
+    /// What `/.well-known/api-catalog` publishes (ADR-0070). Not the model catalogue above.
+    pub catalog: CatalogSection,
+    /// Where each provider-compatible surface is served, under `listen.basePath`.
+    #[serde(default)]
+    pub surfaces: SurfacesSection,
+}
+
+/// `surfaces`: each provider-compatible surface's prefix. No surface is served at the bare root.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SurfacesSection {
+    /// The OpenAI-compatible surface (the Responses API and the model list), default `/openai/v1`.
+    #[serde(default)]
+    pub openai: SurfaceSection,
+    /// Anthropic's Messages surface (the Messages API and its model list), default `/anthropic/v1`.
+    #[serde(default)]
+    pub anthropic: SurfaceSection,
+}
+
+/// One surface.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SurfaceSection {
+    /// The surface's prefix under `listen.basePath`: `/openai/v1` (the OpenAI surface's default)
+    /// serves `/openai/v1/responses`. Never `/`.
+    pub base_path: Option<String>,
+}
+
+impl SurfacesSection {
+    /// The rules, under `surfaces`.
+    fn rules(&self) -> Vec<FileError> {
+        let mut errors = Vec::new();
+        for (key, raw) in [
+            ("surfaces.openai.basePath", self.openai.base_path.as_deref()),
+            (
+                "surfaces.anthropic.basePath",
+                self.anthropic.base_path.as_deref(),
+            ),
+        ] {
+            let refused = BasePath::rules(key, raw);
+            if refused.is_empty() && raw == Some("/") {
+                errors.push(FileError::rule(
+                    key,
+                    "must not be `/`: every surface has a prefix of its own, such as `/openai/v1`",
+                ));
+            }
+            errors.extend(refused);
+        }
+        let prefixes = self.surfaces();
+        if prefixes.openai == prefixes.anthropic {
+            errors.push(FileError::rule(
+                "surfaces.anthropic.basePath",
+                "must differ from `surfaces.openai.basePath`: each surface has a prefix of its own",
+            ));
+        }
+        errors
+    }
+
+    /// The prefixes. Run the rules first.
+    fn surfaces(&self) -> Surfaces {
+        let mut surfaces = Surfaces::default();
+        if let Some(openai) = self.openai.base_path.as_deref().and_then(BasePath::parse) {
+            surfaces.openai = openai;
+        }
+        if let Some(anthropic) = self
+            .anthropic
+            .base_path
+            .as_deref()
+            .and_then(BasePath::parse)
+        {
+            surfaces.anthropic = anthropic;
+        }
+        surfaces
+    }
+}
+
+/// `listen`.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ListenSection {
+    /// Default `0.0.0.0`.
+    pub host: Option<String>,
+    /// Default 3010. The platform's `HOST` and `PORT` still win.
+    pub port: Option<u16>,
+    /// The path the surfaces are served under (default `/`); each surface adds its own prefix
+    /// (`surfaces`). The probes and `/.well-known/api-catalog` stay at the root.
+    pub base_path: Option<String>,
+}
+
+/// `identity`: the gateway authenticates nobody; it reads what the edge stamped (`x-edge-*`, ADR-0068).
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct IdentitySection {
+    /// `edge` (default): a request without the edge's verified headers is refused 401. `open`: a request
+    /// with none is the account `local-dev`; for a developer's machine only.
+    #[serde(default)]
+    pub mode: IdentityMode,
+    /// The header that holds the verified mark (default `x-edge-verified`).
+    pub verified_header: Option<String>,
+    /// The value that mark must have (default `1`).
+    pub verified_value: Option<String>,
+    /// The header that holds the account id (default `x-account-id`).
+    pub account_header: Option<String>,
+    /// The header that holds the client, if any (default `x-edge-kind`).
+    pub client_header: Option<String>,
+    /// The signed-agent path (off when absent): a cloud agent's call, signed by `another-signer` and sent here directly,
+    /// is checked with the edge's verifier and billed to the person whose device signed the prompt it carries.
+    pub signed_agents: Option<SignedAgentsSection>,
+}
+
+/// `identity.signedAgents`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SignedAgentsSection {
+    /// The audience a request signature must name: the one `another-signer` signs for (its `audience`).
+    pub audience: String,
+    /// another-idp's keys that seal the records, as the edge's `seal`.
+    pub seal: SealSection,
+    /// The edge's Redis, where another-idp writes the records.
+    pub redis: RedisSection,
+    /// The person's signed prompt, which says who pays.
+    pub prompt: PromptSection,
+    /// The whole signature check's budget, milliseconds (default 1000, at most 10000).
+    pub verify_timeout_ms: Option<u64>,
+}
+
+/// `identity.signedAgents.seal`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SealSection {
+    /// another-idp's Ed25519 public keys (hex) that seal `cert:{<kid>}`: a list, so keys overlap in a rotation (ADR-0059).
+    pub public_keys_hex: Vec<String>,
+    /// Public keys (hex) no record may carry, sealed or not: the published test keys of the vectors. Any hex: it is
+    /// compared with a record's request key, which can be a 65-byte P-256 key, so the 32-byte rule of `publicKeysHex`
+    /// does not apply.
+    #[serde(default)]
+    pub refuse_public_keys_hex: Vec<String>,
+}
+
+/// `identity.signedAgents.redis`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RedisSection {
+    /// The connection URL: a mounted file.
+    pub url: SecretRef,
+    /// `single` (default) or `cluster`.
+    #[serde(default)]
+    pub mode: RedisMode,
+    /// A PEM file of the CA that signs a `rediss://` server's certificate.
+    pub ca_file: Option<PathBuf>,
+    /// The edge's `redis.keyPrefix` (default `edge:`). The records, the denylists and the replay claims are all read and
+    /// written under it, so a revocation the edge sees, the gateway sees, and one signed stream is never spent twice.
+    #[serde(default = "default_key_prefix")]
+    pub key_prefix: String,
+    /// The connection and answer timeout, milliseconds (default 150).
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_key_prefix() -> String {
+    adam_service::edge_store::KEY_PREFIX.to_owned()
+}
+
+/// How the edge's Redis is deployed.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RedisMode {
+    /// One node.
+    #[default]
+    Single,
+    /// A Redis cluster: the URL is a seed node.
+    Cluster,
+}
+
+/// `limits`: how many calls a model takes in a window, per person and in total (decisions of 2026-12-03). Absent, nothing
+/// is limited: that is a choice of the deployment, not a mode. Counted in Redis, so every replica sees one count; a Redis
+/// that does not answer refuses the call (503), never lets it through.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LimitsSection {
+    /// The length of the fixed window, seconds (1 to 86400, default 60).
+    pub window_secs: Option<u64>,
+    /// The Redis the counters live in.
+    pub redis: LimitsRedisSection,
+    /// The limit of a model that has no entry in `models`. Absent: such a model is unlimited.
+    pub default: Option<ModelLimitSection>,
+    /// A model's own limit, by catalogue id. It replaces `default` for that model, whole.
+    #[serde(default)]
+    pub models: BTreeMap<String, ModelLimitSection>,
+}
+
+/// One model's limits. A field left out is no limit of that kind.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ModelLimitSection {
+    /// The most calls one person (`x-account-id`, or a signed agent's run account) makes in a window.
+    pub per_account: Option<u64>,
+    /// The most calls all callers together make in a window.
+    pub total: Option<u64>,
+}
+
+/// `limits.redis`: as `identity.signedAgents.redis`, but a Redis of the gateway's own keys (default prefix `llm:`).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LimitsRedisSection {
+    /// The connection URL: a mounted file.
+    pub url: SecretRef,
+    /// `single` (default) or `cluster`.
+    #[serde(default)]
+    pub mode: RedisMode,
+    /// A PEM file of the CA that signs a `rediss://` server's certificate.
+    pub ca_file: Option<PathBuf>,
+    /// The prefix of every counter key (default `llm:`).
+    #[serde(default = "default_limits_prefix")]
+    pub key_prefix: String,
+    /// The connection and answer timeout, milliseconds (default 150).
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_limits_prefix() -> String {
+    "llm:".to_owned()
+}
+
+/// The rules of one model's limits (or the default's).
+fn one_limit(
+    errors: &mut Vec<FileError>,
+    at: String,
+    limit: &ModelLimitSection,
+    allow_empty: bool,
+) {
+    if limit.per_account == Some(0) {
+        errors.push(FileError::rule(
+            format!("{at}.perAccount"),
+            "expected at least 1; leave it out for no limit",
+        ));
+    }
+    if limit.total == Some(0) {
+        errors.push(FileError::rule(
+            format!("{at}.total"),
+            "expected at least 1; leave it out for no limit",
+        ));
+    }
+    if let (Some(per), Some(total)) = (limit.per_account, limit.total)
+        && per > total
+    {
+        errors.push(FileError::rule(
+            at.clone(),
+            "perAccount is above total, so it can never apply: lower it or raise total",
+        ));
+    }
+    if !allow_empty && limit.per_account.is_none() && limit.total.is_none() {
+        errors.push(FileError::rule(
+            at,
+            "names no limit: give perAccount or total, or remove it",
+        ));
+    }
+}
+
+/// The rules of `limits`.
+fn limits_rules(file: &FileConfig, section: &LimitsSection, errors: &mut Vec<FileError>) {
+    let key = "limits";
+    if section
+        .window_secs
+        .is_some_and(|secs| !(1..=86_400).contains(&secs))
+    {
+        errors.push(FileError::rule(
+            format!("{key}.windowSecs"),
+            "expected a whole number of seconds from 1 to 86400",
+        ));
+    }
+    only_files(errors, format!("{key}.redis.url"), &section.redis.url);
+    if !adam_service::edge_store::valid_key_prefix(&section.redis.key_prefix) {
+        errors.push(FileError::rule(
+            format!("{key}.redis.keyPrefix"),
+            adam_service::edge_store::KEY_PREFIX_RULE,
+        ));
+    }
+    if section.redis.timeout_ms == Some(0) {
+        errors.push(FileError::rule(
+            format!("{key}.redis.timeoutMs"),
+            "expected at least 1",
+        ));
+    }
+    if let Some(default) = &section.default {
+        one_limit(errors, format!("{key}.default"), default, false);
+    }
+    for (id, limit) in &section.models {
+        if !file.models.iter().any(|m| &m.id == id) {
+            errors.push(FileError::rule(
+                format!("{key}.models.{id}"),
+                "is not a model of `models`",
+            ));
+        }
+        // A model that lists neither is unlimited, even under a default.
+        one_limit(errors, format!("{key}.models.{id}"), limit, true);
+    }
+    if section.default.is_none() && section.models.is_empty() {
+        errors.push(FileError::rule(
+            key,
+            "limits nothing: give `default` or `models`, or remove the section",
+        ));
+    }
+}
+
+/// `identity.signedAgents.prompt`: the person's prompt envelope, which a call carries in `Prompt-User-Signature` and
+/// `Prompt-Binding`. The person is the `sub` of the record of the key that signed it. The old `broker` key is refused as
+/// an unknown field: the orchestrator's credential broker no longer says who pays.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PromptSection {
+    /// The audience an envelope must name: the API origin the person's device signed for (the orchestrator's
+    /// `server.publicOrigin`).
+    pub audience: String,
+    /// The oldest an envelope's `iat` may be, seconds (1 to 604800, default 86400: 24 hours, the owner's decision of
+    /// 2026-12-03). An older envelope is refused 403 `prompt_expired`.
+    pub max_age_secs: Option<u64>,
+    /// The workloads that may present an envelope the person signed for another agent (default `["orchestrator"]`: its
+    /// title and description calls summarise any thread). Any other workload's name must be the binding's `agent`
+    /// (ADR-0079).
+    pub any_agent_workloads: Option<Vec<String>>,
+}
+
+/// The rules of `identity.signedAgents`.
+fn signed_agents_rules(section: &SignedAgentsSection, errors: &mut Vec<FileError>) {
+    let key = "identity.signedAgents";
+    if section.audience.trim().is_empty() {
+        errors.push(FileError::rule(
+            format!("{key}.audience"),
+            "name the audience the signer signs for",
+        ));
+    }
+    if section.seal.public_keys_hex.is_empty() {
+        errors.push(FileError::rule(
+            format!("{key}.seal.publicKeysHex"),
+            "name at least one key",
+        ));
+    }
+    for (i, hex_key) in section.seal.public_keys_hex.iter().enumerate() {
+        if !hex::decode(hex_key).is_ok_and(|b| b.len() == 32) {
+            errors.push(FileError::rule(
+                format!("{key}.seal.publicKeysHex[{i}]"),
+                "expected 64 hex characters (a 32-byte Ed25519 key)",
+            ));
+        }
+    }
+    // The refuse list is compared with a record's request key, which can be a 65-byte P-256 key: any hex, as the edge
+    // reads it.
+    for (i, hex_key) in section.seal.refuse_public_keys_hex.iter().enumerate() {
+        if hex::decode(hex_key).is_err() {
+            errors.push(FileError::rule(
+                format!("{key}.seal.refusePublicKeysHex[{i}]"),
+                "expected hex",
+            ));
+        }
+    }
+    only_files(errors, format!("{key}.redis.url"), &section.redis.url);
+    if !adam_service::edge_store::valid_key_prefix(&section.redis.key_prefix) {
+        errors.push(FileError::rule(
+            format!("{key}.redis.keyPrefix"),
+            adam_service::edge_store::KEY_PREFIX_RULE,
+        ));
+    }
+    if section.redis.timeout_ms == Some(0) {
+        errors.push(FileError::rule(
+            format!("{key}.redis.timeoutMs"),
+            "expected at least 1",
+        ));
+    }
+    if section
+        .verify_timeout_ms
+        .is_some_and(|ms| !(1..=10_000).contains(&ms))
+    {
+        errors.push(FileError::rule(
+            format!("{key}.verifyTimeoutMs"),
+            "expected a whole number of milliseconds from 1 to 10000",
+        ));
+    }
+    if section.prompt.audience.trim().is_empty() {
+        errors.push(FileError::rule(
+            format!("{key}.prompt.audience"),
+            "name the audience the person's device signs for (the API origin)",
+        ));
+    }
+    if section
+        .prompt
+        .max_age_secs
+        .is_some_and(|secs| !(1..=MAX_PROMPT_AGE_SECS).contains(&secs))
+    {
+        errors.push(FileError::rule(
+            format!("{key}.prompt.maxAgeSecs"),
+            "expected a whole number of seconds from 1 to 604800",
+        ));
+    }
+    if section
+        .prompt
+        .any_agent_workloads
+        .as_ref()
+        .is_some_and(|names| names.iter().any(|name| name.trim().is_empty()))
+    {
+        errors.push(FileError::rule(
+            format!("{key}.prompt.anyAgentWorkloads"),
+            "name each workload, or leave the list out",
+        ));
+    }
+}
+
+/// The longest an envelope may be allowed to live: seven days.
+const MAX_PROMPT_AGE_SECS: u64 = 604_800;
+/// The default: 24 hours.
+const DEFAULT_PROMPT_AGE_SECS: u64 = 86_400;
+
+/// The identity modes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum IdentityMode {
+    /// Refuse a request without the edge's headers.
+    #[default]
+    Edge,
+    /// Local development only.
+    Open,
+}
+
+/// `budget`.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BudgetSection {
+    /// `enforce` (default) or `off`. Read as a word so that a removed one gets a clear error.
+    pub mode: Option<String>,
+    /// Where the balance is read: openbilling's `getAllowed` (ADR-0058, slice 3). Without it, `enforce` has no source
+    /// and every metered call is a 503 `budget_unavailable`.
+    pub openbilling: Option<OpenBillingSection>,
+}
+
+/// `budget.openbilling`: where openbilling is and how long a model call waits for it. Nothing else: openbilling runs in
+/// its headers mode (no token, openbilling ADR 0016) and chooses the currency (openbilling ADR 0017).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpenBillingSection {
+    /// openbilling's root URL (`/v1` is added), such as its in-cluster Service.
+    pub url: String,
+    /// The longest a model call waits for the check, in milliseconds (100 to 10000, default 2000). Past it the call is a
+    /// 503 `budget_unavailable`.
+    pub timeout_ms: Option<u64>,
+}
+
+/// An http(s) URL.
+fn http_url(value: &str) -> bool {
+    value.starts_with("https://") || value.starts_with("http://")
+}
+
+/// The rules of `budget.openbilling`.
+fn openbilling_rules(
+    section: &OpenBillingSection,
+    mode: Option<&str>,
+    errors: &mut Vec<FileError>,
+) {
+    if BudgetModeSetting::parse(mode) == Ok(BudgetModeSetting::Off) {
+        errors.push(FileError::rule(
+            "budget.openbilling",
+            "`mode: off` asks nothing; remove the section or use `enforce`",
+        ));
+    }
+    if !http_url(&section.url) {
+        errors.push(FileError::rule(
+            "budget.openbilling.url",
+            "expected an http(s) URL",
+        ));
+    }
+    if section
+        .timeout_ms
+        .is_some_and(|ms| !(100..=10_000).contains(&ms))
+    {
+        errors.push(FileError::rule(
+            "budget.openbilling.timeoutMs",
+            "expected a whole number of milliseconds from 100 to 10000",
+        ));
+    }
+}
+
+/// The budget modes, as the file spells them. There is no shadow mode: a limiter that records
+/// and refuses nothing sells nothing (the owner, 2026-11-28 and 2026-12-02; decision 245).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BudgetModeSetting {
+    /// Do not ask. For a developer's machine, as `identity.mode: open`; never set in a deployment.
+    Off,
+    /// Ask and refuse: 402 on an empty balance, 503 `budget_unavailable` when it cannot be read.
+    #[default]
+    Enforce,
+}
+
+impl BudgetModeSetting {
+    /// The setting a file's word names.
+    ///
+    /// # Errors
+    /// Why the word is not a mode. `shadow` says it was removed.
+    pub fn parse(word: Option<&str>) -> Result<Self, &'static str> {
+        match word {
+            None | Some("enforce") => Ok(Self::Enforce),
+            Some("off") => Ok(Self::Off),
+            Some("shadow") => Err(
+                "`shadow` was removed: the budget gate only enforces, so a call is never let through unmetered; use `enforce`",
+            ),
+            Some(_) => Err("expected `enforce` or `off`"),
+        }
+    }
+}
+
+/// `usage`.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UsageSection {
+    /// `otel` (default): a log record through the OTLP pipeline. `file`: JSON lines, for a developer.
+    #[serde(default)]
+    pub sink: UsageSinkSetting,
+    /// The file for `sink: file`.
+    pub file: Option<PathBuf>,
+}
+
+/// Where usage events go.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageSinkSetting {
+    /// An OpenTelemetry log record.
+    #[default]
+    Otel,
+    /// A JSON-lines file.
+    File,
+}
+
+/// `telemetry`: the same keys as the other services' files, plus OTLP headers.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TelemetryFileSection {
+    /// `json` (default) or `text`.
+    pub log_format: Option<LogFormatSetting>,
+    /// A `tracing` filter directive (default `info,tower_http=info`).
+    pub log_filter: Option<String>,
+    /// The collector's OTLP/HTTP base URL, for spans, metrics and logs. Without it nothing is exported.
+    pub otlp_endpoint: Option<String>,
+    /// Headers sent with every OTLP request, each value a reference to a mounted file.
+    #[serde(default)]
+    pub otlp_headers: Vec<HeaderSection>,
+}
+
+/// A log line's format.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormatSetting {
+    /// Human-readable.
+    Text,
+    /// One JSON object per line.
+    Json,
+}
+
+/// One OTLP header.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HeaderSection {
+    /// The header's name.
+    pub name: String,
+    /// Where its value is.
+    pub value: SecretRef,
+}
+
+/// One provider.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProviderSection {
+    /// The name models refer to.
+    pub id: String,
+    /// The base URL of its OpenAI-compatible API, below which `/responses` is.
+    pub base_url: String,
+    /// The wires it speaks as they are. The first slice passes a call through only to a provider that speaks its wire.
+    pub wires: Vec<Wire>,
+    /// Its bearer key: `{ file: PATH }`. Absent for a provider that takes none.
+    pub api_key: Option<SecretRef>,
+    /// `gen_ai.provider.name` (default `openai`).
+    pub genai_name: Option<String>,
+    /// Seconds to wait for each piece of an answer (default 900; a llama.cpp model that is asleep is slow).
+    pub read_timeout_secs: Option<u64>,
+    /// How the gateway reaches it: `sse` (default), `websocket` (the Responses WebSocket mode; a refused
+    /// upgrade fails the call) or `websocket_then_sse` (SSE only when the upgrade is refused).
+    pub transport: Option<TransportMode>,
+    /// The wire it speaks upstream: `responses` (default) or `chat_completions` (DeepInfra, Fireworks,
+    /// Together, OpenRouter, llama.cpp, Mistral). The front door stays Responses; the gateway translates.
+    pub upstream_wire: Option<UpstreamWire>,
+    /// What differs between Chat Completions providers. Only with `upstreamWire: chat_completions`.
+    pub chat: Option<ChatSection>,
+    /// What differs per Anthropic provider. Only with `upstreamWire: anthropic_messages`.
+    pub anthropic: Option<AnthropicSection>,
+    /// What differs per Gemini provider. Only with `upstreamWire: gemini_generate_content`.
+    pub gemini: Option<GeminiSection>,
+}
+
+/// What a Gemini provider needs that the others do not (ADR-0058, amended 2026-12-02).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GeminiSection {
+    /// `default` (`includeThoughts` when a call asks for an effort) or `level` (also `thinkingLevel`; the
+    /// value's spelling is *unverified*).
+    pub thinking: Option<GeminiThinking>,
+}
+
+/// What an Anthropic Messages provider needs that the others do not (ADR-0058, amended 2026-12-02).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AnthropicSection {
+    /// The `anthropic-version` header (default `2026-10-21`, the value Anthropic's overview and versioning pages show
+    /// as current on 2026-12-02; `2023-06-01` is listed as an older version).
+    pub version: Option<String>,
+    /// `x_api_key` (default) or `bearer`.
+    pub auth: Option<Auth>,
+    /// `max_tokens` when a call names none: Messages requires it (default 8192).
+    pub default_max_tokens: Option<u64>,
+    /// `default` (no `thinking` field) or `adaptive` (summarized thinking when the call asks for an effort).
+    pub thinking: Option<Thinking>,
+}
+
+/// What differs between providers that speak Chat Completions (ADR-0058, amended 2026-12-02).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatSection {
+    /// How the reasoning effort goes: `reasoning_effort` (default), `reasoning_object` (OpenRouter's
+    /// `reasoning: {effort}`) or `none`.
+    pub reasoning_param: Option<ReasoningParam>,
+    /// `max_tokens` (default, accepted everywhere read) or `max_completion_tokens`.
+    pub max_tokens_param: Option<MaxTokensParam>,
+    /// Send `stream_options.include_usage` (default true). OpenAI and llama.cpp need it; whether
+    /// DeepInfra, Together and OpenRouter accept it is *unverified*, so set false for a provider that refuses it.
+    pub include_usage: Option<bool>,
+}
+
+/// One model.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ModelSection {
+    /// The name callers use.
+    pub id: String,
+    /// A display name (default the id).
+    pub name: Option<String>,
+    /// `providers[].id`.
+    pub provider: String,
+    /// The provider's name for it.
+    pub provider_model: String,
+    /// Unix seconds shown as `created` (default 0).
+    pub created: Option<u64>,
+    /// The context window in tokens.
+    pub context_length: u64,
+    /// Default `[text]`.
+    pub input_modalities: Option<Vec<String>>,
+    /// Default `[text]`.
+    pub output_modalities: Option<Vec<String>>,
+    /// The request parameters the model honours.
+    #[serde(default)]
+    pub supported_parameters: Vec<String>,
+    /// The provider's context window (default `contextLength`).
+    pub top_provider_context_length: Option<u64>,
+    /// The most tokens one answer may have.
+    pub max_completion_tokens: u64,
+    /// The listed price, for the model list only.
+    pub display_pricing: ModelPricing,
+    /// OpenRouter's `description`.
+    pub description: Option<String>,
+    /// OpenRouter's `canonical_slug` (default the id).
+    pub canonical_slug: Option<String>,
+    /// OpenRouter's `hugging_face_id` (default null).
+    pub hugging_face_id: Option<String>,
+    /// OpenRouter's `architecture.modality`, e.g. `text+image->text` (default: derived from the modality lists).
+    pub modality: Option<String>,
+    /// OpenRouter's `architecture.tokenizer` (default `Other`).
+    pub tokenizer: Option<String>,
+    /// OpenRouter's `architecture.instruct_type` (default null).
+    pub instruct_type: Option<String>,
+    /// OpenRouter's `top_provider.is_moderated` (default false).
+    pub is_moderated: Option<bool>,
+    /// OpenRouter's `per_request_limits` (default null).
+    pub per_request_limits: Option<RequestLimitsSection>,
+    /// OpenRouter's `default_parameters`: `temperature`, `top_p`, `top_k`, `frequency_penalty`,
+    /// `presence_penalty` or `repetition_penalty`, each a number or null.
+    #[serde(default)]
+    pub default_parameters: BTreeMap<String, Option<f64>>,
+    /// The model's reasoning levels (default: none, listed as null).
+    pub reasoning: Option<ReasoningSection>,
+}
+
+/// A model's per-request limits.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RequestLimitsSection {
+    /// Most prompt tokens in one request.
+    pub prompt_tokens: u64,
+    /// Most completion tokens in one request.
+    pub completion_tokens: u64,
+}
+
+/// A model's reasoning, in OpenRouter's names. An effort is a value of the Responses API's
+/// `reasoning.effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. When efforts are
+/// listed, the gateway refuses a call whose `reasoning.effort` is not one of them (400,
+/// `reasoning_effort_not_supported`).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReasoningSection {
+    /// The model always reasons, so `none` is not a choice (default false).
+    pub mandatory: Option<bool>,
+    /// Whether it reasons when the caller says nothing (default: not stated).
+    pub default_enabled: Option<bool>,
+    /// The `reasoning.effort` values it takes (default: none named, nothing refused).
+    #[serde(default)]
+    pub supported_efforts: Vec<String>,
+    /// The effort used when the caller names none; one of `supportedEfforts`.
+    pub default_effort: Option<String>,
+}
+
+/// A model's **display** price, in nano-USD per million tokens: the charged price
+/// (USD 1 per million is `1000000000`). Nothing computes with it.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ModelPricing {
+    /// Input tokens.
+    pub input_nano_per_million: u64,
+    /// Cached input tokens (default: the input price).
+    pub cached_input_nano_per_million: Option<u64>,
+    /// Output tokens.
+    pub output_nano_per_million: u64,
+    /// OpenRouter's `pricing.request`, nano-USD per request (default: not listed).
+    pub request_nano_usd: Option<u64>,
+    /// OpenRouter's `pricing.image`, nano-USD per input image (default: not listed).
+    pub image_nano_usd: Option<u64>,
+    /// OpenRouter's `pricing.web_search`, nano-USD per search (default: not listed).
+    pub web_search_nano_usd: Option<u64>,
+    /// OpenRouter's `pricing.internal_reasoning`, nano-USD per million reasoning tokens (default: not listed).
+    pub internal_reasoning_nano_per_million: Option<u64>,
+    /// OpenRouter's `pricing.input_cache_write`, nano-USD per million cache-write tokens (default: not listed).
+    pub input_cache_write_nano_per_million: Option<u64>,
+}
+
+/// The parameters whose defaults `/v1/models` may list (the ones OpenRouter lists).
+const DEFAULT_PARAMETER_NAMES: [&str; 6] = [
+    "temperature",
+    "top_p",
+    "top_k",
+    "frequency_penalty",
+    "presence_penalty",
+    "repetition_penalty",
+];
+
+impl Secrets for FileConfig {
+    fn secrets(&self) -> Vec<(&'static str, &SecretRef)> {
+        // The keys are many and named by the file; they are resolved in `Config::from_file`.
+        Vec::new()
+    }
+}
+
+fn only_files(errors: &mut Vec<FileError>, key: String, reference: &SecretRef) {
+    if !matches!(reference, SecretRef::File(_)) {
+        errors.push(FileError::rule(
+            key,
+            "a secret is a mounted file here: write `{ file: PATH }`",
+        ));
+    }
+}
+
+impl Rules for FileConfig {
+    fn rules(&self) -> Vec<FileError> {
+        let mut errors = self.catalog.rules("catalog");
+        errors.extend(BasePath::rules(
+            "listen.basePath",
+            self.listen.base_path.as_deref(),
+        ));
+        errors.extend(self.surfaces.rules());
+        if self.listen.port == Some(0) {
+            errors.push(FileError::rule(
+                "listen.port",
+                "expected a whole number between 1 and 65535",
+            ));
+        }
+        for (key, header) in [
+            ("identity.verifiedHeader", &self.identity.verified_header),
+            ("identity.accountHeader", &self.identity.account_header),
+            ("identity.clientHeader", &self.identity.client_header),
+        ] {
+            if let Some(name) = header
+                && HeaderName::try_from(name.to_ascii_lowercase()).is_err()
+            {
+                errors.push(FileError::rule(key, "not a valid header name"));
+            }
+        }
+        if self.identity.verified_value.as_deref() == Some("") {
+            errors.push(FileError::rule(
+                "identity.verifiedValue",
+                "a value that every request could carry is not a check; give one",
+            ));
+        }
+        if let Err(reason) = BudgetModeSetting::parse(self.budget.mode.as_deref()) {
+            errors.push(FileError::rule("budget.mode", reason));
+        }
+        if let Some(section) = &self.budget.openbilling {
+            openbilling_rules(section, self.budget.mode.as_deref(), &mut errors);
+        }
+        if let Some(section) = &self.identity.signed_agents {
+            signed_agents_rules(section, &mut errors);
+        }
+        if let Some(section) = &self.limits {
+            limits_rules(self, section, &mut errors);
+        }
+        match (self.usage.sink, &self.usage.file) {
+            (UsageSinkSetting::File, None) => {
+                errors.push(FileError::rule("usage.file", "`sink: file` needs a file"))
+            }
+            (UsageSinkSetting::Otel, Some(_)) => errors.push(FileError::rule(
+                "usage.file",
+                "only `sink: file` takes a file",
+            )),
+            _ => {}
+        }
+        if self.usage.sink == UsageSinkSetting::Otel && self.telemetry.otlp_endpoint.is_none() {
+            errors.push(FileError::rule(
+                "usage.sink",
+                "`otel` needs telemetry.otlpEndpoint; set it, or use `sink: file` for a development run",
+            ));
+        }
+        if let Some(endpoint) = &self.telemetry.otlp_endpoint
+            && !(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+        {
+            errors.push(FileError::rule(
+                "telemetry.otlpEndpoint",
+                "expected an http(s) URL",
+            ));
+        }
+        if self.telemetry.otlp_endpoint.is_none() && !self.telemetry.otlp_headers.is_empty() {
+            errors.push(FileError::rule(
+                "telemetry.otlpHeaders",
+                "headers need telemetry.otlpEndpoint",
+            ));
+        }
+        for (index, header) in self.telemetry.otlp_headers.iter().enumerate() {
+            let key = format!("telemetry.otlpHeaders[{index}]");
+            if HeaderName::try_from(header.name.to_ascii_lowercase()).is_err() {
+                errors.push(FileError::rule(
+                    format!("{key}.name"),
+                    "not a valid header name",
+                ));
+            }
+            only_files(&mut errors, format!("{key}.value"), &header.value);
+        }
+        let mut provider_ids = BTreeSet::new();
+        for (index, provider) in self.providers.iter().enumerate() {
+            let key = format!("providers[{index}]");
+            if provider.id.trim().is_empty() || !provider_ids.insert(provider.id.as_str()) {
+                errors.push(FileError::rule(
+                    format!("{key}.id"),
+                    "must be non-empty and unique",
+                ));
+            }
+            if !(provider.base_url.starts_with("https://")
+                || provider.base_url.starts_with("http://"))
+            {
+                errors.push(FileError::rule(
+                    format!("{key}.baseUrl"),
+                    "expected an http(s) URL",
+                ));
+            }
+            if provider.wires.is_empty() {
+                errors.push(FileError::rule(
+                    format!("{key}.wires"),
+                    "name at least one wire",
+                ));
+            }
+            if provider.read_timeout_secs == Some(0) {
+                errors.push(FileError::rule(
+                    format!("{key}.readTimeoutSecs"),
+                    "expected at least 1",
+                ));
+            }
+            if let Some(reference) = &provider.api_key {
+                only_files(&mut errors, format!("{key}.apiKey"), reference);
+            }
+            let wire = provider.upstream_wire.unwrap_or_default();
+            let chat = wire == UpstreamWire::ChatCompletions;
+            if provider.gemini.is_some() && wire != UpstreamWire::GeminiGenerateContent {
+                errors.push(FileError::rule(
+                    format!("{key}.gemini"),
+                    "only with `upstreamWire: gemini_generate_content`",
+                ));
+            }
+            if provider.anthropic.is_some() && wire != UpstreamWire::AnthropicMessages {
+                errors.push(FileError::rule(
+                    format!("{key}.anthropic"),
+                    "only with `upstreamWire: anthropic_messages`",
+                ));
+            }
+            if provider
+                .anthropic
+                .as_ref()
+                .and_then(|a| a.default_max_tokens)
+                == Some(0)
+            {
+                errors.push(FileError::rule(
+                    format!("{key}.anthropic.defaultMaxTokens"),
+                    "expected at least 1",
+                ));
+            }
+            if provider.chat.is_some() && !chat {
+                errors.push(FileError::rule(
+                    format!("{key}.chat"),
+                    "only with `upstreamWire: chat_completions`",
+                ));
+            }
+            if wire != UpstreamWire::Responses
+                && provider.transport.is_some_and(|t| t != TransportMode::Sse)
+            {
+                errors.push(FileError::rule(
+                    format!("{key}.transport"),
+                    "only a Responses provider can be `websocket` (no provider read has a WebSocket mode for another wire)",
+                ));
+            }
+        }
+        if self.models.is_empty() {
+            errors.push(FileError::rule("models", "name at least one model"));
+        }
+        let mut model_ids = BTreeSet::new();
+        for (index, model) in self.models.iter().enumerate() {
+            let key = format!("models[{index}]");
+            if model.id.trim().is_empty() || !model_ids.insert(model.id.as_str()) {
+                errors.push(FileError::rule(
+                    format!("{key}.id"),
+                    "must be non-empty and unique",
+                ));
+            }
+            if !provider_ids.contains(model.provider.as_str()) {
+                errors.push(FileError::rule(
+                    format!("{key}.provider"),
+                    "names no provider of this file",
+                ));
+            }
+            if model.context_length == 0 || model.max_completion_tokens == 0 {
+                errors.push(FileError::rule(
+                    key.clone(),
+                    "contextLength and maxCompletionTokens must be above zero",
+                ));
+            }
+            let p = model.display_pricing;
+            for (name, price) in [
+                ("inputNanoPerMillion", p.input_nano_per_million),
+                (
+                    "cachedInputNanoPerMillion",
+                    p.cached_input_nano_per_million.unwrap_or(0),
+                ),
+                ("outputNanoPerMillion", p.output_nano_per_million),
+                ("requestNanoUsd", p.request_nano_usd.unwrap_or(0)),
+                ("imageNanoUsd", p.image_nano_usd.unwrap_or(0)),
+                ("webSearchNanoUsd", p.web_search_nano_usd.unwrap_or(0)),
+                (
+                    "internalReasoningNanoPerMillion",
+                    p.internal_reasoning_nano_per_million.unwrap_or(0),
+                ),
+                (
+                    "inputCacheWriteNanoPerMillion",
+                    p.input_cache_write_nano_per_million.unwrap_or(0),
+                ),
+            ] {
+                if price > MAX_PRICE {
+                    errors.push(FileError::rule(
+                        format!("{key}.displayPricing.{name}"),
+                        "is not a plausible price",
+                    ));
+                }
+            }
+            model_extras_rules(model, &key, &mut errors);
+        }
+        errors
+    }
+}
+
+/// The rules for the OpenRouter fields and the reasoning levels of one model.
+fn model_extras_rules(model: &ModelSection, key: &str, errors: &mut Vec<FileError>) {
+    for (name, value) in [
+        ("canonicalSlug", &model.canonical_slug),
+        ("modality", &model.modality),
+        ("tokenizer", &model.tokenizer),
+    ] {
+        if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            errors.push(FileError::rule(
+                format!("{key}.{name}"),
+                "must not be empty; leave it out",
+            ));
+        }
+    }
+    if let Some(limits) = model.per_request_limits
+        && (limits.prompt_tokens == 0 || limits.completion_tokens == 0)
+    {
+        errors.push(FileError::rule(
+            format!("{key}.perRequestLimits"),
+            "promptTokens and completionTokens must be above zero",
+        ));
+    }
+    for (name, value) in &model.default_parameters {
+        if !DEFAULT_PARAMETER_NAMES.contains(&name.as_str()) {
+            errors.push(FileError::rule(
+                format!("{key}.defaultParameters.{name}"),
+                "is not a parameter with a listed default (temperature, top_p, top_k, frequency_penalty, presence_penalty, repetition_penalty)",
+            ));
+        } else if value.is_some_and(|v| !v.is_finite()) {
+            errors.push(FileError::rule(
+                format!("{key}.defaultParameters.{name}"),
+                "expected a number or null",
+            ));
+        }
+    }
+    let Some(reasoning) = &model.reasoning else {
+        return;
+    };
+    let at = format!("{key}.reasoning");
+    let mut seen = BTreeSet::new();
+    for effort in &reasoning.supported_efforts {
+        if !REASONING_EFFORTS.contains(&effort.as_str()) {
+            errors.push(FileError::rule(
+                format!("{at}.supportedEfforts"),
+                "each effort must be a Responses API `reasoning.effort` value: none, minimal, low, medium, high, xhigh or max",
+            ));
+        } else if !seen.insert(effort.as_str()) {
+            errors.push(FileError::rule(
+                format!("{at}.supportedEfforts"),
+                "lists an effort twice",
+            ));
+        }
+    }
+    if let Some(default) = &reasoning.default_effort
+        && !reasoning.supported_efforts.contains(default)
+    {
+        errors.push(FileError::rule(
+            format!("{at}.defaultEffort"),
+            "must be one of supportedEfforts",
+        ));
+    }
+    if reasoning.mandatory == Some(true) && reasoning.supported_efforts.iter().any(|e| e == "none")
+    {
+        errors.push(FileError::rule(
+            format!("{at}.mandatory"),
+            "a model that always reasons cannot list the effort `none`",
+        ));
+    }
+    if !model.supported_parameters.iter().any(|p| p == "reasoning") {
+        errors.push(FileError::rule(
+            format!("{key}.supportedParameters"),
+            "a model with `reasoning` levels must list `reasoning` as a supported parameter",
+        ));
+    }
+}
+
+/// A provider, with its key read.
+#[derive(Clone, Debug)]
+pub struct ProviderSettings {
+    /// The id.
+    pub id: String,
+    /// The base URL.
+    pub base_url: String,
+    /// The wires it speaks.
+    pub wires: Vec<Wire>,
+    /// The bearer key. Prints `<redacted>`.
+    pub key: Option<SecretString>,
+    /// `gen_ai.provider.name`.
+    pub genai_name: String,
+    /// The wait for each piece of an answer.
+    pub read_timeout: Duration,
+    /// How it is reached.
+    pub transport: TransportMode,
+    /// The wire it speaks upstream.
+    pub upstream_wire: UpstreamWire,
+    /// The Chat Completions differences.
+    pub chat: ChatFlavour,
+    /// The Anthropic differences.
+    pub anthropic: AnthropicSettings,
+    /// The Gemini differences.
+    pub gemini: GeminiSettings,
+}
+
+/// Where usage events go, resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageDestination {
+    /// A log record through OTLP.
+    Otel,
+    /// A JSON-lines file.
+    File(PathBuf),
+}
+
+/// `budget.openbilling`, resolved.
+#[derive(Clone, Debug)]
+pub struct OpenBillingSettings {
+    /// openbilling's root URL.
+    pub url: String,
+    /// The bound of one whole check.
+    pub timeout: Duration,
+}
+
+/// `identity.signedAgents`, resolved.
+#[derive(Clone, Debug)]
+pub struct SignedAgentsSettings {
+    /// The audience a request signature must name.
+    pub audience: String,
+    /// another-idp's seal keys, the first first.
+    pub seal: Vec<adam_request_verify::cose::Key>,
+    /// Public keys no record may carry.
+    pub refused_keys: Vec<Vec<u8>>,
+    /// The edge's Redis URL (holds a password).
+    pub redis_url: SecretString,
+    /// Whether it is a cluster.
+    pub redis_cluster: bool,
+    /// The CA of a `rediss://` server, read.
+    pub redis_ca: Option<Vec<u8>>,
+    /// The edge's key prefix.
+    pub redis_prefix: String,
+    /// The Redis timeout.
+    pub redis_timeout: Duration,
+    /// The whole signature check's budget.
+    pub verify_timeout: Duration,
+    /// The audience a prompt envelope must name.
+    pub prompt_audience: String,
+    /// The oldest an envelope may be, seconds.
+    pub prompt_max_age_secs: i64,
+    /// The workloads that may present another agent's envelope.
+    pub any_agent_workloads: Vec<String>,
+}
+
+/// `limits`, resolved.
+#[derive(Clone, Debug)]
+pub struct LimitsSettings {
+    /// The fixed window, seconds.
+    pub window_secs: u64,
+    /// The Redis URL (holds a password).
+    pub redis_url: SecretString,
+    /// Whether it is a cluster.
+    pub redis_cluster: bool,
+    /// The CA of a `rediss://` server, read.
+    pub redis_ca: Option<Vec<u8>>,
+    /// The key prefix.
+    pub redis_prefix: String,
+    /// The Redis timeout.
+    pub redis_timeout: Duration,
+    /// The limit of a model with no entry.
+    pub default: Option<ModelLimitSection>,
+    /// Each model's own limit.
+    pub models: BTreeMap<String, ModelLimitSection>,
+}
+
+/// Everything `main` needs.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The address to bind (before the platform's `HOST`/`PORT`).
+    pub listen: SocketAddr,
+    /// Where the surfaces are served (`listen.basePath`).
+    pub base_path: BasePath,
+    /// Each surface's prefix under it (`surfaces`).
+    pub surfaces: Surfaces,
+    /// Whether an absent identity is refused.
+    pub identity_mode: IdentityMode,
+    /// What reads the edge's headers.
+    pub edge: crate::identity::EdgeHeaders,
+    /// The signed-agent path, when the file turns it on.
+    pub signed_agents: Option<SignedAgentsSettings>,
+    /// The per-model rate limits, when the file turns them on.
+    pub limits: Option<LimitsSettings>,
+    /// The balance check's mode.
+    pub budget_mode: BudgetMode,
+    /// Where the balance is read; `None` leaves `enforce` with no source (every call a 503).
+    pub openbilling: Option<OpenBillingSettings>,
+    /// The usage destination.
+    pub usage: UsageDestination,
+    /// `adam_service`'s telemetry: logs, spans, metrics, the usage record.
+    pub telemetry: TelemetrySettings,
+    /// The providers.
+    pub providers: Vec<ProviderSettings>,
+    /// The catalogue's models.
+    pub models: Vec<ModelEntry>,
+    /// The answer of `/.well-known/api-catalog` (ADR-0070), built from `catalog`.
+    pub catalog: Catalog,
+}
+
+fn strings(values: Option<&Vec<String>>) -> Vec<String> {
+    values.cloned().unwrap_or_else(|| vec!["text".to_owned()])
+}
+
+impl Config {
+    /// From a loaded file: resolves every secret (all errors together).
+    ///
+    /// # Errors
+    /// Every key the rules refuse or whose file cannot be read; no value is in a message.
+    pub fn from_file(loaded: &Loaded<FileConfig>) -> Result<Self, Vec<FileError>> {
+        let file = &loaded.config;
+        let mut errors = Vec::new();
+        let mut resolve =
+            |key: String, reference: &SecretRef| match reference.resolve(&ProcessResolver) {
+                Ok(value) => Some(value),
+                Err(FileError::Secret { reason, .. }) => {
+                    errors.push(FileError::Secret { key, reason });
+                    None
+                }
+                Err(other) => {
+                    errors.push(other);
+                    None
+                }
+            };
+        let providers: Vec<_> = file
+            .providers
+            .iter()
+            .enumerate()
+            .map(|(index, provider)| {
+                let key = provider
+                    .api_key
+                    .as_ref()
+                    .and_then(|r| resolve(format!("providers[{index}].apiKey"), r));
+                ProviderSettings {
+                    id: provider.id.clone(),
+                    base_url: provider.base_url.clone(),
+                    wires: provider.wires.clone(),
+                    key,
+                    genai_name: provider
+                        .genai_name
+                        .clone()
+                        .unwrap_or_else(|| "openai".to_owned()),
+                    read_timeout: Duration::from_secs(provider.read_timeout_secs.unwrap_or(900)),
+                    transport: provider.transport.unwrap_or_default(),
+                    upstream_wire: provider.upstream_wire.unwrap_or_default(),
+                    gemini: GeminiSettings {
+                        thinking: provider
+                            .gemini
+                            .as_ref()
+                            .and_then(|g| g.thinking)
+                            .unwrap_or_default(),
+                    },
+                    anthropic: {
+                        let section = provider.anthropic.as_ref();
+                        let default = AnthropicSettings::default();
+                        AnthropicSettings {
+                            version: section
+                                .and_then(|a| a.version.clone())
+                                .unwrap_or(default.version),
+                            auth: section.and_then(|a| a.auth).unwrap_or_default(),
+                            default_max_tokens: section
+                                .and_then(|a| a.default_max_tokens)
+                                .unwrap_or(default.default_max_tokens),
+                            thinking: section.and_then(|a| a.thinking).unwrap_or_default(),
+                        }
+                    },
+                    chat: {
+                        let section = provider.chat.as_ref();
+                        ChatFlavour {
+                            reasoning: section.and_then(|c| c.reasoning_param).unwrap_or_default(),
+                            max_tokens: section
+                                .and_then(|c| c.max_tokens_param)
+                                .unwrap_or_default(),
+                            include_usage: section.and_then(|c| c.include_usage).unwrap_or(true),
+                        }
+                    },
+                }
+            })
+            .collect();
+        let headers: Vec<_> = file
+            .telemetry
+            .otlp_headers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, header)| {
+                resolve(
+                    format!("telemetry.otlpHeaders[{index}].value"),
+                    &header.value,
+                )
+                .map(|value| (header.name.clone(), value))
+            })
+            .collect();
+        let openbilling = file
+            .budget
+            .openbilling
+            .as_ref()
+            .map(|section| OpenBillingSettings {
+                url: section.url.clone(),
+                timeout: section.timeout_ms.map_or(
+                    crate::budget_openbilling::DEFAULT_TIMEOUT,
+                    Duration::from_millis,
+                ),
+            });
+        let mut late_errors = Vec::new();
+        let signed_agents = file.identity.signed_agents.as_ref().and_then(|section| {
+            let key = "identity.signedAgents";
+            let redis_url = resolve(format!("{key}.redis.url"), &section.redis.url);
+            let redis_ca = match &section.redis.ca_file {
+                None => Some(None),
+                Some(path) => match std::fs::read(path) {
+                    Ok(pem) => Some(Some(pem)),
+                    Err(_) => {
+                        late_errors.push(FileError::rule(
+                            format!("{key}.redis.caFile"),
+                            "cannot be read",
+                        ));
+                        None
+                    }
+                },
+            };
+            let keys = |hexes: &[String]| -> Vec<Vec<u8>> {
+                hexes.iter().filter_map(|h| hex::decode(h).ok()).collect()
+            };
+            Some(SignedAgentsSettings {
+                audience: section.audience.clone(),
+                seal: keys(&section.seal.public_keys_hex)
+                    .into_iter()
+                    .map(|public| adam_request_verify::cose::Key {
+                        ed25519: true,
+                        public,
+                    })
+                    .collect(),
+                refused_keys: keys(&section.seal.refuse_public_keys_hex),
+                redis_url: redis_url?,
+                redis_cluster: section.redis.mode == RedisMode::Cluster,
+                redis_ca: redis_ca?,
+                redis_prefix: section.redis.key_prefix.clone(),
+                redis_timeout: Duration::from_millis(section.redis.timeout_ms.unwrap_or(150)),
+                verify_timeout: Duration::from_millis(section.verify_timeout_ms.unwrap_or(1000)),
+                prompt_audience: section.prompt.audience.clone(),
+                prompt_max_age_secs: i64::try_from(
+                    section
+                        .prompt
+                        .max_age_secs
+                        .unwrap_or(DEFAULT_PROMPT_AGE_SECS),
+                )
+                .unwrap_or(i64::MAX),
+                any_agent_workloads: section
+                    .prompt
+                    .any_agent_workloads
+                    .clone()
+                    .unwrap_or_else(|| vec!["orchestrator".to_owned()]),
+            })
+        });
+        let limits = file.limits.as_ref().and_then(|section| {
+            let key = "limits";
+            let redis_url = resolve(format!("{key}.redis.url"), &section.redis.url);
+            let redis_ca = match &section.redis.ca_file {
+                None => Some(None),
+                Some(path) => match std::fs::read(path) {
+                    Ok(pem) => Some(Some(pem)),
+                    Err(_) => {
+                        late_errors.push(FileError::rule(
+                            format!("{key}.redis.caFile"),
+                            "cannot be read",
+                        ));
+                        None
+                    }
+                },
+            };
+            Some(LimitsSettings {
+                window_secs: section.window_secs.unwrap_or(60),
+                redis_url: redis_url?,
+                redis_cluster: section.redis.mode == RedisMode::Cluster,
+                redis_ca: redis_ca?,
+                redis_prefix: section.redis.key_prefix.clone(),
+                redis_timeout: Duration::from_millis(section.redis.timeout_ms.unwrap_or(150)),
+                default: section.default,
+                models: section.models.clone(),
+            })
+        });
+        errors.extend(late_errors);
+        let base_path =
+            BasePath::parse(file.listen.base_path.as_deref().unwrap_or("/")).unwrap_or_default();
+        let catalog = match base_path.catalog(&file.catalog).build() {
+            Ok(catalog) => Some(catalog),
+            Err(faults) => {
+                errors.extend(faults);
+                None
+            }
+        };
+        let Some(catalog) = catalog else {
+            return Err(errors);
+        };
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let host = file
+            .listen
+            .host
+            .clone()
+            .unwrap_or_else(|| "0.0.0.0".to_owned());
+        let port = file.listen.port.unwrap_or(DEFAULT_PORT);
+        let Ok(listen) = format!("{host}:{port}").parse::<SocketAddr>() else {
+            return Err(vec![FileError::rule(
+                "listen.host",
+                "expected an IP address",
+            )]);
+        };
+        let header = |name: Option<&String>, default: &'static str| {
+            HeaderName::try_from(
+                name.map_or_else(|| default.to_owned(), |n| n.to_ascii_lowercase()),
+            )
+        };
+        let (Ok(verified), Ok(account), Ok(client)) = (
+            header(
+                file.identity.verified_header.as_ref(),
+                crate::identity::DEFAULT_VERIFIED,
+            ),
+            header(
+                file.identity.account_header.as_ref(),
+                crate::identity::DEFAULT_ACCOUNT,
+            ),
+            header(
+                file.identity.client_header.as_ref(),
+                crate::identity::DEFAULT_CLIENT,
+            ),
+        ) else {
+            return Err(vec![FileError::rule("identity", "not a valid header name")]);
+        };
+        Ok(Self {
+            listen,
+            base_path,
+            surfaces: file.surfaces.surfaces(),
+            identity_mode: file.identity.mode,
+            edge: crate::identity::EdgeHeaders::new(
+                verified,
+                file.identity
+                    .verified_value
+                    .clone()
+                    .unwrap_or_else(|| crate::identity::DEFAULT_VERIFIED_VALUE.to_owned()),
+                account,
+                Some(client),
+            ),
+            signed_agents,
+            limits,
+            budget_mode: match BudgetModeSetting::parse(file.budget.mode.as_deref())
+                .unwrap_or_default()
+            {
+                BudgetModeSetting::Off => BudgetMode::Off,
+                BudgetModeSetting::Enforce => BudgetMode::Enforce,
+            },
+            openbilling,
+            usage: match (&file.usage.sink, &file.usage.file) {
+                (UsageSinkSetting::File, Some(path)) => UsageDestination::File(path.clone()),
+                _ => UsageDestination::Otel,
+            },
+            telemetry: TelemetrySettings {
+                log_format: file.telemetry.log_format.map(|f| match f {
+                    LogFormatSetting::Text => "text".to_owned(),
+                    LogFormatSetting::Json => "json".to_owned(),
+                }),
+                log_filter: file.telemetry.log_filter.clone(),
+                otlp_endpoint: file.telemetry.otlp_endpoint.clone(),
+                otlp_headers: headers,
+            },
+            catalog,
+            providers,
+            models: file
+                .models
+                .iter()
+                .map(|m| ModelEntry {
+                    id: m.id.clone(),
+                    name: m.name.clone().unwrap_or_else(|| m.id.clone()),
+                    provider: m.provider.clone(),
+                    provider_model: m.provider_model.clone(),
+                    created: m.created.unwrap_or(0),
+                    context_length: m.context_length,
+                    input_modalities: strings(m.input_modalities.as_ref()),
+                    output_modalities: strings(m.output_modalities.as_ref()),
+                    supported_parameters: m.supported_parameters.clone(),
+                    top_provider_context_length: m
+                        .top_provider_context_length
+                        .unwrap_or(m.context_length),
+                    max_completion_tokens: m.max_completion_tokens,
+                    price: DisplayPrice {
+                        input: m.display_pricing.input_nano_per_million,
+                        cached_input: m
+                            .display_pricing
+                            .cached_input_nano_per_million
+                            .unwrap_or(m.display_pricing.input_nano_per_million),
+                        output: m.display_pricing.output_nano_per_million,
+                        request: m.display_pricing.request_nano_usd,
+                        image: m.display_pricing.image_nano_usd,
+                        web_search: m.display_pricing.web_search_nano_usd,
+                        internal_reasoning: m.display_pricing.internal_reasoning_nano_per_million,
+                        input_cache_write: m.display_pricing.input_cache_write_nano_per_million,
+                    },
+                    extras: ModelExtras {
+                        description: m.description.clone().unwrap_or_default(),
+                        canonical_slug: m.canonical_slug.clone(),
+                        hugging_face_id: m.hugging_face_id.clone(),
+                        modality: m.modality.clone(),
+                        tokenizer: m.tokenizer.clone(),
+                        instruct_type: m.instruct_type.clone(),
+                        is_moderated: m.is_moderated.unwrap_or(false),
+                        per_request_limits: m.per_request_limits.map(|l| RequestLimits {
+                            prompt_tokens: l.prompt_tokens,
+                            completion_tokens: l.completion_tokens,
+                        }),
+                        default_parameters: m.default_parameters.clone(),
+                        reasoning: m.reasoning.as_ref().map(|r| Reasoning {
+                            mandatory: r.mandatory.unwrap_or(false),
+                            default_enabled: r.default_enabled,
+                            supported_efforts: r.supported_efforts.clone(),
+                            default_effort: r.default_effort.clone(),
+                        }),
+                    },
+                })
+                .collect(),
+        })
+    }
+}

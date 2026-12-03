@@ -1,0 +1,48 @@
+{
+  "architecture": {
+    "input_modalities": [
+      "text"
+    ],
+    "instruct_type": null,
+    "modality": "text->text",
+    "output_modalities": [
+      "text"
+    ],
+    "tokenizer": "Other"
+  },
+  "canonical_slug": "inference-net/schematron-v2-turbo-20260902",
+  "context_length": 128000,
+  "created": 1789176949,
+  "default_parameters": {},
+  "description": "Schematron V2 Turbo is a 3B-parameter HTML-to-JSON extraction model from Inferen",
+  "hugging_face_id": "inference-net/schematron-v2-granite-4.0-h-micro",
+  "id": "inference-net/schematron-v2-turbo",
+  "name": "Inference.net: Schematron V2 Turbo",
+  "per_request_limits": null,
+  "pricing": {
+    "completion": "0.00000015",
+    "input_cache_read": "0.00000003",
+    "prompt": "0.00000003"
+  },
+  "reasoning": null,
+  "supported_parameters": [
+    "frequency_penalty",
+    "logit_bias",
+    "max_tokens",
+    "min_p",
+    "presence_penalty",
+    "repetition_penalty",
+    "response_format",
+    "seed",
+    "stop",
+    "structured_outputs",
+    "temperature",
+    "top_k",
+    "top_p"
+  ],
+  "top_provider": {
+    "context_length": 128000,
+    "is_moderated": false,
+    "max_completion_tokens": 8192
+  }
+}

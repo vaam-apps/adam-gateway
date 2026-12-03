@@ -1,0 +1,82 @@
+[package]
+name = "adam-service"
+version = "6.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "What the Another services share: env config, OpenTelemetry-aware tracing, bearer-JWT/JWKS authentication that fails closed, graceful serve"
+
+[features]
+# `adam_service::testing`: a throwaway token issuer (an in-process JWKS plus a signing key
+# generated at run time), for this crate's tests and the services'. Dev-dependency only;
+# nothing in a release build enables it.
+# jsonwebtoken 12 picks no crypto backend by itself and panics at the first token without one; the services that verify
+# tokens name one, and the tests of this crate name the same one here.
+testing = ["dep:ring", "dep:base64", "opentelemetry_sdk/testing", "jsonwebtoken/rust_crypto"]
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64 = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+cratestack-catalog.workspace = true
+jsonwebtoken.workspace = true
+jsonschema.workspace = true
+reqwest = { workspace = true, features = ["default-tls", "charset", "http2", "system-proxy"] }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["json"] }
+uuid.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["rt-tokio"] }
+# The blocking reqwest client, not the async one: the batch processors this crate builds are
+# the threaded ones (`with_batch_exporter`), which drive the exporter on a plain thread with
+# `futures_executor::block_on`. The async client needs a Tokio reactor there and panics
+# ("no reactor running"), losing every span, log and metric (ANR-1643).
+opentelemetry-otlp = { workspace = true, features = ["logs", "metrics", "trace", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
+opentelemetry-appender-tracing.workspace = true
+tracing-opentelemetry.workspace = true
+
+# tests/auth.rs uses the `testing` module. It asks for the feature here rather than through a
+# dev-dependency on this crate itself: release-please's cargo-workspace plugin counts
+# dev-dependencies and refuses a crate that depends on itself ("found cycle in dependency
+# graph: adam-service -> adam-service"). Run it with `cargo test --features testing`;
+# `cargo test --workspace` turns it on through the gateway's dev-dependency.
+[[test]]
+name = "auth"
+required-features = ["testing"]
+
+[[test]]
+name = "redaction"
+required-features = ["testing"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tower = { workspace = true, features = ["util"] }
+# tests/redaction.rs sends real HTTP requests through `serve_listener`.
+reqwest = { workspace = true, features = ["default-tls", "charset", "http2", "system-proxy"] }
+http-body-util.workspace = true
+# tests/otlp_export.rs runs a real OTLP/HTTP collector in the test process, so it decodes the
+# protobuf the production exporter sends. Both crates are already in the lockfile (opentelemetry-otlp
+# brings them); this only makes the types nameable here.
+opentelemetry-proto.workspace = true
+prost.workspace = true
+# tests/cose_signature_vectors.rs, the reference verifier of the COSE vectors (ADR-0033 and ADR-0034, amended 2026-11-30),
+# reads CBOR with ciborium (already in the lockfile) and checks chains and signatures with the same crates as the test below.
+ciborium.workspace = true
+# tests/prompt_signature_vectors.rs, ADR-0032's reference verifier: the X.509 chain and CRL through
+# webpki, the JWS signatures through ring. Both are already in the lockfile (rustls brings them).
+base64.workspace = true
+ring.workspace = true
+rustls-pki-types.workspace = true
+rustls-webpki = { workspace = true, features = ["std", "ring"] }
+
+[lints]
+workspace = true

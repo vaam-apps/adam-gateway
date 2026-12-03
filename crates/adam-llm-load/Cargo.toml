@@ -1,0 +1,36 @@
+[package]
+name = "adam-llm-load"
+description = "The load test of the model gateway's compact stream: a stub upstream, N stream clients, an OTLP receiver and a sampler around the real gateway binary. A tool, not a service."
+version = "0.1.5"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "adam-llm-load"
+path = "src/main.rs"
+
+[dependencies]
+adam-llm-stream.workspace = true
+anyhow.workspace = true
+async-stream.workspace = true
+axum.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+# The gateway exports its metrics over OTLP/HTTP protobuf; the rig receives them and reads three instruments.
+opentelemetry-proto = { workspace = true, features = ["metrics", "logs"] }
+prost.workspace = true
+# Plain HTTP over loopback: no TLS backend.
+reqwest = { workspace = true, features = ["stream"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "process", "fs", "io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

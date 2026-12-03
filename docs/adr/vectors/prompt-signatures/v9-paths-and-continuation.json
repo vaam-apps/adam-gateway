@@ -1,0 +1,579 @@
+{
+  "test_only": true,
+  "vector": "V9",
+  "description": "Which path a call takes (Authorino's order: signed, injector, bearer, refused), the injector's lease (rows 27) and the continuation of a signed run without a signature (row 30). Not about bytes: about the rules. A `path` case lists the headers and tokens a call carries. An `injector` case is the lease the broker holds for the run. A `continuation` case is a list of steps on one run, in order: a `signed` step is a signed call by the named leaf (the first one of a run records the run: the person, the kind and the device from the leaf's URI SAN, `last_signed_at`; a later one updates `last_signed_at`), an `unsigned` step is a call with the person's token (`sub`, `azp`, `device`, the last proven by DPoP) at time `at`. `idp_allows` is another-idp's `continuationAllowed(sub, device)`. Checks, in this order, each with its reason: a record exists (`no_signed_start`); kind is `desktop` (`not_desktop`); same `sub` (`not_owner`); same device (`other_device`); at most 86400 s after `last_signed_at` (`window_closed`); `idp_allows` (`not_allowed`). A client that does not sign is allowed with none of them. An unsigned call never changes the record.",
+  "config": {
+    "signing_clients": [
+      "another-direct",
+      "another-direct-software",
+      "another-store",
+      "another-web"
+    ],
+    "continuation_window_s": 86400,
+    "kinds": [
+      "phone",
+      "desktop",
+      "web"
+    ],
+    "signature_headers": [
+      "Prompt-Statement",
+      "Prompt-User-Signature",
+      "Turn-Signature"
+    ],
+    "continuation_kind": "desktop"
+  },
+  "leaves": {
+    "person-ed25519": {
+      "sub": "test-person-alice",
+      "kind": "desktop",
+      "device": "dev-test-ed25519"
+    },
+    "person-p256": {
+      "sub": "test-person-alice",
+      "kind": "phone",
+      "device": "dev-test-p256"
+    },
+    "person-web": {
+      "sub": "test-person-alice",
+      "kind": "web",
+      "device": "dev-test-web"
+    }
+  },
+  "paths": [
+    {
+      "id": "P1",
+      "description": "A statement alone.",
+      "present": [
+        "Prompt-Statement"
+      ],
+      "injector_token": false,
+      "bearer": false,
+      "expect": "signed"
+    },
+    {
+      "id": "P2",
+      "description": "An envelope alone.",
+      "present": [
+        "Prompt-User-Signature"
+      ],
+      "injector_token": false,
+      "bearer": false,
+      "expect": "signed"
+    },
+    {
+      "id": "P3",
+      "description": "A turn signature alone.",
+      "present": [
+        "Turn-Signature"
+      ],
+      "injector_token": false,
+      "bearer": false,
+      "expect": "signed"
+    },
+    {
+      "id": "P4",
+      "description": "Every signature header, the injector's token and a bearer: the signed path, never a fall through.",
+      "present": [
+        "Prompt-Statement",
+        "Prompt-User-Signature",
+        "Turn-Signature"
+      ],
+      "injector_token": true,
+      "bearer": true,
+      "expect": "signed"
+    },
+    {
+      "id": "P5",
+      "description": "A signature header and a bearer token: signed (stripping the signatures is not a way around them).",
+      "present": [
+        "Prompt-User-Signature"
+      ],
+      "injector_token": false,
+      "bearer": true,
+      "expect": "signed"
+    },
+    {
+      "id": "P6",
+      "description": "The injector's token alone.",
+      "present": [],
+      "injector_token": true,
+      "bearer": false,
+      "expect": "injector"
+    },
+    {
+      "id": "P7",
+      "description": "The injector's token and a bearer token: the injector first.",
+      "present": [],
+      "injector_token": true,
+      "bearer": true,
+      "expect": "injector"
+    },
+    {
+      "id": "P8",
+      "description": "A bearer token alone.",
+      "present": [],
+      "injector_token": false,
+      "bearer": true,
+      "expect": "bearer"
+    },
+    {
+      "id": "P9",
+      "description": "Nothing.",
+      "present": [],
+      "injector_token": false,
+      "bearer": false,
+      "expect": "refused"
+    }
+  ],
+  "injector": [
+    {
+      "id": "I1",
+      "description": "The injector with a live lease of a run that never signed.",
+      "lease": {
+        "live": true,
+        "signed": false
+      },
+      "expect": {
+        "result": "allow"
+      }
+    },
+    {
+      "id": "I2",
+      "description": "The injector with the lease of a run that started signed (row 27): a cloud run never goes unsigned.",
+      "lease": {
+        "live": true,
+        "signed": true
+      },
+      "expect": {
+        "result": "deny",
+        "reason": "signed_run"
+      }
+    },
+    {
+      "id": "I3",
+      "description": "The injector with no live lease.",
+      "lease": {
+        "live": false,
+        "signed": false
+      },
+      "expect": {
+        "result": "deny",
+        "reason": "no_lease"
+      }
+    }
+  ],
+  "continuation": [
+    {
+      "id": "C1",
+      "description": "A desktop's run started signed; an hour later an unsigned call with the person's own token: same person, same desktop, the switch on. Allowed, marked x-signed false.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1794997000
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "allow",
+            "x_signed": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "C2",
+      "description": "Exactly 24 hours after the last signed call: still allowed.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1794914200
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "allow",
+            "x_signed": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "C3",
+      "description": "An unsigned call does not extend the window: the first (80000 s after the signed call) is allowed, the second (87000 s after it) is not.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1794920600
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "allow",
+            "x_signed": false
+          }
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795007600,
+          "expect": {
+            "result": "deny",
+            "reason": "window_closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "C4",
+      "description": "A later signed call does extend it: signed at -160000 s and at -80000 s, an unsigned call now is 80000 s after the last signed call: allowed.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1794840600
+        },
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1794920600
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "allow",
+            "x_signed": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "B1",
+      "description": "A client that does not sign (azp not in the signing clients) with its own token: allowed on the bearer path with no run record and no check, as today.",
+      "idp_allows": false,
+      "steps": [
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "external-client",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0102",
+          "at": 1795000600,
+          "expect": {
+            "result": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN1",
+      "description": "An unsigned call with a fresh run id: no signed start.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1795000540
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0102",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "no_signed_start"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN2",
+      "description": "A phone's token with no signature, on a run that started signed on the phone.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-p256",
+          "run": "run-test-0101",
+          "at": 1795000540
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-store",
+            "device": "dev-test-p256"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "not_desktop"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN3",
+      "description": "The web's token with no signature, on a run that started signed in the browser.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-web",
+          "run": "run-test-0101",
+          "at": 1795000540
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-web",
+            "device": "dev-test-web"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "not_desktop"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN4",
+      "description": "A phone's token with no signature and no signed start at all.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-store",
+            "device": "dev-test-p256"
+          },
+          "run": "run-test-0102",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "no_signed_start"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN5",
+      "description": "Another person's token on the run.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1795000540
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-bob",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "not_owner"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN6",
+      "description": "The right person on another desktop.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1795000540
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-other"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "other_device"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN7",
+      "description": "One second past 24 hours after the last signed call.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1794914199
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "window_closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN8",
+      "description": "Everything holds but the person's switch for that desktop is off.",
+      "idp_allows": false,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1795000540
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "not_allowed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN9",
+      "description": "Order: a phone's run and another person's token: `not_desktop` is answered before `not_owner`.",
+      "idp_allows": true,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-p256",
+          "run": "run-test-0101",
+          "at": 1795000540
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-bob",
+            "azp": "another-store",
+            "device": "dev-test-p256"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "not_desktop"
+          }
+        }
+      ]
+    },
+    {
+      "id": "CN10",
+      "description": "Order: the window closed and the switch off: `window_closed` is answered before `not_allowed`.",
+      "idp_allows": false,
+      "steps": [
+        {
+          "step": "signed",
+          "leaf": "person-ed25519",
+          "run": "run-test-0101",
+          "at": 1794914199
+        },
+        {
+          "step": "unsigned",
+          "token": {
+            "sub": "test-person-alice",
+            "azp": "another-direct",
+            "device": "dev-test-ed25519"
+          },
+          "run": "run-test-0101",
+          "at": 1795000600,
+          "expect": {
+            "result": "deny",
+            "reason": "window_closed"
+          }
+        }
+      ]
+    }
+  ]
+}

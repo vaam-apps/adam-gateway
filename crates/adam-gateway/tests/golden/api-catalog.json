@@ -1,0 +1,95 @@
+{
+  "linkset": [
+    {
+      "anchor": "http://localhost:3010/.well-known/api-catalog",
+      "item": [
+        {
+          "href": "http://localhost:3010/openai/v1/responses",
+          "title": "Responses API"
+        },
+        {
+          "href": "http://localhost:3010/openai/v1/models",
+          "title": "Model list"
+        },
+        {
+          "href": "http://localhost:3010/anthropic/v1/messages",
+          "title": "Anthropic Messages API"
+        },
+        {
+          "href": "http://localhost:3010/anthropic/v1/models",
+          "title": "Model list, Anthropic's shape"
+        }
+      ]
+    },
+    {
+      "anchor": "http://localhost:3010/openai/v1/responses",
+      "service-doc": [
+        {
+          "href": "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md",
+          "type": "text/html"
+        }
+      ],
+      "service-meta": [
+        {
+          "href": "http://localhost:3010/openai/v1/models",
+          "title": "Model list",
+          "type": "application/json"
+        }
+      ],
+      "status": [
+        {
+          "href": "http://localhost:3010/readyz"
+        }
+      ]
+    },
+    {
+      "anchor": "http://localhost:3010/openai/v1/models",
+      "service-doc": [
+        {
+          "href": "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md",
+          "type": "text/html"
+        }
+      ],
+      "status": [
+        {
+          "href": "http://localhost:3010/readyz"
+        }
+      ]
+    },
+    {
+      "anchor": "http://localhost:3010/anthropic/v1/messages",
+      "service-doc": [
+        {
+          "href": "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md",
+          "type": "text/html"
+        }
+      ],
+      "service-meta": [
+        {
+          "href": "http://localhost:3010/anthropic/v1/models",
+          "title": "Model list, Anthropic's shape",
+          "type": "application/json"
+        }
+      ],
+      "status": [
+        {
+          "href": "http://localhost:3010/readyz"
+        }
+      ]
+    },
+    {
+      "anchor": "http://localhost:3010/anthropic/v1/models",
+      "service-doc": [
+        {
+          "href": "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md",
+          "type": "text/html"
+        }
+      ],
+      "status": [
+        {
+          "href": "http://localhost:3010/readyz"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,305 @@
+//! adam-gateway: the model gateway (ADR-0058). One listener: `/v1/*` for callers and the
+//! probes `/healthz` and `/readyz`. It reads one YAML file (`--config`, `--check`) and no environment
+//! variable but the platform's `HOST` and `PORT`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use adam_gateway::api::{Gateway, MAX_BODY, router_under};
+use adam_gateway::budget::{BudgetGate, BudgetMode, BudgetSource, Unwired};
+use adam_gateway::budget_openbilling::OpenBillingBudget;
+use adam_gateway::catalogue::ConfigCatalogue;
+use adam_gateway::config::{
+    Config, FileConfig, IdentityMode, LimitsSettings, OpenBillingSettings, SignedAgentsSettings,
+    UsageDestination,
+};
+use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
+use adam_gateway::limits::ModelLimits;
+use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode, UpstreamWire};
+use adam_gateway::provider_anthropic::AnthropicMessages;
+use adam_gateway::provider_chat::ChatCompletions;
+use adam_gateway::provider_gemini::GeminiGenerateContent;
+use adam_gateway::provider_ws::OpenAiWebSocket;
+use adam_gateway::signed_agents::SignedAgents;
+use adam_gateway::telemetry::Telemetry;
+use adam_gateway::usage::{JsonLinesSink, OtelLogSink, UsageSink};
+use adam_request_verify::ports::SystemClock;
+use adam_request_verify::redis_store::RedisStore;
+use adam_request_verify::verify::{Limits, Verifier};
+use adam_service::config::startup::{Invocation, settings_or_exit};
+use anyhow::{Context, Result, anyhow};
+
+const SERVICE: &str = "another-llm-gateway";
+
+async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
+    let mut providers: HashMap<String, Arc<dyn ModelProvider>> = HashMap::new();
+    for provider in &config.providers {
+        let key = provider.key.as_ref().map(|key| key.expose().to_owned());
+        let sse = || {
+            OpenAiCompatible::new(
+                provider.id.clone(),
+                &provider.base_url,
+                provider.wires.clone(),
+                key.clone(),
+                provider.genai_name.clone(),
+                provider.read_timeout,
+            )
+            .map_err(|_| {
+                anyhow!(
+                    "the HTTP client of provider {} could not be built",
+                    provider.id
+                )
+            })
+        };
+        let built: Arc<dyn ModelProvider> =
+            if provider.upstream_wire == UpstreamWire::GeminiGenerateContent {
+                Arc::new(
+                    GeminiGenerateContent::new(
+                        provider.id.clone(),
+                        &provider.base_url,
+                        provider.wires.clone(),
+                        key.clone(),
+                        provider.genai_name.clone(),
+                        provider.read_timeout,
+                        provider.gemini,
+                    )
+                    .map_err(|_| {
+                        anyhow!(
+                            "the HTTP client of provider {} could not be built",
+                            provider.id
+                        )
+                    })?,
+                )
+            } else if provider.upstream_wire == UpstreamWire::AnthropicMessages {
+                Arc::new(
+                    AnthropicMessages::new(
+                        provider.id.clone(),
+                        &provider.base_url,
+                        provider.wires.clone(),
+                        key.clone(),
+                        provider.genai_name.clone(),
+                        provider.read_timeout,
+                        provider.anthropic.clone(),
+                    )
+                    .map_err(|_| {
+                        anyhow!(
+                            "the HTTP client of provider {} could not be built",
+                            provider.id
+                        )
+                    })?,
+                )
+            } else if provider.upstream_wire == UpstreamWire::ChatCompletions {
+                Arc::new(
+                    ChatCompletions::new(
+                        provider.id.clone(),
+                        &provider.base_url,
+                        provider.wires.clone(),
+                        key.clone(),
+                        provider.genai_name.clone(),
+                        provider.read_timeout,
+                        provider.chat,
+                    )
+                    .map_err(|_| {
+                        anyhow!(
+                            "the HTTP client of provider {} could not be built",
+                            provider.id
+                        )
+                    })?,
+                )
+            } else {
+                match provider.transport {
+                    TransportMode::Sse => Arc::new(sse()?),
+                    TransportMode::Websocket | TransportMode::WebsocketThenSse => {
+                        let fallback = if provider.transport == TransportMode::WebsocketThenSse {
+                            Some(sse()?)
+                        } else {
+                            None
+                        };
+                        Arc::new(
+                            OpenAiWebSocket::new(
+                                provider.id.clone(),
+                                &provider.base_url,
+                                provider.wires.clone(),
+                                key.clone(),
+                                provider.genai_name.clone(),
+                                provider.read_timeout,
+                                fallback,
+                            )
+                            .map_err(|error| {
+                                anyhow!("the WebSocket client of provider {}: {error}", provider.id)
+                            })?,
+                        )
+                    }
+                }
+            };
+        providers.insert(provider.id.clone(), built);
+    }
+    let usage: Arc<dyn UsageSink> = match &config.usage {
+        UsageDestination::Otel => Arc::new(OtelLogSink::new(&telemetry)),
+        UsageDestination::File(path) => Arc::new(
+            JsonLinesSink::open(path)
+                .await
+                .with_context(|| "opening the usage file".to_owned())?,
+        ),
+    };
+    let identity: Arc<dyn CallerIdentity> = match config.identity_mode {
+        IdentityMode::Edge => Arc::new(config.edge.clone()),
+        IdentityMode::Open => {
+            tracing::warn!(
+                "identity.mode is open: every request without edge headers is the account local-dev"
+            );
+            Arc::new(OpenForDevelopment::new(config.edge.clone()))
+        }
+    };
+    let budget: Arc<dyn BudgetSource> = match &config.openbilling {
+        Some(settings) => Arc::new(openbilling(settings)?),
+        None => {
+            if config.budget_mode == BudgetMode::Enforce {
+                tracing::warn!(
+                    "budget.openbilling is not set: with budget.mode enforce, every model call is a 503 budget_unavailable"
+                );
+            }
+            Arc::new(Unwired)
+        }
+    };
+    let signed_agents = match &config.signed_agents {
+        Some(settings) => Some(Arc::new(signed_agents(settings).await?)),
+        None => None,
+    };
+    let limits = match &config.limits {
+        Some(settings) => Some(model_limits(settings, telemetry.clone()).await?),
+        None => None,
+    };
+    let gateway = Arc::new(Gateway {
+        catalogue: Arc::new(ConfigCatalogue::new(config.models.clone())),
+        providers,
+        identity,
+        signed_agents,
+        limits,
+        budget: BudgetGate::new(config.budget_mode, budget, telemetry.clone()),
+        usage,
+        telemetry,
+    });
+    let catalog = config.catalog.clone();
+    let base_path = config.base_path.clone();
+    let surfaces = config.surfaces.clone();
+    let addr = adam_service::config::listen_addr(config.listen)
+        .map_err(|error| anyhow!("HOST/PORT are not usable: {error}"))?;
+    // The catalogue is public, like the probes and the model list: no caller identity (ADR-0070).
+    adam_service::serve::serve(
+        router_under(&base_path, &surfaces, gateway).merge(catalog.router()),
+        addr,
+    )
+    .await
+    .context("serving")
+}
+
+/// The per-model rate limits (`limits`): the edge's fixed-window counters, in the gateway's own Redis.
+async fn model_limits(settings: &LimitsSettings, telemetry: Telemetry) -> Result<ModelLimits> {
+    let store = RedisStore::connect(
+        settings.redis_url.expose(),
+        &settings.redis_prefix,
+        settings.redis_timeout,
+        settings.redis_ca.clone(),
+        settings.redis_cluster,
+    )
+    .await
+    .map_err(|_| anyhow!("the limits' Redis did not answer at start (limits.redis)"))?;
+    tracing::info!(
+        window_secs = settings.window_secs,
+        "limits is on: each model's calls are counted per account and in total, in Redis"
+    );
+    Ok(ModelLimits::new(
+        settings.window_secs,
+        settings.default,
+        settings.models.clone(),
+        Arc::new(store),
+        Arc::new(SystemClock),
+        telemetry,
+    ))
+}
+
+/// The signed-agent path (`identity.signedAgents`): the edge's verifier over the edge's Redis, for the gateway's audience,
+/// and the person's prompt envelope.
+async fn signed_agents(settings: &SignedAgentsSettings) -> Result<SignedAgents> {
+    let store = Arc::new(
+        RedisStore::connect(
+            settings.redis_url.expose(),
+            &settings.redis_prefix,
+            settings.redis_timeout,
+            settings.redis_ca.clone(),
+            settings.redis_cluster,
+        )
+        .await
+        .map_err(|_| {
+            anyhow!("the edge's Redis did not answer at start (identity.signedAgents.redis)")
+        })?,
+    );
+    let mut seal = settings.seal.clone().into_iter();
+    let first = seal
+        .next()
+        .ok_or_else(|| anyhow!("identity.signedAgents.seal names no key"))?;
+    let clock = Arc::new(SystemClock);
+    let verifier = Verifier::new(
+        store.clone(),
+        store.clone(),
+        store,
+        clock,
+        first,
+        Limits::default(),
+    )
+    .with_extra_seal_keys(seal.collect())
+    .with_refused_keys(settings.refused_keys.clone());
+    tracing::info!(
+        audience = %settings.audience,
+        "identity.signedAgents is on: a cloud agent's signed calls are checked here and billed to the person who signed their prompt"
+    );
+    Ok(SignedAgents::new(
+        verifier,
+        adam_gateway::signed_agents::SignedAgentsSettings {
+            audience: settings.audience.clone(),
+            prompt_audience: settings.prompt_audience.clone(),
+            max_age_secs: settings.prompt_max_age_secs,
+            max_body: u64::try_from(MAX_BODY).unwrap_or(u64::MAX),
+            verify_timeout: settings.verify_timeout,
+            any_agent_workloads: settings.any_agent_workloads.clone(),
+        },
+    ))
+}
+
+/// The balance source over openbilling's `getAllowed` (ADR-0058, slice 3). openbilling runs in its headers mode: the
+/// gateway holds no token for it and forwards the caller's edge identity on each check.
+fn openbilling(settings: &OpenBillingSettings) -> Result<OpenBillingBudget> {
+    let billing = adam_billing::OpenBilling::new(
+        adam_billing::Settings::new(settings.url.clone()).timeout(settings.timeout),
+    )
+    .context("building the openbilling client")?;
+    tracing::info!(
+        timeout_ms = u64::try_from(settings.timeout.as_millis()).unwrap_or(u64::MAX),
+        "the balance is read from openbilling's getAllowed"
+    );
+    Ok(OpenBillingBudget::new(Arc::new(billing), settings.timeout))
+}
+
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    let invocation = match Invocation::from_env() {
+        Ok(invocation) => invocation,
+        Err(error) => {
+            eprintln!("{SERVICE}: {error}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let config = settings_or_exit::<FileConfig, Config>(SERVICE, &invocation, Config::from_file);
+    // The repository's one telemetry pipeline (logs, spans, metrics, the request span). The GenAI signals
+    // are added beside it on the same providers.
+    let guard = config.telemetry.init(SERVICE);
+    let telemetry = Telemetry::from_shared(&guard);
+    match run(config, telemetry).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(error = %format!("{error:#}"), "another-llm-gateway stopped");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

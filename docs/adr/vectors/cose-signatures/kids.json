@@ -1,0 +1,32 @@
+{
+ "test_only": true,
+ "description": "A registry refuses a second, different leaf whose kid (the first KID_LEN bytes of the SHA-256 of its DER) is already registered. At 2 bytes these two byte strings collide; at 8 no leaf of the test PKI does.",
+ "kid_len_test": 2,
+ "collision": {
+  "first": "0000016f",
+  "second": "000001bb",
+  "kid": "f8d2"
+ },
+ "kid_len": 8,
+ "kids": {
+  "orchestrator": "4a845c65d8752c6c",
+  "orchestrator-revoked": "121bc572122f7138",
+  "orchestrator-unregistered": "212be150e2acfeb0",
+  "adam": "8333345f410ce233",
+  "adam-revoked": "e1bffd122a628d2a",
+  "adam-run-2": "2e54dc8bbf8ac4bc",
+  "person-ed25519": "b4e5e455109c9f0f",
+  "person-p256": "e5f7373473c0a20d",
+  "device-turn": "a8d2d604702aa30c",
+  "device-revoked": "3bb26a6f5ccfefb7",
+  "device-expired": "3c62e08d2dc79f13",
+  "device-turn-unregistered": "16406e38cd267dd5",
+  "orchestrator-wrong-ca": "14fbc07a8cb9e9ad",
+  "person-web": "9cd4133975048d75",
+  "person-web-ed25519": "0420ed55ffa9503c",
+  "request-ed25519": "ad0e80f17fddd88e",
+  "request-p256": "5e7b544df881e3eb",
+  "request-two-uses": "ba5344a5b99dc5db",
+  "request-old-san": "2ed8ea8204909c95"
+ }
+}

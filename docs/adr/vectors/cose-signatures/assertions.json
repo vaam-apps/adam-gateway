@@ -1,0 +1,104 @@
+{
+ "test_only": true,
+ "idp_kid": "1d7001",
+ "idp_public_key": "c22ba4662ec07ca70515716f6cab0b90ce573d49be55a640c397d269bdd9770d",
+ "cases": [
+  {
+   "id": "A1",
+   "description": "An honest role assertion.",
+   "message": "hEahBEMdcAGgWEOlAnF0ZXN0LXBlcnNvbi1hbGljZQQabN68mAYaav2JDmVyb2xlc4FkdXNlcmZkZXZpY2VvZGV2LXRlc3QtcmVxLWVkWEBnl5r8gZoVFOaj0yHkiOqzMCs0rkhGryE68txKKuERDyxc1T2YH5V4UKBuzanEhzPcSogIDByPeYv2eWhNTkgB",
+   "context": {
+    "now": 1795000600,
+    "cert_sub": "test-person-alice",
+    "cert_device": "dev-test-req-ed"
+   },
+   "expect": {
+    "result": "allow"
+   }
+  },
+  {
+   "id": "A2",
+   "description": "Expired.",
+   "message": "hEahBEMdcAGgWEOlAnF0ZXN0LXBlcnNvbi1hbGljZQQabN68mAYaav2JDmVyb2xlc4FkdXNlcmZkZXZpY2VvZGV2LXRlc3QtcmVxLWVkWEBnl5r8gZoVFOaj0yHkiOqzMCs0rkhGryE68txKKuERDyxc1T2YH5V4UKBuzanEhzPcSogIDByPeYv2eWhNTkgB",
+   "context": {
+    "now": 1826623000,
+    "cert_sub": "test-person-alice",
+    "cert_device": "dev-test-req-ed"
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "expired"
+   }
+  },
+  {
+   "id": "A3",
+   "description": "For another device than the certificate's.",
+   "message": "hEahBEMdcAGgWEOlAnF0ZXN0LXBlcnNvbi1hbGljZQQabN68mAYaav2JDmVyb2xlc4FkdXNlcmZkZXZpY2VvZGV2LXRlc3QtcmVxLWVkWEBnl5r8gZoVFOaj0yHkiOqzMCs0rkhGryE68txKKuERDyxc1T2YH5V4UKBuzanEhzPcSogIDByPeYv2eWhNTkgB",
+   "context": {
+    "now": 1795000600,
+    "cert_sub": "test-person-alice",
+    "cert_device": "dev-other"
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "mismatch"
+   }
+  },
+  {
+   "id": "A4",
+   "description": "For another person than the certificate's.",
+   "message": "hEahBEMdcAGgWEOlAnF0ZXN0LXBlcnNvbi1hbGljZQQabN68mAYaav2JDmVyb2xlc4FkdXNlcmZkZXZpY2VvZGV2LXRlc3QtcmVxLWVkWEBnl5r8gZoVFOaj0yHkiOqzMCs0rkhGryE68txKKuERDyxc1T2YH5V4UKBuzanEhzPcSogIDByPeYv2eWhNTkgB",
+   "context": {
+    "now": 1795000600,
+    "cert_sub": "test-person-bob",
+    "cert_device": "dev-test-req-ed"
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "not_owner"
+   }
+  },
+  {
+   "id": "A5",
+   "description": "A signature bit flipped.",
+   "message": "hEahBEMdcAGgWEOlAnF0ZXN0LXBlcnNvbi1hbGljZQQabN68mAYaav2JDmVyb2xlc4FkdXNlcmZkZXZpY2VvZGV2LXRlc3QtcmVxLWVkWEBnl5r8gZoVFOaj0yHkiOqzMCs0rkhGryE68txKKuERDyxc1T2YH5V4UKBuzanEhzPcSogIDByPeYv2eWhNTkgA",
+   "context": {
+    "now": 1795000600,
+    "cert_sub": "test-person-alice",
+    "cert_device": "dev-test-req-ed"
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "bad_signature"
+   }
+  },
+  {
+   "id": "A6",
+   "description": "A `kid` another-idp does not publish.",
+   "message": "hEWhBEIJCaBYQ6UCcXRlc3QtcGVyc29uLWFsaWNlBBps3ryYBhpq_YkOZXJvbGVzgWR1c2VyZmRldmljZW9kZXYtdGVzdC1yZXEtZWRYQBaN3SI3l05NBChuu-hXdx1Iq4jYj_pPTtTRfbxBLyAnAjU_nLXvNr2iCAyFUbkvG6m0y48CqmCnep0js_0Wkgc",
+   "context": {
+    "now": 1795000600,
+    "cert_sub": "test-person-alice",
+    "cert_device": "dev-test-req-ed"
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "unknown_key"
+   }
+  },
+  {
+   "id": "A7",
+   "description": "A role that does not exist.",
+   "message": "hEahBEMdcAGgWESlAnF0ZXN0LXBlcnNvbi1hbGljZQQabN68mAYaav2JDmVyb2xlc4FlYWRtaW5mZGV2aWNlb2Rldi10ZXN0LXJlcS1lZFhAIwFvXmJ2R_cNLpQaCcb3FJVWdyqy8L3PhHK4cBRa44TLtOMgpBcVJWI-fugmDj4npbA91cZM_ysQvsnXPJPmCw",
+   "context": {
+    "now": 1795000600,
+    "cert_sub": "test-person-alice",
+    "cert_device": "dev-test-req-ed"
+   },
+   "expect": {
+    "result": "deny",
+    "reason": "malformed"
+   }
+  }
+ ]
+}

@@ -1,0 +1,9 @@
+event: response.reasoning_text.delta
+data: {"type":"response.reasoning_text.delta","delta":"The user wants one word.","item_id":"rs_Qm1","output_index":0,"content_index":0,"sequence_number":3}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_Qm1","summary":[],"type":"reasoning","content":[{"text":"The user wants one word.","type":"reasoning_text"}],"encrypted_content":"","status":"completed"}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_Xk3j9","object":"response","created_at":1795000000,"status":"completed","model":"qwen3-4b-thinking","output":[{"id":"rs_Qm1","summary":[],"type":"reasoning","content":[{"text":"The user wants one word.","type":"reasoning_text"}],"encrypted_content":"","status":"completed"}],"usage":{"input_tokens":18,"output_tokens":64,"total_tokens":82,"input_tokens_details":{"cached_tokens":0}}}}
+

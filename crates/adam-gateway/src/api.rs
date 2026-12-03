@@ -1,0 +1,615 @@
+//! The HTTP surface: the probes and two front doors, each under its own prefix ([`Surfaces`]): the OpenAI-compatible one
+//! (the model list and `POST {openai}/responses`, default `/openai/v1`) and Anthropic's Messages (`messages.rs`, default
+//! `/anthropic/v1`), which shares [`forward`] with the Responses front door. Every call goes: caller (identity
+//! port) -> model (catalogue) -> provider (port) -> balance (budget gate) -> provider call -> answer
+//! forwarded **as it arrives**, whatever transport (SSE or WebSocket) the provider spoke (SSE as the provider wrote it, or the compact stream when the caller asks
+//! for `application/cbor-seq`) -> usage event after.
+
+use std::collections::HashMap;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use adam_service::base_path::BasePath;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json};
+use bytes::Bytes;
+use futures_util::stream::BoxStream;
+use futures_util::{Stream, TryStreamExt as _};
+use serde_json::{Value, json};
+
+use crate::budget::BudgetGate;
+use crate::catalogue::{Catalogue, ModelEntry};
+use crate::error::GatewayError;
+use crate::event::{Chunk, UsageTap};
+use crate::identity::{Caller, CallerIdentity};
+use crate::provider::{ModelProvider, ProviderError, UpstreamBody, UpstreamRequest};
+use crate::signed_agents::SignedCall;
+use crate::telemetry::{CallObs, InferenceTarget, Outcome, Telemetry};
+use crate::tokens::ResponseMeta;
+use crate::usage::{UsageEvent, UsageSink};
+use crate::wire::Wire;
+
+/// The largest request body: a long conversation with images is megabytes, not hundreds.
+pub const MAX_BODY: usize = 32 << 20;
+
+/// The request headers worth passing to a provider. Nothing else goes: not `Authorization` (the
+/// provider's key replaces it), not an identity header, not a cookie, not `Accept` (the gateway always
+/// reads SSE from the provider and makes the caller's form itself).
+const FORWARDED: [HeaderName; 1] = [HeaderName::from_static("openai-beta")];
+
+/// Everything a request needs, each part behind its port.
+pub struct Gateway {
+    /// What models exist, and what they cost.
+    pub catalogue: Arc<dyn Catalogue>,
+    /// The providers by id.
+    pub providers: HashMap<String, Arc<dyn ModelProvider>>,
+    /// Who is calling.
+    pub identity: Arc<dyn CallerIdentity>,
+    /// The signed-agent path (`identity.signedAgents`), when it is on: a cloud agent's signed call, checked here.
+    pub signed_agents: Option<Arc<crate::signed_agents::SignedAgents>>,
+    /// The rate limit of each model (`limits`), when the file turns it on.
+    pub limits: Option<crate::limits::ModelLimits>,
+    /// The balance check.
+    pub budget: BudgetGate,
+    /// Where usage events go.
+    pub usage: Arc<dyn UsageSink>,
+    /// Spans, metrics and logs (GenAI semantic conventions).
+    pub telemetry: Telemetry,
+}
+
+/// Where each provider-compatible surface is served, under the service's base path. Every surface
+/// has a prefix of its own, never the bare root (the owner's decision of 2026-12-03), so a second
+/// surface (Anthropic's Messages, say) can sit beside the first on the same host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Surfaces {
+    /// The OpenAI-compatible surface: `{openai}/models`, `{openai}/models/{id}` and
+    /// `{openai}/responses` (default [`DEFAULT_OPENAI`]).
+    pub openai: BasePath,
+    /// Anthropic's Messages surface: `{anthropic}/messages`, `{anthropic}/models` and
+    /// `{anthropic}/models/{id}` (default [`DEFAULT_ANTHROPIC`]).
+    pub anthropic: BasePath,
+}
+
+/// The OpenAI-compatible surface's default prefix: `/v1` of OpenAI's own API, under `/openai`.
+pub const DEFAULT_OPENAI: &str = "/openai/v1";
+
+/// Anthropic's Messages surface's default prefix: `/v1` of Anthropic's own API, under `/anthropic`.
+pub const DEFAULT_ANTHROPIC: &str = "/anthropic/v1";
+
+impl Default for Surfaces {
+    fn default() -> Self {
+        Self {
+            openai: BasePath::parse(DEFAULT_OPENAI).unwrap_or_default(),
+            anthropic: BasePath::parse(DEFAULT_ANTHROPIC).unwrap_or_default(),
+        }
+    }
+}
+
+/// The router, every surface at its default prefix. Probes and the model list need no identity; the
+/// calls do.
+pub fn router(gateway: Arc<Gateway>) -> Router {
+    router_under(&BasePath::root(), &Surfaces::default(), gateway)
+}
+
+/// [`router`] with each surface under `base` (`listen.basePath`) and its own prefix
+/// (`surfaces.*.basePath`): `{base}{openai}/responses`, `{base}{anthropic}/messages`, and nothing at any
+/// other path. The probes
+/// stay at the root.
+pub fn router_under(base: &BasePath, surfaces: &Surfaces, gateway: Arc<Gateway>) -> Router {
+    let probes = Router::new()
+        .route("/healthz", get(|| async { StatusCode::OK }))
+        .route("/readyz", get(ready))
+        .with_state(gateway.clone());
+    let under =
+        |surface: &BasePath| BasePath::parse(&base.join(surface.as_str())).unwrap_or_default();
+    let signed = gateway.signed_agents.clone();
+    let calls = under(&surfaces.openai)
+        .nest(openai_surface(gateway.clone()))
+        .merge(
+            under(&surfaces.anthropic).nest(
+                crate::messages::router()
+                    .layer(DefaultBodyLimit::max(MAX_BODY))
+                    .with_state(gateway),
+            ),
+        );
+    // The signed-agent path sees the path as the signer signed it: outside the nests, before any prefix is taken off.
+    let calls = match signed {
+        Some(signed) => calls.layer(axum::middleware::from_fn_with_state(
+            signed,
+            crate::signed_agents::admit,
+        )),
+        None => calls,
+    };
+    calls.merge(probes)
+}
+
+/// The OpenAI-compatible surface: the model list and the Responses API.
+fn openai_surface(gateway: Arc<Gateway>) -> Router {
+    Router::new()
+        .route("/models", get(list_models))
+        .route("/models/{id}", get(get_model))
+        .route("/responses", post(call))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .with_state(gateway)
+}
+
+/// Ready when the catalogue has a model and every model's provider exists. A provider that is down is
+/// not a reason to leave rotation: the other models still serve (a call to it says 502 by itself).
+async fn ready(State(gateway): State<Arc<Gateway>>) -> StatusCode {
+    let models = gateway.catalogue.models();
+    if !models.is_empty()
+        && models
+            .iter()
+            .all(|model| gateway.providers.contains_key(&model.provider))
+    {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+async fn list_models(State(gateway): State<Arc<Gateway>>) -> Json<Value> {
+    let data: Vec<Value> = gateway
+        .catalogue
+        .models()
+        .iter()
+        .map(|model| model.to_json())
+        .collect();
+    Json(json!({"object": "list", "data": data}))
+}
+
+async fn get_model(State(gateway): State<Arc<Gateway>>, Path(id): Path<String>) -> Response {
+    match gateway.catalogue.model(&id) {
+        Some(model) => Json(model.to_json()).into_response(),
+        None => GatewayError::ModelNotFound(id).into_response(),
+    }
+}
+
+async fn call(
+    State(gateway): State<Arc<Gateway>>,
+    signed: Option<Extension<SignedCall>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut obs = gateway.telemetry.begin(&headers, Wire::Responses);
+    let signed = signed.map(|Extension(call)| call);
+    match proxy(&gateway, &headers, signed, body, &mut obs).await {
+        Ok(mut response) => {
+            // The answer's form depends on `Accept`, so a cache must key on it.
+            response
+                .headers_mut()
+                .append(header::VARY, HeaderValue::from_static("Accept"));
+            response
+        }
+        Err(error) => {
+            // A refusal before or without an answer: the spans end here, with the status the caller sees.
+            std::mem::take(&mut obs).finish(&Outcome {
+                status: error.status().as_u16(),
+                error_type: Some(error.code().to_owned()),
+                meta: ResponseMeta::default(),
+            });
+            let mut response = error.into_response();
+            response
+                .headers_mut()
+                .append(header::VARY, HeaderValue::from_static("Accept"));
+            response
+        }
+    }
+}
+
+/// Whether `Accept` lists a media range that matches one of `names` (compared whole, ignoring case) and is
+/// not refused with `q=0`.
+fn accepts(headers: &HeaderMap, names: &[&str]) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|range| {
+            let mut parts = range.split(';');
+            let media = parts.next().unwrap_or("").trim();
+            let refused = parts.any(|p| {
+                p.trim()
+                    .strip_prefix("q=")
+                    .and_then(|q| q.trim().parse::<f32>().ok())
+                    .is_some_and(|q| q <= 0.0)
+            });
+            !refused && names.iter().any(|name| media.eq_ignore_ascii_case(name))
+        })
+}
+
+/// Whether the caller asked for the compact stream: `application/cbor-seq` in `Accept`, not refused with
+/// `q=0`. Any other `Accept`, or none, gets SSE (ADR-0058).
+fn wants_compact(headers: &HeaderMap) -> bool {
+    accepts(headers, &[adam_llm_stream::MEDIA_TYPE])
+}
+
+/// What the provider answered, after the steps every front door shares.
+pub(crate) enum Answer {
+    /// A whole body: a provider's error, or a JSON answer. Already recorded.
+    Full {
+        /// The provider's status.
+        status: StatusCode,
+        /// The provider's `content-type`.
+        content_type: Option<String>,
+        /// The body, as the provider's adapter rendered it (Responses JSON, or OpenAI's error shape).
+        body: Bytes,
+    },
+    /// A streamed answer, recorded when it ends or is dropped.
+    Stream {
+        /// The provider's status.
+        status: StatusCode,
+        /// The provider's `content-type`.
+        content_type: Option<String>,
+        /// The chunks, tapped for usage.
+        chunks: Box<Tapped>,
+    },
+}
+
+/// The steps every front door shares (ADR-0058): caller, model, effort, provider, balance, the provider call, and
+/// the recorder that writes the usage event. `build` turns the caller's body into a Responses request, the
+/// gateway's one internal request; it runs after the caller is known, so a call without identity is a 401
+/// whatever its body. `stream` forces the call upstream streamed. `operation` is the usage event's.
+pub(crate) async fn forward(
+    gateway: &Arc<Gateway>,
+    headers: &HeaderMap,
+    signed: Option<SignedCall>,
+    operation: &'static str,
+    stream: bool,
+    obs: &mut CallObs,
+    build: impl FnOnce() -> Result<Value, GatewayError>,
+) -> Result<(Answer, Arc<ModelEntry>), GatewayError> {
+    let wire = Wire::Responses;
+    // A signed agent's call was decided by the signed-agent path; any other is the edge's, read from its headers.
+    let caller = match signed {
+        Some(SignedCall(outcome)) => outcome.map_err(GatewayError::Signed)?,
+        None => gateway
+            .identity
+            .caller(headers)
+            .await
+            .map_err(|_| GatewayError::MissingIdentity)?,
+    };
+
+    let mut request = build()?;
+    let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
+        "the body is not a JSON object",
+    ))?;
+    let asked = object
+        .get("model")
+        .and_then(Value::as_str)
+        .ok_or(GatewayError::InvalidRequest("`model` is missing"))?
+        .to_owned();
+    let entry = gateway
+        .catalogue
+        .model(&asked)
+        .ok_or(GatewayError::ModelNotFound(asked))?;
+
+    // The effort is the Responses API's `reasoning.effort`. Only a catalogue entry that lists efforts
+    // refuses anything (ADR-0058, amended 2026-11-30).
+    let effort = object
+        .get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .and_then(Value::as_str);
+    if let Some(effort) = effort
+        && !entry.accepts_effort(effort)
+    {
+        return Err(GatewayError::UnsupportedReasoningEffort {
+            model: entry.id.clone(),
+            effort: effort.to_owned(),
+            supported: entry
+                .extras
+                .reasoning
+                .as_ref()
+                .map(|r| r.supported_efforts.clone())
+                .unwrap_or_default(),
+        });
+    }
+
+    let provider = gateway
+        .providers
+        .get(&entry.provider)
+        .filter(|provider| provider.speaks(wire))
+        .ok_or(GatewayError::UnsupportedWire)?;
+
+    // Before the balance and the provider: a limited call costs neither.
+    if let Some(limits) = &gateway.limits {
+        limits.admit(&caller, &entry.id).await?;
+    }
+    gateway.budget.admit(&caller).await?;
+
+    // The provider knows the model by its own name.
+    object.insert(
+        "model".to_owned(),
+        Value::String(entry.provider_model.clone()),
+    );
+    if stream {
+        object.insert("stream".to_owned(), Value::Bool(true));
+    }
+    let upstream_body = serde_json::to_vec(&request)
+        .map_err(|_| GatewayError::InvalidRequest("the body could not be re-encoded"))?;
+    let mut forwarded: Vec<_> = FORWARDED
+        .iter()
+        .filter_map(|name| headers.get(name).map(|value| (name.clone(), value.clone())))
+        .collect();
+    // The provider's own spans become children of this call's span.
+    forwarded.extend(obs.inference(
+        &InferenceTarget {
+            provider: provider.target(),
+            entry: &entry,
+        },
+        &request,
+    ));
+
+    let upstream = provider
+        .send(
+            wire,
+            UpstreamRequest {
+                body: Bytes::from(upstream_body),
+                headers: forwarded,
+            },
+        )
+        .await?;
+    obs.transport(upstream.transport);
+    if upstream.transport != provider.target().transport {
+        gateway.telemetry.upstream_fallback();
+    }
+
+    let status = StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let recorder = Recorder {
+        gateway: Arc::clone(gateway),
+        entry: Arc::clone(&entry),
+        caller,
+        event_id: uuid::Uuid::new_v4().to_string(),
+        operation,
+        status: upstream.status,
+        obs: std::mem::take(obs),
+    };
+    let answer = match upstream.body {
+        UpstreamBody::Full(body) => {
+            recorder.finish(ResponseMeta::from_body(&body), None);
+            Answer::Full {
+                status,
+                content_type: upstream.content_type,
+                body,
+            }
+        }
+        UpstreamBody::Stream(stream) => Answer::Stream {
+            status,
+            content_type: upstream.content_type,
+            chunks: Box::new(Tapped {
+                inner: stream,
+                tap: UsageTap::new(),
+                recorder: Some(recorder),
+                error: None,
+                done: false,
+            }),
+        },
+    };
+    Ok((answer, entry))
+}
+
+/// The Responses front door (`POST /v1/responses`): the body goes upstream as it came, and the answer comes back as
+/// the provider's Responses SSE, its JSON, or the compact stream.
+async fn proxy(
+    gateway: &Arc<Gateway>,
+    headers: &HeaderMap,
+    signed: Option<SignedCall>,
+    body: Bytes,
+    obs: &mut CallObs,
+) -> Result<Response, GatewayError> {
+    // `Accept: application/cbor-seq` wins over the body (the owner, 2026-11-30): a caller that asks for
+    // the compact stream gets it, so the call goes upstream streamed whatever `stream` says.
+    let compact = wants_compact(headers);
+    let (answer, entry) = forward(
+        gateway,
+        headers,
+        signed,
+        Wire::Responses.operation(),
+        compact,
+        obs,
+        || {
+            serde_json::from_slice(&body)
+                .map_err(|_| GatewayError::InvalidRequest("the body is not JSON"))
+        },
+    )
+    .await?;
+    let (status, content_type, mut response) = match answer {
+        Answer::Full {
+            status,
+            content_type,
+            body,
+        } => (status, content_type, Response::new(Body::from(body))),
+        Answer::Stream {
+            status,
+            content_type,
+            chunks,
+        } => {
+            let mut response = if compact {
+                let body =
+                    crate::compact::compact(chunks, entry.id.clone(), gateway.telemetry.clone());
+                Response::new(Body::from_stream(body))
+            } else {
+                Response::new(Body::from_stream(
+                    chunks.map_ok(|chunk| chunk.raw).map_err(io::Error::other),
+                ))
+            };
+            // Tell proxies in front not to hold the events back.
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            response
+                .headers_mut()
+                .insert("x-accel-buffering", HeaderValue::from_static("no"));
+            if compact {
+                // The media type takes no parameter; the layout's version is a header of its own. No
+                // `Content-Encoding`, whatever `Accept-Encoding` says: the stream is not compressed.
+                response.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(adam_llm_stream::MEDIA_TYPE),
+                );
+                response.headers_mut().insert(
+                    HeaderName::from_static(adam_llm_stream::VERSION_HEADER),
+                    HeaderValue::from_static(adam_llm_stream::VERSION),
+                );
+                *response.status_mut() = status;
+                return Ok(response);
+            }
+            (status, content_type, response)
+        }
+    };
+    *response.status_mut() = status;
+    if let Some(content_type) = content_type.and_then(|ct| HeaderValue::from_str(&ct).ok()) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, content_type);
+    }
+    Ok(response)
+}
+
+/// What is needed to write the usage event of one call, wherever the call ends.
+struct Recorder {
+    gateway: Arc<Gateway>,
+    entry: Arc<ModelEntry>,
+    caller: Caller,
+    event_id: String,
+    /// The usage event's `operation`: the front door's word.
+    operation: &'static str,
+    status: u16,
+    obs: CallObs,
+}
+
+impl Recorder {
+    /// End the call. A 2xx answer with a usage count: hand the facts to the sink from a task of its
+    /// own, so a slow sink never delays the caller. The gateway prices nothing. A 2xx answer without a
+    /// count: nothing can be priced, and that is a metric and a warning, never a silent zero. A
+    /// provider's error is not metered.
+    fn finish(self, meta: ResponseMeta, error_type: Option<String>) {
+        let Self {
+            gateway,
+            entry,
+            caller,
+            event_id,
+            operation,
+            status,
+            obs,
+        } = self;
+        let trace = obs.trace_ids();
+        if (200..300).contains(&status) {
+            match meta.usage {
+                None => {
+                    gateway.telemetry.usage_missing(&entry.id);
+                    // `kind`: the usage event's operation, a fixed word of the front door (`Wire::operation`), on the allow list
+                    tracing::warn!(model = %entry.id, kind = operation, event_id = %event_id, "a call ended without a usage count");
+                }
+                Some(usage) => {
+                    let (duration_ms, first_token_ms) = obs.timings();
+                    let event = UsageEvent {
+                        account_id: caller.account_id,
+                        model: entry.id.clone(),
+                        provider: entry.provider.clone(),
+                        azp: caller.azp,
+                        thread_id: caller.thread_id,
+                        message_id: caller.message_id,
+                        event_id,
+                        operation,
+                        prompt_tokens: usage.input_tokens,
+                        completion_tokens: usage.output_tokens,
+                        total_tokens: usage.total_tokens,
+                        cached_tokens: usage.cached_tokens,
+                        cache_write_tokens: usage.cache_write_tokens,
+                        reasoning_tokens: usage.reasoning_tokens,
+                        duration_ms,
+                        first_token_ms,
+                        trace,
+                    };
+                    spawn_record(&gateway, event);
+                }
+            }
+        }
+        obs.finish(&Outcome {
+            status,
+            error_type,
+            meta,
+        });
+    }
+}
+
+fn spawn_record(gateway: &Arc<Gateway>, event: UsageEvent) {
+    let sink = Arc::clone(&gateway.usage);
+    let telemetry = gateway.telemetry.clone();
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        telemetry.usage_sink_failure();
+        return;
+    };
+    runtime.spawn(async move {
+        let id = event.event_id.clone();
+        if sink.record(event).await.is_err() {
+            telemetry.usage_sink_failure();
+            tracing::error!(event_id = %id, "a usage event was not kept");
+        }
+    });
+}
+
+/// The answer's stream, forwarded chunk for chunk. The tap reads each chunk after it is handed on
+/// (it never holds one back); when the stream ends **or is dropped** (the caller went away), what was
+/// seen is recorded, because the provider has billed us for it either way.
+pub(crate) struct Tapped {
+    inner: BoxStream<'static, Result<Chunk, ProviderError>>,
+    tap: UsageTap,
+    recorder: Option<Recorder>,
+    error: Option<String>,
+    done: bool,
+}
+
+impl Stream for Tapped {
+    type Item = Result<Chunk, ProviderError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.inner.as_mut().poll_next(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                if let Some(recorder) = self.recorder.as_mut() {
+                    recorder.obs.first_chunk();
+                }
+                self.tap.feed(&chunk.events);
+                Poll::Ready(Some(Ok(chunk)))
+            }
+            Poll::Ready(Some(Err(error))) => {
+                self.error = Some("interrupted".to_owned());
+                Poll::Ready(Some(Err(error)))
+            }
+            Poll::Ready(None) => {
+                self.done = true;
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for Tapped {
+    fn drop(&mut self) {
+        if let Some(recorder) = self.recorder.take() {
+            // A stream dropped before its end is a caller that went away, unless the provider cut it.
+            let caller_left = self.error.is_none() && !self.done;
+            let error = self
+                .error
+                .take()
+                .or_else(|| (!self.done).then(|| "cancelled".to_owned()));
+            // The caller left before the answer ended: the provider bills what it generated, so the counts
+            // it gave so far are metered. A provider that cut or failed the call (`error` set) is not.
+            let meta = if caller_left {
+                self.tap.finish_caller_left()
+            } else {
+                self.tap.finish()
+            };
+            recorder.finish(meta, error);
+        }
+    }
+}

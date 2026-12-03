@@ -1,0 +1,11 @@
+# Only what the Dockerfile COPYs (Cargo.toml, Cargo.lock, rust-toolchain.toml, crates/) is needed;
+# everything else stays out of the build context.
+target/
+.git/
+.github/
+.env
+secrets/
+charts/
+docs/
+tools/
+**/*.md

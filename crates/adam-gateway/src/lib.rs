@@ -1,0 +1,53 @@
+//! Another's model gateway (ADR-0058). Its front doors are OpenAI's Responses wire (`POST /v1/responses`), answered as SSE
+//! or as the compact CBOR stream, and Anthropic's Messages wire (`POST /anthropic/v1/messages`, [`messages`]), translated to
+//! the same Responses request at the gateway's edge. Behind it, one internal event stream comes from each provider wire: OpenAI Responses (over
+//! SSE or WebSocket, [`provider`], [`provider_ws`]), Chat Completions for the OpenAI-compatible providers ([`provider_chat`]),
+//! Anthropic Messages ([`provider_anthropic`]) and Gemini ([`provider_gemini`]). It serves the rich model list, reads each
+//! call's token usage, cache writes included, and emits the usage facts; it prices nothing (the OpenTelemetry Collector
+//! does). The balance check asks openbilling's `getAllowed` ([`budget_openbilling`]) when the file names openbilling; without
+//! it an enforced budget answers 503 `budget_unavailable`.
+//!
+//! The ports, one module each, each with its first adapter and a fake in [`testkit`]:
+//!
+//! | Port | Module | First adapter |
+//! |---|---|---|
+//! | `ModelProvider` | [`provider`] | `OpenAiCompatible`, a bearer key from a mounted file |
+//! | `Catalogue` | [`catalogue`] | `ConfigCatalogue`, from the configuration file |
+//! | `UsageSink` | [`usage`] | `JsonLinesSink`, a file a collector tails |
+//! | `BudgetSource` | [`budget`] | `OpenBillingBudget` ([`budget_openbilling`], openbilling's `getAllowed`); `Unwired` when no source is named |
+//! | `CallerIdentity` | [`identity`] | `TrustedHeaders`, set by the edge verifier |
+//! | `RateStore` | [`limits`] | `RedisStore` of `adam-request-verify`, fixed windows in Redis (`limits`) |
+//!
+//! Identity comes from the edge in front (`x-edge-*`), or, with `identity.signedAgents`, from a cloud agent's signed call
+//! that the gateway checks itself with the edge's verifier and bills to the person whose device signed the prompt the call carries
+//! ([`signed_agents`]). The gateway reads no environment variable: everything comes from one YAML file (ADR-0053). It holds no credential for openbilling either:
+//! openbilling runs in its headers mode, and the gateway forwards the caller's edge identity.
+
+pub mod anthropic;
+pub mod api;
+pub mod budget;
+pub mod budget_openbilling;
+pub mod catalogue;
+pub mod chat;
+pub mod compact;
+pub mod config;
+pub mod error;
+pub mod event;
+pub mod gemini;
+pub mod identity;
+pub mod limits;
+pub mod messages;
+pub mod provider;
+pub mod provider_anthropic;
+pub mod provider_chat;
+pub mod provider_gemini;
+pub mod provider_ws;
+pub mod signed_agents;
+pub mod sse;
+pub mod telemetry;
+pub mod testkit;
+pub mod tokens;
+pub mod usage;
+pub mod wire;
+
+pub use api::{Gateway, router};

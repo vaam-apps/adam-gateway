@@ -1,0 +1,65 @@
+{
+  "architecture": {
+    "input_modalities": [
+      "text",
+      "image"
+    ],
+    "instruct_type": "chatml",
+    "modality": "text+image->text",
+    "output_modalities": [
+      "text"
+    ],
+    "tokenizer": "Qwen"
+  },
+  "canonical_slug": "acme/rich-1-20261130",
+  "context_length": 131072,
+  "created": 1790000000,
+  "default_parameters": {
+    "temperature": 0.7,
+    "top_k": null,
+    "top_p": 0.95
+  },
+  "description": "A model with every field set.",
+  "hugging_face_id": "acme/Rich-1",
+  "id": "rich-1",
+  "name": "Rich One",
+  "object": "model",
+  "owned_by": "Another",
+  "per_request_limits": {
+    "completion_tokens": 8000,
+    "prompt_tokens": 100000
+  },
+  "pricing": {
+    "completion": "0.0000011700",
+    "image": "0.0025000000",
+    "input_cache_read": "0.0000000117",
+    "input_cache_write": "0.0000004875",
+    "internal_reasoning": "0.0000011700",
+    "prompt": "0.0000003900",
+    "request": "0.0010000000",
+    "web_search": "0.0140000000"
+  },
+  "reasoning": {
+    "default_effort": "medium",
+    "default_enabled": true,
+    "mandatory": false,
+    "supported_efforts": [
+      "none",
+      "low",
+      "medium",
+      "high"
+    ]
+  },
+  "supported_parameters": [
+    "tools",
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "reasoning"
+  ],
+  "top_provider": {
+    "context_length": 65536,
+    "is_moderated": true,
+    "max_completion_tokens": 8192
+  }
+}

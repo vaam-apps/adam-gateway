@@ -1,0 +1,359 @@
+//! What a caller sees when a call is refused: OpenAI's error body, `{"error": {...}}`, with a status
+//! that says who is at fault, or Anthropic's (`{"type": "error", "error": {...}}`) on the Messages front door. No
+//! error carries a prompt, a key or an account.
+
+use axum::Json;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+use crate::limits::LimitScope;
+use crate::provider::ProviderError;
+use crate::signed_agents::SignedRefusal;
+
+/// Every refusal the gateway itself makes. A provider's own error (a 4xx or 5xx it answered) is passed
+/// through as it came and is not one of these.
+#[derive(Debug, thiserror::Error)]
+pub enum GatewayError {
+    /// The request is not a JSON object with a `model`.
+    #[error("invalid request: {0}")]
+    InvalidRequest(&'static str),
+    /// No such model in the catalogue.
+    #[error("the model does not exist")]
+    ModelNotFound(String),
+    /// The model's provider does not speak this endpoint's wire, and the first slice translates nothing.
+    #[error("the endpoint is not served for this model")]
+    UnsupportedWire,
+    /// No trusted identity came with the request.
+    #[error("no caller identity")]
+    MissingIdentity,
+    /// The account's balance is spent (enforcing mode only).
+    #[error("budget exhausted")]
+    BudgetExhausted,
+    /// The balance could not be read, and the gateway enforces (fail closed).
+    #[error("budget unavailable")]
+    BudgetUnavailable,
+    /// The model's rate limit is spent, for the person or for everybody.
+    #[error("rate limited")]
+    RateLimited {
+        /// The catalogue id.
+        model: String,
+        /// Whose count is over.
+        scope: LimitScope,
+        /// Seconds until the window ends.
+        retry_after: u64,
+    },
+    /// The rate limit's counters could not be read, and the gateway fails closed.
+    #[error("rate limit unavailable")]
+    LimitUnavailable,
+    /// The provider did not answer.
+    #[error("upstream: {0}")]
+    Upstream(#[from] ProviderError),
+    /// The call asks for a `reasoning.effort` the model's catalogue entry does not list.
+    #[error("reasoning effort not supported by the model")]
+    UnsupportedReasoningEffort {
+        /// The catalogue id.
+        model: String,
+        /// The effort asked for.
+        effort: String,
+        /// The efforts the model lists.
+        supported: Vec<String>,
+    },
+    /// The signed-agent path refused the call ([`crate::signed_agents`]).
+    #[error("signed call refused")]
+    Signed(SignedRefusal),
+    /// The endpoint exists in the contract and is a later slice.
+    #[error("not implemented yet: {0}")]
+    NotImplemented(&'static str),
+}
+
+impl GatewayError {
+    fn parts(
+        &self,
+    ) -> (
+        StatusCode,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        String,
+    ) {
+        // (status, type, code, param, message)
+        match self {
+            Self::InvalidRequest(why) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "invalid_request",
+                None,
+                format!("The request is not valid: {why}."),
+            ),
+            Self::ModelNotFound(model) => (
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                "model_not_found",
+                Some("model"),
+                format!("The model `{model}` does not exist or you do not have access to it."),
+            ),
+            Self::UnsupportedWire => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "endpoint_not_supported_for_model",
+                Some("model"),
+                "This model is not served on this endpoint. Use the endpoint listed for it in the model list."
+                    .to_owned(),
+            ),
+            Self::UnsupportedReasoningEffort {
+                model,
+                effort,
+                supported,
+            } => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "reasoning_effort_not_supported",
+                Some("reasoning.effort"),
+                format!(
+                    "The model `{model}` does not take `reasoning.effort` = `{}`. It takes: {}.",
+                    effort.chars().take(32).collect::<String>(),
+                    supported.join(", ")
+                ),
+            ),
+            Self::MissingIdentity => (
+                StatusCode::UNAUTHORIZED,
+                "authentication_error",
+                "missing_identity",
+                None,
+                "The request carries no caller identity.".to_owned(),
+            ),
+            Self::BudgetExhausted => (
+                StatusCode::PAYMENT_REQUIRED,
+                "insufficient_quota",
+                "budget_exhausted",
+                None,
+                "The account's balance is spent. Add credit to continue.".to_owned(),
+            ),
+            Self::BudgetUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                "budget_unavailable",
+                None,
+                "The balance could not be determined right now. Retry shortly.".to_owned(),
+            ),
+            Self::RateLimited {
+                model,
+                scope,
+                retry_after,
+            } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "rate_limit_exceeded",
+                None,
+                match scope {
+                    LimitScope::Account => format!(
+                        "You are over the rate limit of the model `{model}`. Retry in {retry_after} seconds."
+                    ),
+                    LimitScope::Total => format!(
+                        "The model `{model}` is over its rate limit for all callers. Retry in {retry_after} seconds."
+                    ),
+                },
+            ),
+            Self::LimitUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                "rate_limit_unavailable",
+                None,
+                "The rate limit could not be checked right now. Retry shortly.".to_owned(),
+            ),
+            Self::Upstream(ProviderError::Timeout) => (
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream_error",
+                "provider_timeout",
+                None,
+                "The model provider did not answer in time.".to_owned(),
+            ),
+            Self::Upstream(ProviderError::Unsupported(why)) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "unsupported_for_model",
+                None,
+                format!("This model's provider cannot carry the request: {why}."),
+            ),
+            Self::Upstream(ProviderError::UpgradeRefused) => (
+                StatusCode::BAD_GATEWAY,
+                "upstream_error",
+                "provider_upgrade_refused",
+                None,
+                "The model provider refused the WebSocket upgrade.".to_owned(),
+            ),
+            Self::Upstream(_) => (
+                StatusCode::BAD_GATEWAY,
+                "upstream_error",
+                "provider_unavailable",
+                None,
+                "The model provider could not be reached.".to_owned(),
+            ),
+            Self::Signed(refusal) => signed_parts(*refusal),
+            Self::NotImplemented(what) => (
+                StatusCode::NOT_IMPLEMENTED,
+                "not_implemented",
+                "not_implemented",
+                None,
+                format!("{what} is not implemented yet."),
+            ),
+        }
+    }
+
+    /// A low-cardinality word for `error.type`.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        self.parts().2
+    }
+
+    /// The `Retry-After` of a rate limit, seconds.
+    fn retry_after(&self) -> Option<HeaderValue> {
+        match self {
+            Self::RateLimited { retry_after, .. } => {
+                HeaderValue::try_from(retry_after.to_string()).ok()
+            }
+            _ => None,
+        }
+    }
+
+    /// The status, for the request counter.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.parts().0
+    }
+}
+
+/// The parts of a refusal of the signed-agent path. None is a 402: who pays is unknown, not out of money.
+fn signed_parts(
+    refusal: SignedRefusal,
+) -> (
+    StatusCode,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    String,
+) {
+    let auth = |code, message: &str| {
+        (
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            code,
+            None,
+            message.to_owned(),
+        )
+    };
+    let denied = |code, message: &str| {
+        (
+            StatusCode::FORBIDDEN,
+            "permission_error",
+            code,
+            None,
+            message.to_owned(),
+        )
+    };
+    match refusal {
+        SignedRefusal::PromptRequired => auth(
+            "prompt_signature_required",
+            "A signed agent call carries the person's signed prompt in Prompt-User-Signature and Prompt-Binding.",
+        ),
+        SignedRefusal::PromptInvalid => denied(
+            "prompt_signature_invalid",
+            "The person's signed prompt was refused.",
+        ),
+        SignedRefusal::PromptExpired => denied(
+            "prompt_expired",
+            "The person's signed prompt is too old. It needs a new message from the person.",
+        ),
+        SignedRefusal::Signature => auth("signature_refused", "The request signature was refused."),
+        SignedRefusal::RateLimited => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_error",
+            "rate_limited",
+            None,
+            "The signing key is over its rate limit. Retry later.".to_owned(),
+        ),
+        SignedRefusal::TooLarge => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request_error",
+            "request_too_large",
+            None,
+            "The request body is over the limit.".to_owned(),
+        ),
+        SignedRefusal::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_unavailable",
+            "signature_unavailable",
+            None,
+            "The signature could not be checked right now. Retry shortly.".to_owned(),
+        ),
+        SignedRefusal::NotAnAgent => denied(
+            "agent_key_required",
+            "Only an agent's key signs a call to the gateway directly.",
+        ),
+    }
+}
+
+/// Anthropic's error `type` for an HTTP status (Anthropic's errors page, *verified* 2026-12-03,
+/// <https://platform.claude.com/docs/en/api/errors>: 400 `invalid_request_error`, 401 `authentication_error`, 402
+/// `billing_error`, 403 `permission_error`, 404 `not_found_error`, 409 `conflict_error`, 413 `request_too_large`, 429
+/// `rate_limit_error`, 500 `api_error`, 504 `timeout_error`, 529 `overloaded_error`). A status the page does not list
+/// is `invalid_request_error` below 500 (the page: "The API might also use this error type for other 4XX status codes")
+/// and `api_error` from 500.
+#[must_use]
+pub fn anthropic_type(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 => "authentication_error",
+        402 => "billing_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        409 => "conflict_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        504 => "timeout_error",
+        529 => "overloaded_error",
+        code if code < 500 => "invalid_request_error",
+        _ => "api_error",
+    }
+}
+
+/// Anthropic's error body. The gateway's own code goes in `error.details.error_code`, the place Anthropic's errors page
+/// gives a code that names one cause of a `type` (*verified* 2026-12-03, same page, "Error codes").
+#[must_use]
+pub fn anthropic_body(status: StatusCode, message: &str, code: Option<&str>) -> serde_json::Value {
+    let mut error = json!({"type": anthropic_type(status), "message": message});
+    if let Some(code) = code {
+        error["details"] = json!({"error_code": code});
+    }
+    json!({"type": "error", "error": error})
+}
+
+impl GatewayError {
+    /// This refusal in Anthropic's shape, for the Messages front door. The status is the same as on the Responses
+    /// front door (a spent balance is still a 402, an unreadable one a 503).
+    #[must_use]
+    pub fn into_anthropic_response(self) -> Response {
+        let (status, _, code, _, message) = self.parts();
+        let retry_after = self.retry_after();
+        let mut response =
+            (status, Json(anthropic_body(status, &message, Some(code)))).into_response();
+        if let Some(value) = retry_after {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        response
+    }
+}
+
+impl IntoResponse for GatewayError {
+    fn into_response(self) -> Response {
+        let (status, kind, code, param, message) = self.parts();
+        let retry_after = self.retry_after();
+        let body =
+            json!({"error": {"message": message, "type": kind, "param": param, "code": code}});
+        let mut response = (status, Json(body)).into_response();
+        if let Some(value) = retry_after {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        response
+    }
+}

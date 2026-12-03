@@ -1,0 +1,251 @@
+# adam-gateway: the whole configuration (ADR-0058, ADR-0053). Mounted at /etc/another/another-llm-gateway/config.yaml.
+# No environment variable is read but the platform's HOST and PORT. Every secret is a mounted file, named by path.
+# There is no API key, token or JWKS setting: the gateway checks no token (see `identity`).
+
+listen:
+  port: 3010
+
+# Who is calling. The edge (ADR-0068) verifies the COSE signature, removes every identity header the client
+# sent, and stamps `x-edge-verified: 1`, `x-account-id` (the person, the value of its `x-edge-sub`: the account
+# the spend is booked to) and `x-edge-kind`. A NetworkPolicy admits the edge's pods to this port (and the signer's, with
+# `signedAgents`). A request without the verified mark and the person is refused 401. Nothing else names a caller on this
+# path: not `Authorization`, not `X-Run-Id`, not the prompt headers. The header names are the file's; the values below are the defaults (ADR-0058, decision 1) and
+# are shown so a change is a visible one. `mode: open` is for a
+# developer's machine and is never set in a deployment.
+identity:
+  mode: edge
+  verifiedHeader: x-edge-verified
+  verifiedValue: "1"
+  accountHeader: x-account-id
+  clientHeader: x-edge-kind
+  # The signed-agent path, off when absent . An in-cluster cloud
+  # agent's calls come from another-signer, signed with the agent's workload key, straight to this port, not through
+  # the edge. The gateway checks the signature with the edge's verifier: the record another-idp sealed in the edge's
+  # Redis (kind `agent` only, any other is a 403), the audience below, the replay claim and the key's rate limit, all
+  # under the edge's key prefix. The call must also carry the
+  # person's prompt envelope (`Prompt-User-Signature`) and its binding (`Prompt-Binding`), made on the person's device;
+  # the gateway checks the envelope against the person's sealed `prompt` record, and that person (the record's `sub`) pays.
+  # A NetworkPolicy admits the signer's pods to this port beside the edge's.
+  # signedAgents:
+  #   audience: gateway                         # what another-signer signs for (its `audience`)
+  #   seal: { publicKeysHex: ["c22b..."] }      # another-idp's seal keys, as the edge's `seal`
+  #   redis:                                    # the edge's Redis, read-and-claim under the edge's prefix
+  #     url: { file: /secrets/edge-redis/url }
+  #     keyPrefix: "edge:"
+  #     timeoutMs: 150
+  #   prompt:
+  #     audience: https://api.example.invalid   # the API origin the person's device signs for (the orchestrator's publicOrigin)
+  #     maxAgeSecs: 86400                       # the oldest envelope accepted (default 24 h); older is 403 prompt_expired
+  #     anyAgentWorkloads: [orchestrator]      # workloads that may carry any agent's envelope; any other must be the binding's agent
+
+# enforce (the default): before each model call the gateway asks openbilling's `getAllowed` whether the caller's
+# account may spend (ADR-0058, slice 3). Refused (no credit, past the debt limit, past a member cap) is a 402; no answer
+# within `timeoutMs`, an error, or an answer that is not a verdict is a 503 `budget_unavailable`: a call is never let
+# through unmetered, and no verdict is cached. Without `openbilling` there is no source and every call is that 503.
+# There is no shadow mode: a file that asks for it does not load. `off` does not ask; it is for a developer's machine
+# and is never set in a deployment.
+#
+# The owner and the member asked about are the caller's account id (`x-account-id`), the id the usage event names. It is
+# forwarded as openbilling's two headers, `x-account-id` and `x-edge-sub`; no currency is sent, openbilling chooses it.
+# openbilling runs in its headers mode (`auth.mode: headers`): the gateway holds no token or key for it, and the
+# deployment's NetworkPolicy is what admits the gateway.
+budget:
+  mode: enforce
+  openbilling:
+    url: http://openbilling.billing.svc.cluster.local:8080
+    timeoutMs: 2000
+
+# The usage facts (tokens, model, provider, account, timings; never a cost), as an OpenTelemetry log record
+# through the telemetry pipeline below. The collector prices them (`cost_nano`).
+# `sink: file` + `file: PATH` writes JSON lines instead, for a developer.
+usage:
+  sink: otel
+
+# The repository's telemetry, as every service: one OTLP/HTTP endpoint for spans, metrics and logs (the GenAI
+# signals and the usage record go through the same exporter). Header values are files.
+telemetry:
+  logFormat: json
+  logFilter: info
+  otlpEndpoint: http://otel-collector.observability.svc.cluster.local:4318
+  otlpHeaders:
+    - name: authorization
+      value: { file: /secrets/otel/authorization }
+
+# What `GET /.well-known/api-catalog` publishes (ADR-0070, docs/api-catalog.md): RFC 9727's linkset, public and
+# unauthenticated. `baseUrl` is the PUBLIC origin of the model host (a deployment's file names it); a `/path` below is
+# resolved against it. Only the Responses API, the Anthropic Messages API and the two model lists are listed, never a probe or an operator path.
+catalog:
+  baseUrl: http://localhost:3010
+  apis:
+    - anchor: /openai/v1/responses
+      title: Responses API
+      serviceDoc:
+        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
+      status:
+        - { href: /readyz }
+      serviceMeta:
+        - { href: /openai/v1/models, type: application/json, title: Model list }
+    - anchor: /openai/v1/models
+      title: Model list
+      serviceDoc:
+        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
+      status:
+        - { href: /readyz }
+    - anchor: /anthropic/v1/messages
+      title: Anthropic Messages API
+      serviceDoc:
+        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md", type: text/html }
+      status:
+        - { href: /readyz }
+      serviceMeta:
+        - { href: /anthropic/v1/models, type: application/json, title: "Model list, Anthropic's shape" }
+    - anchor: /anthropic/v1/models
+      title: "Model list, Anthropic's shape"
+      serviceDoc:
+        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md", type: text/html }
+      status:
+        - { href: /readyz }
+
+# The rate limit of each model, per person and in total . Off when absent: nothing is limited.
+# Counted in Redis (the edge's fixed-window counters), shared by every replica, with no in-memory fallback: a Redis that
+# does not answer refuses the call 503. A refused call is 429 with `Retry-After`, before the balance check and the
+# provider. Left out of this example's file so that it loads without a Redis; a deployment adds, for instance:
+#
+# limits:
+#   windowSecs: 60                    # default 60
+#   redis: { url: { file: /secrets/limits-redis/url } }   # keyPrefix default `llm:`
+#   default: { perAccount: 30 }       # a model with no entry; absent: unlimited
+#   models:
+#     example-model: { perAccount: 60, total: 600 }
+#     example-local-model: {}           # neither: unlimited
+
+providers:
+  - id: deepinfra
+    baseUrl: https://api.deepinfra.com/v1/openai
+    wires: [responses]
+    apiKey: { file: /secrets/provider-deepinfra/apiKey }
+    # How the gateway reaches the provider (ADR-0058, amended 2026-12-02): `sse` (default), `websocket` (the
+    # Responses WebSocket mode; a refused upgrade fails the call) or `websocket_then_sse` (SSE only when the
+    # upgrade is refused). Only OpenAI's own Responses API is verified to have the mode; DeepInfra's is *unverified*.
+    # transport: sse
+  # A provider that speaks Chat Completions, not Responses (ADR-0058, amended 2026-12-02): the Responses front door
+  # stays, the gateway translates at its edge. One adapter for DeepInfra, Fireworks, Together, OpenRouter, llama.cpp
+  # and Mistral; the `chat` block holds what differs. Reasoning effort: `reasoning_effort` (default; Fireworks,
+  # DeepInfra, llama.cpp, Mistral) or `reasoning_object` (OpenRouter's `reasoning: {effort}`). Output limit:
+  # `max_tokens` (default) or `max_completion_tokens`. `includeUsage` (default true) sends
+  # `stream_options.include_usage`: OpenAI and llama.cpp need it; DeepInfra, Together and OpenRouter are *unverified*.
+  - id: fireworks
+    baseUrl: https://api.fireworks.ai/inference/v1
+    wires: [responses]
+    upstreamWire: chat_completions
+    apiKey: { file: /secrets/provider-fireworks/apiKey }
+    chat:
+      reasoningParam: reasoning_effort
+      maxTokensParam: max_tokens
+      includeUsage: true
+  # Mistral (docs read 2026-12-02): Chat Completions with typed `content` chunks and `model_length`, both read by the
+  # same adapter. It lists no `stream_options`, so `includeUsage` is false; `reasoning_effort` takes different values
+  # per model (Large 4: low, medium, high), and a value a model refuses comes back as the provider's own 400.
+  - id: mistral
+    baseUrl: https://api.mistral.ai/v1
+    wires: [responses]
+    upstreamWire: chat_completions
+    apiKey: { file: /secrets/provider-mistral/apiKey }
+    chat:
+      reasoningParam: reasoning_effort
+      maxTokensParam: max_tokens
+      includeUsage: false
+  # Anthropic's Messages API (ADR-0058, amended 2026-12-02), behind the same Responses front door. `version` is the
+  # `anthropic-version` header; `auth` is `x_api_key` (default) or `bearer`; `defaultMaxTokens` fills the field
+  # Messages requires when a call names none; `thinking: adaptive` asks for summarized thinking when a call asks
+  # for a reasoning effort. Anthropic has no WebSocket mode for Messages in the docs read on 2026-12-02: SSE only.
+  - id: anthropic
+    baseUrl: https://api.anthropic.com/v1
+    wires: [responses]
+    upstreamWire: anthropic_messages
+    apiKey: { file: /secrets/provider-anthropic/apiKey }
+    anthropic:
+      version: "2026-10-21"
+      auth: x_api_key
+      defaultMaxTokens: 8192
+      thinking: default
+  # Gemini's native API (ADR-0058, amended 2026-12-02), behind the same Responses front door: not its OpenAI-compatible
+  # endpoint, which is in beta and documents neither thought signatures nor reasoning and cached counts in usage.
+  # `thinking: level` also sends `thinkingLevel` (the spelling is *unverified*). SSE only: the Live API is voice and vision.
+  - id: gemini
+    baseUrl: https://generativelanguage.googleapis.com/v1beta
+    wires: [responses]
+    upstreamWire: gemini_generate_content
+    apiKey: { file: /secrets/provider-gemini/apiKey }
+    genaiName: gcp.gemini
+    gemini:
+      thinking: default
+  # A llama.cpp server, a typical self-hosted upstream. One request at a time per model, and a model
+  # that is asleep is slow to answer. The host is a placeholder: a deployment's file names the real one, and
+  # nothing about it is kept in Git. Whether the server answers `POST /responses` (and which stream events it
+  # sends) is *unverified* until a call has been made against it: see the README, "Check an upstream".
+  - id: llama
+    baseUrl: https://llama.example.invalid/v1
+    wires: [responses]
+    apiKey: { file: /secrets/provider-llama/apiKey }
+    readTimeoutSecs: 900
+
+# `displayPricing` is what `/v1/models` lists: the price a deployment charges, in integer nano-USD per million tokens
+# (USD 1 per million is 1000000000). Nothing in the gateway computes with it: the collector's price table does the
+# pricing, and a deployment writes both from one price file so they cannot differ. The numbers and model ids below are
+# made up. Context windows and `maxCompletionTokens` are examples too.
+#
+# The list follows OpenRouter's `GET /api/v1/models` (verified 2026-11-30, https://openrouter.ai/api/v1/models).
+# Every key below the required ones is optional; a model without them loads, and the list says what OpenRouter
+# says for an unknown value (null, an empty object, `Other`, false), never a missing key:
+#   description, canonicalSlug (default: the id), huggingFaceId (null), modality (derived from the modality lists,
+#   `text+image->text`), tokenizer (`Other`), instructType (null), isModerated (false), perRequestLimits (null),
+#   defaultParameters ({}), reasoning (null).
+# Extra prices, all optional and listed only when set: requestNanoUsd, imageNanoUsd, webSearchNanoUsd (nano-USD per
+# request, image, search) and internalReasoningNanoPerMillion, inputCacheWriteNanoPerMillion (like the others).
+# `reasoning` is OpenRouter's object. Each effort is a value of the Responses API's `reasoning.effort` (none, minimal,
+# low, medium, high, xhigh, max; OpenAI's reasoning guide, verified 2026-11-30). A model that lists efforts refuses a
+# call that asks for another one: 400, code `reasoning_effort_not_supported`. A model that lists none refuses nothing.
+# The file is refused at load if an effort is not one of those values, defaultEffort is not in supportedEfforts, a
+# mandatory model lists `none`, or the model does not list `reasoning` in supportedParameters.
+models:
+  - id: example-model
+    name: Example Model
+    description: An example hosted model with a 1M-token context.
+    canonicalSlug: example-model
+    huggingFaceId: example-org/example-model
+    tokenizer: Other
+    provider: deepinfra
+    providerModel: example-org/example-model
+    contextLength: 1000000
+    maxCompletionTokens: 131072
+    supportedParameters: [tools, tool_choice, temperature, top_p, top_k, max_tokens, stop, frequency_penalty, presence_penalty, seed, response_format, structured_outputs, reasoning]
+    # Example efforts; that the provider takes each of them is unverified.
+    reasoning:
+      mandatory: false
+      defaultEnabled: true
+      supportedEfforts: [none, low, high, max]
+      defaultEffort: high
+    displayPricing: { inputNanoPerMillion: 1000000000, cachedInputNanoPerMillion: 100000000, outputNanoPerMillion: 2000000000 }
+  # A thinking-only model: it always reasons and the file names no levels, so nothing is refused. Whether the
+  # llama.cpp server reads `reasoning.effort` at all is unverified.
+  - id: example-local-model
+    name: Example Local Model
+    description: An example thinking model served by a llama.cpp server.
+    tokenizer: Other
+    provider: llama
+    providerModel: example-local-model
+    contextLength: 170000
+    maxCompletionTokens: 32768
+    supportedParameters: [tools, tool_choice, temperature, top_p, top_k, max_tokens, stop, seed, reasoning]
+    reasoning: { mandatory: true, defaultEnabled: true }
+    displayPricing: { inputNanoPerMillion: 1000000000, cachedInputNanoPerMillion: 100000000, outputNanoPerMillion: 2000000000 }
+  - id: example-local-vision-model
+    name: Example Local Vision Model
+    provider: llama
+    providerModel: example-local-vision-model
+    contextLength: 65536
+    maxCompletionTokens: 32768
+    inputModalities: [text, image, video]
+    supportedParameters: [tools, tool_choice, temperature, top_p, top_k, max_tokens, stop, seed, reasoning]
+    displayPricing: { inputNanoPerMillion: 1000000000, cachedInputNanoPerMillion: 100000000, outputNanoPerMillion: 2000000000 }

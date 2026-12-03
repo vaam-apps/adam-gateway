@@ -1,0 +1,24 @@
+{
+  "test_only": true,
+  "vector": "V5",
+  "description": "The device path: the same envelope, `aud` the model gateway, no statement. Ed25519 is deterministic: exact bytes.",
+  "key": {
+    "kid": "MAE",
+    "certificate": "person-ed25519 (V1)",
+    "owner": "test-person-alice",
+    "use": "prompt",
+    "alg": "EdDSA"
+  },
+  "content": "Summarise the open pull requests of the example repository.",
+  "forwardedProps": null,
+  "p_members": {
+    "agent": "adam",
+    "content_sha256": "K8rpkPgbh7xKFEA3Gls76MNqPvNQeKp1OnLWUgCDNj4",
+    "msg": "msg-test-0005",
+    "props_sha256": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+    "thread": "thread-test-0001"
+  },
+  "protected_header_jcs": "{\"alg\":\"EdDSA\",\"kid\":\"MAE\"}",
+  "payload_jcs": "{\"aud\":\"https://models.test.invalid\",\"iat\":1794999995,\"nonce\":\"YGFiY2RlZmdoaWprbG1ubw\",\"p\":\"Ja7-wSfuOii35yKjxOF3dOzWe-RnINGrUTUIZ8cajcY\"}",
+  "envelope": "eyJhbGciOiJFZERTQSIsImtpZCI6Ik1BRSJ9.eyJhdWQiOiJodHRwczovL21vZGVscy50ZXN0LmludmFsaWQiLCJpYXQiOjE3OTQ5OTk5OTUsIm5vbmNlIjoiWUdGaVkyUmxabWRvYVdwcmJHMXVidyIsInAiOiJKYTctd1NmdU9paTM1eUtqeE9GM2RPeldlLVJuSU5HclVUVUlaOGNhamNZIn0.pV_-XalViofns5H5DrYXSsgqmjnfSEO8pA07BxRKrKCrw4BIx1LqlE5b6zsorCxKv3l8wHmbz1B6Gie71D4aBA"
+}

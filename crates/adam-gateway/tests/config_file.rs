@@ -1,0 +1,618 @@
+//! The configuration file (ADR-0053): the example loads, every rule refuses what it should, every
+//! error names a key and never a value, and a provider key is read from its file and printed nowhere.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use adam_gateway::config::{Config, FileConfig};
+use adam_service::config::file::{FileError, ProcessResolver, load_str};
+
+const EXAMPLE: &str = include_str!("../config.example.yaml");
+const KEY: &str = "sk-live-must-never-be-printed-42";
+
+/// The example, with its `/secrets/...` paths pointing into a temporary directory that holds the files.
+fn example(dir: &std::path::Path) -> String {
+    std::fs::create_dir_all(dir.join("provider-deepinfra")).unwrap();
+    std::fs::create_dir_all(dir.join("provider-llama")).unwrap();
+    std::fs::create_dir_all(dir.join("otel")).unwrap();
+    std::fs::write(dir.join("provider-deepinfra/apiKey"), format!("{KEY}\n")).unwrap();
+    std::fs::create_dir_all(dir.join("provider-fireworks")).unwrap();
+    std::fs::write(dir.join("provider-fireworks/apiKey"), "fw-key\n").unwrap();
+    std::fs::create_dir_all(dir.join("provider-mistral")).unwrap();
+    std::fs::write(dir.join("provider-mistral/apiKey"), "mi-key\n").unwrap();
+    std::fs::create_dir_all(dir.join("provider-gemini")).unwrap();
+    std::fs::write(dir.join("provider-gemini/apiKey"), "ge-key\n").unwrap();
+    std::fs::create_dir_all(dir.join("provider-anthropic")).unwrap();
+    std::fs::write(dir.join("provider-anthropic/apiKey"), "an-key\n").unwrap();
+    std::fs::write(dir.join("provider-llama/apiKey"), "another-key\n").unwrap();
+    std::fs::write(dir.join("otel/authorization"), "Bearer otel-token\n").unwrap();
+    EXAMPLE.replace("/secrets/", &format!("{}/", dir.display()))
+}
+
+fn load(text: &str) -> Result<Config, Vec<FileError>> {
+    load_str::<FileConfig>("test.yaml", text, &ProcessResolver)
+        .and_then(|loaded| Config::from_file(&loaded))
+}
+
+fn errors_of(text: &str) -> String {
+    load(text)
+        .expect_err("refused")
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_example_loads_and_the_keys_are_read_from_their_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(&example(dir.path())).expect("the example is valid");
+    assert_eq!(config.models.len(), 3);
+    assert_eq!(config.providers[0].key.as_ref().unwrap().expose(), KEY);
+    // The Chat Completions provider of the example: its wire and its flavour are read.
+    let fireworks = &config.providers[1];
+    assert_eq!(fireworks.id, "fireworks");
+    assert_eq!(
+        fireworks.upstream_wire,
+        adam_gateway::provider::UpstreamWire::ChatCompletions
+    );
+    assert!(fireworks.chat.include_usage);
+    let mistral = &config.providers[2];
+    assert_eq!(mistral.id, "mistral");
+    assert!(!mistral.chat.include_usage);
+    let anthropic = &config.providers[3];
+    assert_eq!(
+        anthropic.upstream_wire,
+        adam_gateway::provider::UpstreamWire::AnthropicMessages
+    );
+    assert_eq!(anthropic.anthropic.version, "2026-10-21");
+    assert_eq!(anthropic.anthropic.default_max_tokens, 8192);
+    let gemini = &config.providers[4];
+    assert_eq!(
+        gemini.upstream_wire,
+        adam_gateway::provider::UpstreamWire::GeminiGenerateContent
+    );
+    assert_eq!(gemini.genai_name, "gcp.gemini");
+    assert_eq!(
+        config.telemetry.otlp_headers[0].1.expose(),
+        "Bearer otel-token"
+    );
+    // Nothing a person logs with `{:?}` carries a key or a header value.
+    let printed = format!("{config:?}");
+    for secret in [
+        KEY,
+        "another-key",
+        "otel-token",
+        "an-key",
+        "fw-key",
+        "mi-key",
+    ] {
+        assert!(!printed.contains(secret), "Debug printed {secret}");
+    }
+}
+
+#[test]
+fn a_missing_key_file_names_the_path_and_the_key_never_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path()).replace("provider-deepinfra/apiKey", "nowhere/apiKey");
+    let errors = errors_of(&text);
+    assert!(errors.contains("providers[0].apiKey"), "{errors}");
+    assert!(errors.contains("nowhere/apiKey"), "{errors}");
+}
+
+#[test]
+fn a_secret_is_a_file_never_an_environment_variable_or_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let env = base.replace(
+        &format!(
+            "{{ file: {}/provider-deepinfra/apiKey }}",
+            dir.path().display()
+        ),
+        "{ env: DEEPINFRA_KEY }",
+    );
+    assert!(errors_of(&env).contains("providers[0].apiKey"));
+    // A literal key is not even the right shape.
+    let literal = base.replace(
+        &format!(
+            "{{ file: {}/provider-deepinfra/apiKey }}",
+            dir.path().display()
+        ),
+        "sk-literal-value",
+    );
+    let errors = errors_of(&literal);
+    assert!(!errors.contains("sk-literal-value"), "{errors}");
+}
+
+#[test]
+fn there_is_no_authentication_setting_to_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    for extra in [
+        "auth: { jwksUrl: https://idp/jwks }",
+        "apiKeys: [abc]",
+        "identity2: {}",
+    ] {
+        let errors = errors_of(&format!("{base}\n{extra}\n"));
+        assert!(!errors.contains("https://idp"), "{errors}");
+    }
+    let in_identity = base.replace(
+        "identity:\n  mode: edge",
+        "identity:\n  jwksUrl: https://idp/jwks\n  mode: edge",
+    );
+    assert!(
+        load(&in_identity).is_err(),
+        "an unknown key under identity is refused"
+    );
+}
+
+#[test]
+fn budget_enforce_and_the_references_are_checked_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let text = base.replace(
+        "provider: deepinfra\n    providerModel: example-org",
+        "provider: ghost\n    providerModel: example-org",
+    );
+    let errors = errors_of(&text);
+    assert!(errors.contains("models[0].provider"), "{errors}");
+}
+
+#[test]
+fn the_budget_enforces_by_default_and_shadow_is_refused() {
+    use adam_gateway::budget::BudgetMode;
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    assert!(base.contains("mode: enforce"), "the example sets enforce");
+    assert_eq!(load(&base).unwrap().budget_mode, BudgetMode::Enforce);
+    let without = base.replace("budget:\n  mode: enforce\n", "budget:\n");
+    assert_eq!(load(&without).unwrap().budget_mode, BudgetMode::Enforce);
+    let off = without_openbilling(&base).replace("mode: enforce", "mode: off");
+    assert_eq!(load(&off).unwrap().budget_mode, BudgetMode::Off);
+    let shadow = base.replace("mode: enforce", "mode: shadow");
+    let errors = errors_of(&shadow);
+    assert!(
+        errors.contains("shadow") && errors.contains("removed"),
+        "{errors}"
+    );
+    let other = base.replace("mode: enforce", "mode: nothing");
+    assert!(load(&other).is_err());
+}
+
+#[test]
+fn identity_open_is_allowed_only_by_saying_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    assert_eq!(
+        load(&base).unwrap().identity_mode,
+        adam_gateway::config::IdentityMode::Edge
+    );
+    let open = base.replace("mode: edge", "mode: open");
+    assert_eq!(
+        load(&open).unwrap().identity_mode,
+        adam_gateway::config::IdentityMode::Open
+    );
+    assert!(load(&base.replace("mode: edge", "mode: nobody")).is_err());
+}
+
+#[test]
+fn the_otel_sink_needs_an_endpoint_and_the_file_sink_needs_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let no_endpoint = base.replace(
+        "otlpEndpoint: http://otel-collector.observability.svc.cluster.local:4318",
+        "",
+    );
+    assert!(errors_of(&no_endpoint).contains("telemetry.otlp"));
+    assert!(errors_of(&base.replace("sink: otel", "sink: file")).contains("usage.file"));
+}
+
+#[test]
+fn the_gateway_has_no_price_or_margin_setting_only_a_display_price() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    // The gateway does not price calls: a margin or a price table is not a setting here.
+    for extra in [
+        "pricing: { marginBps: 3000 }",
+        "priceTable: {}",
+        "currency: USD",
+    ] {
+        assert!(load(&format!("{base}\n{extra}\n")).is_err(), "{extra}");
+    }
+    // A display price is bounded to what the collector's integer arithmetic is designed for.
+    let too_dear = base.replace(
+        "outputNanoPerMillion: 2000000000",
+        "outputNanoPerMillion: 100000000001",
+    );
+    assert!(errors_of(&too_dear).contains("displayPricing.outputNanoPerMillion"));
+}
+
+#[test]
+fn the_chat_block_and_a_websocket_need_the_right_wire() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    // `chat` on a Responses provider, and a WebSocket on a Chat Completions provider, are refused.
+    let text = base.replacen(
+        "    apiKey:",
+        "    chat: { includeUsage: false }\n    apiKey:",
+        1,
+    );
+    assert!(
+        errors_of(&text).contains("providers[0].chat"),
+        "{}",
+        errors_of(&text)
+    );
+    let text = base.replace(
+        "    upstreamWire: chat_completions",
+        "    upstreamWire: chat_completions\n    transport: websocket",
+    );
+    assert!(
+        errors_of(&text).contains("providers[1].transport"),
+        "{}",
+        errors_of(&text)
+    );
+}
+
+/// The example without its `budget.openbilling` section.
+fn without_openbilling(text: &str) -> String {
+    let start = text
+        .find("  openbilling:\n")
+        .expect("the example names openbilling");
+    let end = start
+        + text[start..]
+            .find("\n\n")
+            .expect("the section ends with a blank line");
+    format!("{}{}", &text[..start], &text[end + 1..])
+}
+
+#[test]
+fn the_example_reads_the_balance_from_openbilling_with_no_credential_and_no_currency() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(&example(dir.path())).unwrap();
+    let billing = config.openbilling.as_ref().expect("budget.openbilling");
+    assert_eq!(
+        billing.url,
+        "http://openbilling.billing.svc.cluster.local:8080"
+    );
+    assert_eq!(billing.timeout, std::time::Duration::from_millis(2000));
+}
+
+#[test]
+fn openbilling_has_defaults_and_is_optional() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let lean = base.replace("    timeoutMs: 2000\n", "");
+    assert_ne!(lean, base);
+    let billing = load(&lean).unwrap().openbilling.unwrap();
+    assert_eq!(billing.timeout, std::time::Duration::from_millis(2000));
+    // Without the section, enforce still loads, with no source: every call is a 503 (fail closed).
+    let none = load(&without_openbilling(&base)).unwrap();
+    assert!(none.openbilling.is_none());
+    assert_eq!(none.budget_mode, adam_gateway::budget::BudgetMode::Enforce);
+}
+
+#[test]
+fn openbilling_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    for (from, to, key) in [
+        (
+            "url: http://openbilling.billing",
+            "url: ftp://openbilling.billing",
+            "budget.openbilling.url",
+        ),
+        (
+            "timeoutMs: 2000",
+            "timeoutMs: 60000",
+            "budget.openbilling.timeoutMs",
+        ),
+        (
+            "timeoutMs: 2000",
+            "timeoutMs: 10",
+            "budget.openbilling.timeoutMs",
+        ),
+        ("mode: enforce", "mode: off", "budget.openbilling"),
+    ] {
+        let text = base.replace(from, to);
+        assert_ne!(text, base, "{from}");
+        let errors = errors_of(&text);
+        assert!(errors.contains(key), "{to}: {errors}");
+    }
+}
+
+#[test]
+fn openbilling_takes_no_currency_and_no_credential() {
+    // openbilling chooses the currency and runs in its headers mode: the keys of either are refused, not ignored.
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    for extra in [
+        "    currency: EXA\n",
+        "    audience: openbilling\n",
+        "    idp:\n      baseUrl: http://idp.auth.svc.cluster.local:8100\n",
+    ] {
+        let text = base.replace(
+            "    timeoutMs: 2000\n",
+            &format!("    timeoutMs: 2000\n{extra}"),
+        );
+        assert_ne!(text, base);
+        assert!(load(&text).is_err(), "{extra}");
+    }
+}
+
+#[test]
+fn each_surface_defaults_to_its_own_prefix_and_never_the_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let config = load(&text).expect("the example is valid");
+    assert_eq!(config.surfaces.openai.as_str(), "/openai/v1");
+    assert!(config.base_path.is_root());
+
+    let moved = format!("{text}\nsurfaces: {{ openai: {{ basePath: /oai/v1 }} }}\n");
+    assert_eq!(load(&moved).unwrap().surfaces.openai.as_str(), "/oai/v1");
+
+    for bad in ["/", "oai", "/oai/"] {
+        let refused = format!("{text}\nsurfaces: {{ openai: {{ basePath: '{bad}' }} }}\n");
+        assert!(
+            errors_of(&refused).contains("surfaces.openai.basePath"),
+            "{bad}"
+        );
+    }
+    assert_eq!(config.surfaces.anthropic.as_str(), "/anthropic/v1");
+    let claude = format!("{text}\nsurfaces: {{ anthropic: {{ basePath: /claude/v1 }} }}\n");
+    assert_eq!(
+        load(&claude).unwrap().surfaces.anthropic.as_str(),
+        "/claude/v1"
+    );
+    let same = format!("{text}\nsurfaces: {{ anthropic: {{ basePath: /openai/v1 }} }}\n");
+    assert!(
+        errors_of(&same).contains("surfaces.anthropic.basePath"),
+        "two surfaces never share a prefix"
+    );
+    let unknown = format!("{text}\nsurfaces: {{ gemini: {{ basePath: /gemini/v1 }} }}\n");
+    assert!(
+        errors_of(&unknown).contains("gemini"),
+        "a surface the gateway does not serve is refused"
+    );
+}
+
+/// The example with `identity.signedAgents` turned on, its secret files in `dir`.
+fn with_signed_agents(dir: &std::path::Path, section: &str) -> String {
+    std::fs::write(dir.join("edge-redis-url"), "redis://127.0.0.1:6379/\n").unwrap();
+    let section = section.replace("REDIS", &dir.join("edge-redis-url").display().to_string());
+    example(dir).replace(
+        "  clientHeader: x-edge-kind\n",
+        &format!("  clientHeader: x-edge-kind\n{section}"),
+    )
+}
+
+const SIGNED_AGENTS: &str = "  signedAgents:
+    audience: gateway
+    seal: { publicKeysHex: [\"c22b2b6f3c0e2c4a44a3b6c9d3f2a1e0c22b2b6f3c0e2c4a44a3b6c9d3f2a1e0\"] }
+    redis: { url: { file: REDIS } }
+    prompt: { audience: \"https://api.example.invalid\" }
+";
+
+#[test]
+fn signed_agents_are_off_by_default_and_read_with_the_edges_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(load(&example(dir.path())).unwrap().signed_agents.is_none());
+    let config = load(&with_signed_agents(dir.path(), SIGNED_AGENTS)).unwrap();
+    let signed = config
+        .signed_agents
+        .as_ref()
+        .expect("identity.signedAgents");
+    assert_eq!(signed.audience, "gateway");
+    assert_eq!(signed.redis_prefix, "edge:");
+    assert_eq!(signed.seal.len(), 1);
+    assert_eq!(signed.prompt_audience, "https://api.example.invalid");
+    assert_eq!(signed.prompt_max_age_secs, 86_400, "24 hours by default");
+    let printed = format!("{config:?}");
+    assert!(!printed.contains("redis://127.0.0.1"), "{printed}");
+}
+
+/// `seal.refusePublicKeysHex` lists keys no record may carry, and a record's key can be a 65-byte P-256 key (the edge
+/// reads the list as "any hex"): such a key loads, and an entry that is not hex is refused with its place named. The
+/// sealing keys stay 32-byte Ed25519 keys.
+#[test]
+fn the_refuse_list_takes_any_hex_key_and_names_a_bad_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let p256 = format!("04{}", "ab".repeat(64));
+    assert_eq!(p256.len(), 130);
+    let with = |entries: &str| {
+        SIGNED_AGENTS.replace(
+            "] }\n    redis",
+            &format!("], refusePublicKeysHex: [{entries}] }}\n    redis"),
+        )
+    };
+    let section = with(&format!("\"{p256}\", \"{}\"", "cd".repeat(32)));
+    assert_ne!(section, SIGNED_AGENTS);
+    let config = load(&with_signed_agents(dir.path(), &section)).expect("a P-256 key loads");
+    let signed = config
+        .signed_agents
+        .as_ref()
+        .expect("identity.signedAgents");
+    assert_eq!(signed.refused_keys.len(), 2);
+    assert_eq!(signed.refused_keys[0].len(), 65);
+
+    let errors = errors_of(&with_signed_agents(
+        dir.path(),
+        &with(&format!("\"{p256}\", \"not-hex\"")),
+    ));
+    assert!(
+        errors.contains("identity.signedAgents.seal.refusePublicKeysHex[1]"),
+        "{errors}"
+    );
+    assert!(errors.contains("expected hex"), "{errors}");
+}
+
+#[test]
+fn signed_agents_are_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    for (from, to, key) in [
+        (
+            "audience: gateway",
+            "audience: \"\"",
+            "identity.signedAgents.audience",
+        ),
+        (
+            "publicKeysHex: [\"c22b",
+            "publicKeysHex: [\"zz",
+            "identity.signedAgents.seal.publicKeysHex[0]",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { env: EDGE_REDIS_URL }",
+            "identity.signedAgents.redis.url",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { file: REDIS }, keyPrefix: \"{bad}\"",
+            "identity.signedAgents.redis.keyPrefix",
+        ),
+        (
+            "audience: \"https://api.example.invalid\"",
+            "audience: \"\"",
+            "identity.signedAgents.prompt.audience",
+        ),
+        (
+            "invalid\" }",
+            "invalid\", maxAgeSecs: 0 }",
+            "identity.signedAgents.prompt.maxAgeSecs",
+        ),
+        (
+            "invalid\" }",
+            "invalid\", maxAgeSecs: 604801 }",
+            "identity.signedAgents.prompt.maxAgeSecs",
+        ),
+    ] {
+        let section = SIGNED_AGENTS.replace(from, to);
+        assert_ne!(section, SIGNED_AGENTS, "{from}");
+        let errors = errors_of(&with_signed_agents(dir.path(), &section));
+        assert!(errors.contains(key), "{key}: {errors}");
+    }
+}
+
+#[test]
+fn the_prompts_age_is_read_and_the_brokers_keys_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let section = SIGNED_AGENTS.replace("invalid\" }", "invalid\", maxAgeSecs: 3600 }");
+    let config = load(&with_signed_agents(dir.path(), &section)).unwrap();
+    assert_eq!(config.signed_agents.unwrap().prompt_max_age_secs, 3600);
+    // The credential broker no longer says who pays: its key is refused, not ignored.
+    let old = SIGNED_AGENTS.replace(
+        "    prompt:",
+        "    broker: { url: http://broker.internal:8081, token: { file: /x } }\n    prompt:",
+    );
+    let shown = errors_of(&with_signed_agents(dir.path(), &old));
+    assert!(shown.starts_with("identity.signedAgents"), "{shown}");
+    // And a file with the broker and no prompt is refused for the missing section.
+    let only_old = SIGNED_AGENTS.replace(
+        "    prompt: { audience: \"https://api.example.invalid\" }",
+        "    broker: { url: http://broker.internal:8081, token: { file: /x } }",
+    );
+    assert_ne!(only_old, SIGNED_AGENTS);
+    let shown = errors_of(&with_signed_agents(dir.path(), &only_old));
+    assert!(shown.contains("signedAgents"), "{shown}");
+}
+
+/// The example with `limits` turned on, its Redis file in `dir`. The example's models include `example-model`.
+fn with_limits(dir: &std::path::Path, section: &str) -> String {
+    std::fs::write(dir.join("limits-redis-url"), "redis://127.0.0.1:6379/\n").unwrap();
+    let section = section.replace("REDIS", &dir.join("limits-redis-url").display().to_string());
+    format!("{}\n{section}", example(dir))
+}
+
+const LIMITS: &str = "limits:
+  windowSecs: 30
+  redis: { url: { file: REDIS } }
+  default: { perAccount: 10 }
+  models:
+    example-model: { perAccount: 5, total: 50 }
+    example-local-model: {}
+";
+
+#[test]
+fn limits_are_off_when_absent_and_read_with_their_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(load(&example(dir.path())).unwrap().limits.is_none());
+    let config = load(&with_limits(dir.path(), LIMITS)).unwrap();
+    let limits = config.limits.as_ref().expect("limits");
+    assert_eq!(limits.window_secs, 30);
+    assert_eq!(limits.redis_prefix, "llm:");
+    assert_eq!(limits.default.unwrap().per_account, Some(10));
+    assert_eq!(limits.models["example-model"].total, Some(50));
+    assert_eq!(limits.models["example-local-model"].per_account, None);
+    let bare = LIMITS.replace("  windowSecs: 30\n", "");
+    let config = load(&with_limits(dir.path(), &bare)).unwrap();
+    assert_eq!(config.limits.unwrap().window_secs, 60);
+    let printed = format!(
+        "{config:?}",
+        config = load(&with_limits(dir.path(), LIMITS)).unwrap()
+    );
+    assert!(!printed.contains("redis://127.0.0.1"), "{printed}");
+}
+
+#[test]
+fn limits_are_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    for (from, to, key) in [
+        ("windowSecs: 30", "windowSecs: 0", "limits.windowSecs"),
+        ("windowSecs: 30", "windowSecs: 86401", "limits.windowSecs"),
+        (
+            "default: { perAccount: 10 }",
+            "default: { perAccount: 0 }",
+            "limits.default.perAccount",
+        ),
+        (
+            "default: { perAccount: 10 }",
+            "default: { total: 0 }",
+            "limits.default.total",
+        ),
+        (
+            "default: { perAccount: 10 }",
+            "default: {}",
+            "limits.default",
+        ),
+        (
+            "perAccount: 5, total: 50",
+            "perAccount: 0, total: 50",
+            "limits.models.example-model.perAccount",
+        ),
+        (
+            "perAccount: 5, total: 50",
+            "perAccount: 60, total: 50",
+            "limits.models.example-model",
+        ),
+        (
+            "example-local-model: {}",
+            "no-such-model: { total: 1 }",
+            "limits.models.no-such-model",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { env: LIMITS_REDIS }",
+            "limits.redis.url",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { file: REDIS }, keyPrefix: \"{x}\"",
+            "limits.redis.keyPrefix",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { file: REDIS }, timeoutMs: 0",
+            "limits.redis.timeoutMs",
+        ),
+    ] {
+        let section = LIMITS.replace(from, to);
+        assert_ne!(section, LIMITS, "{from}");
+        let errors = errors_of(&with_limits(dir.path(), &section));
+        assert!(errors.contains(key), "{key}: {errors}");
+    }
+    // A section that limits nothing, and a limit nobody asked for, are refused.
+    let nothing = "limits:\n  redis: { url: { file: REDIS } }\n";
+    assert!(errors_of(&with_limits(dir.path(), nothing)).contains("limits nothing"));
+    let unknown = LIMITS.replace("windowSecs: 30", "windowSecs: 30\n  perMinute: 3");
+    let shown = errors_of(&with_limits(dir.path(), &unknown));
+    assert!(shown.starts_with("limits"), "{shown}");
+    let missing = "limits:\n  default: { total: 1 }\n";
+    assert!(errors_of(&with_limits(dir.path(), missing)).starts_with("limits"));
+}

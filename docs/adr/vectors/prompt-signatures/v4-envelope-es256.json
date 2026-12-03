@@ -1,0 +1,22 @@
+{
+  "test_only": true,
+  "vector": "V4",
+  "description": "The person's envelope with ES256 (P-256, raw r||s as JWS requires) under the certificate `person-p256`. ECDSA is randomized in general: the vector is a signature that verifies, not a byte string to reproduce (this generator uses RFC 6979 nonces).",
+  "key": {
+    "kid": "MAI",
+    "certificate": "person-p256 (V1)",
+    "owner": "test-person-alice",
+    "alg": "ES256",
+    "jwk": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "fJEy8lxE1gszCE5brG5LKphpWOx5cclljOKZxt9aP1E",
+      "y": "ktN8WSQwnNWnpRo-pcrqB0v0wK47qlzXaRlhgZvMiyc"
+    },
+    "private_scalar_hex": "650228b7dd52e7d9970082a3499042a4c2c969d53bf2af8a4adf491fddd2ff52"
+  },
+  "protected_header_jcs": "{\"alg\":\"ES256\",\"kid\":\"MAI\"}",
+  "payload_jcs": "{\"aud\":\"https://api.test.invalid\",\"iat\":1794999995,\"nonce\":\"QEFCQ0RFRkdISUpLTE1OTw\",\"p\":\"qXO5aSqKtJo6CLi8UkAjdEFDOkyDTybHWm4NCDRejvM\"}",
+  "envelope": "eyJhbGciOiJFUzI1NiIsImtpZCI6Ik1BSSJ9.eyJhdWQiOiJodHRwczovL2FwaS50ZXN0LmludmFsaWQiLCJpYXQiOjE3OTQ5OTk5OTUsIm5vbmNlIjoiUUVGQ1EwUkZSa2RJU1VwTFRFMU9UdyIsInAiOiJxWE81YVNxS3RKbzZDTGk4VWtBamRFRkRPa3lEVHliSFdtNE5DRFJlanZNIn0.VXgKGh6lu5NdXm3mGHy2jCc4hhffnEO51g9ls6NcjAxHnup_Jm-QUW46OjMZtiA4uvsH25xjSS2EBqCReGNJ8g",
+  "statement": "eyJhbGciOiJFZERTQSIsImtpZCI6IkVBRSJ9.eyJhMmEiOnsiY29udGV4dElkIjoiY3R4LXRlc3QtMDAwMSIsIm1lc3NhZ2VJZCI6ImEyYS1tc2ctdGVzdC0wMDA0In0sImFnZW50IjoiY29kZXIiLCJhdWQiOiJodHRwczovL21vZGVscy50ZXN0LmludmFsaWQiLCJhenAiOiJhbm90aGVyLWRpcmVjdCIsImNvbnRlbnRfc2hhMjU2IjoiSnhHUGpYWWc0bS1tNkpzMTNHUUxJMFlqSUpCcXlyQ1dwS3dYbDZwUmhHZyIsImVudl9zaGEyNTYiOiJZM2pieDhuOU1IODZ6M1lLMVI3bFZ3NXZzSzF4Znk0amR1Yzc1c1B1MVBvIiwiaWF0IjoxNzk1MDAwMDAwLCJqdGkiOiJCQVFFQkFRRUJBUUVCQVFFQkFRRUJBIiwic3JjIjoiY2hhdCIsInN1YiI6InRlc3QtcGVyc29uLWFsaWNlIiwidGhyZWFkIjoidGhyZWFkLXRlc3QtMDAwMSJ9.zpvNk28iz7E6NqILhPOXRHGQAKjoYO4PsFPqNXOg9eVIzvqoskprjla6isywc8rB3ZRf_Lfg5b8Lp4fuwvmvCw"
+}
