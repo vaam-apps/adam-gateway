@@ -39,7 +39,7 @@ opentelemetry_sdk = { workspace = true, features = ["rt-tokio"] }
 # The blocking reqwest client, not the async one: the batch processors this crate builds are
 # the threaded ones (`with_batch_exporter`), which drive the exporter on a plain thread with
 # `futures_executor::block_on`. The async client needs a Tokio reactor there and panics
-# ("no reactor running"), losing every span, log and metric (ANR-1643).
+# ("no reactor running"), losing every span, log and metric.
 opentelemetry-otlp = { workspace = true, features = ["logs", "metrics", "trace", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
 opentelemetry-appender-tracing.workspace = true
 tracing-opentelemetry.workspace = true

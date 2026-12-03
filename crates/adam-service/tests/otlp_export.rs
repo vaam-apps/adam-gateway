@@ -3,7 +3,7 @@
 //!
 //! `redaction.rs` proves the *span's content* through the in-memory exporter; this proves the same
 //! invariant **after** the exporter serialised it, which is the half a collector can actually see
-//! (ANR-1446). It is also the only test that exercises `telemetry::init_with`'s OTLP/HTTP protobuf
+//!. It is also the only test that exercises `telemetry::init_with`'s OTLP/HTTP protobuf
 //! exporter at all — the other telemetry tests run with no endpoint, by design.
 
 use std::sync::Arc;

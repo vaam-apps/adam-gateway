@@ -2,7 +2,7 @@
 //! `calls.json`, the sealed records of `records.json` and the signed streams of `streams.json`.
 //!
 //! Cases about a chain, a person's ownership of a run or a statement are not the edge's (the chain is checked once by
-//! another-idp when it seals a record, and the edge stamps the signer and leaves "whose run" to the service); each skipped
+//! the identity provider when it seals a record, and the edge stamps the signer and leaves "whose run" to the service); each skipped
 //! case is named below with its reason.
 
 use std::path::PathBuf;
@@ -127,11 +127,11 @@ const NOT_THE_EDGES: [(&str, &str); 4] = [
     ),
     (
         "Q11",
-        "a leaf with two purposes: another-idp refuses to seal it, and the vectors' sealed record is of the honest leaf",
+        "a leaf with two purposes: the identity provider refuses to seal it, and the vectors' sealed record is of the honest leaf",
     ),
     (
         "Q12",
-        "the grammar before the purpose moved into the SAN: another-idp refuses to seal it, so there is no record",
+        "the grammar before the purpose moved into the SAN: the identity provider refuses to seal it, so there is no record",
     ),
     ("S9", "covered by the strict decoder below under another id"),
 ];

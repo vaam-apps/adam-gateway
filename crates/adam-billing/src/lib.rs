@@ -1,6 +1,6 @@
 //! The port to openbilling (ADR-0052), and what implements it.
 //!
-//! another-backend does not keep a ledger. The balance of a paying account, its credits, its debt and the
+//! The gateway does not keep a ledger. The balance of a paying account, its credits, its debt and the
 //! once-only booking of a payment or a refund are openbilling's (vaam-apps/openbilling-rs, deployed as its own
 //! service); this crate is the only place that knows how to ask. A service holds an `Arc<dyn Billing>`, so a
 //! test swaps in [`FakeBilling`] and the owner's standing rule (ports, adapters, configuration) holds.
@@ -29,5 +29,5 @@ pub use openbilling::{
 };
 pub use port::{
     AccountBalance, Allowed, Balance, Billing, Caller, Credit, CreditSource, DayUsage, Lot,
-    LotKind, Opened, Settled, Stamp, TopUp,
+    LotKind, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp,
 };

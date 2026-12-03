@@ -1,6 +1,6 @@
 //! The usage event and the port that takes it (ADR-0058). It states **facts only**: who, which model
 //! on which provider, how many tokens of each kind, which API, how long. **It carries no cost**: the
-//! OpenTelemetry Collector prices it (`cost_nano`, integer nano-USD) from a price table, so a price
+//! OpenTelemetry Collector prices it for the usage pages, and openbilling prices the debit made from it ([`crate::debit`]) (`cost_nano`, integer nano-USD) from a price table, so a price
 //! change is a collector change and the gateway never knows what a token is worth. The names are those
 //! of the `usage_events` stream (`account_id`, `model`, `prompt_tokens`, ...), so another-usage and the
 //! dashboards keep reading it.

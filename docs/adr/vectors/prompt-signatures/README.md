@@ -2,13 +2,12 @@
 
 > **Superseded on 2026-11-30.** The signature format is now COSE; the contract's vectors are in [`../cose-signatures/`](../cose-signatures/README.md). These JWS vectors and their reference test stay as history of the first amendments.
 
-The shared test data of [ADR-0033](https://github.com/skyengpro/another-context/blob/main/adr/another-backend/0033-prompt-signatures-the-cloud-path.md) (the cloud path)
-and [ADR-0034](https://github.com/skyengpro/another-context/blob/main/adr/another-backend/0034-prompt-signatures-the-device-path-and-the-turn-signature.md) (the device
-path and the turn signature), **as amended on 2026-11-25 (ANR-739 and ANR-745)**, for every implementation of
+The shared test data of ADR-0033 (the cloud path)
+and ADR-0034 (the device
+path and the turn signature), **as amended on 2026-11-25**, for every implementation of
 the prompt signatures: the verifier
-([another-backend#183](https://github.com/skyengpro/another-backend/issues/183)), the cloud
-orchestrator, and the apps that sign
-([another-app#176](https://github.com/skyengpro/another-app/issues/176)). **Every key here is
+(a separate service), the cloud
+orchestrator, and the apps that sign. **Every key here is
 public and test-only**: key files are named `*.test-only.*` and start with a `TEST ONLY` line, every
 JSON file carries `"test_only": true`, and no production key, identity or origin is a vector
 (origins end in `.test.invalid`).
@@ -148,12 +147,12 @@ the reference verifier turns N16 red (*verified 2026-11-25*).
 
 ## Use and regenerate
 
-The reference verifier is `crates/lib/another-service/tests/prompt_signature_vectors.rs`; CI's `rust`
+The reference verifier is `crates/adam-service/tests/prompt_signature_vectors.rs`; CI's `rust`
 job runs it (`tools/ci/rust.sh`, and `tools/ci/changes.sh` starts that job when a file here
 changes):
 
 ```bash
-cargo test -p another-service --test prompt_signature_vectors -- --nocapture
+cargo test -p adam-service --test prompt_signature_vectors -- --nocapture
 python3 docs/adr/vectors/prompt-signatures/generate.py --check   # the files are what the script writes
 python3 docs/adr/vectors/prompt-signatures/generate.py           # rewrite them (then commit)
 python3 docs/adr/vectors/prompt-signatures/generate.py --sizes   # header bytes of the honest calls

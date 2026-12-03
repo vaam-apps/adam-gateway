@@ -1,12 +1,10 @@
 # COSE signature test vectors (TEST ONLY)
 
-The shared test data of [ADR-0033](https://github.com/skyengpro/another-context/blob/main/adr/another-backend/0033-prompt-signatures-the-cloud-path.md) and
-[ADR-0034](https://github.com/skyengpro/another-context/blob/main/adr/another-backend/0034-prompt-signatures-the-device-path-and-the-turn-signature.md), **as amended on 2026-11-30**. They
+The shared test data of ADR-0033 and
+ADR-0034, **as amended on 2026-11-30**. They
 replace the JWS vectors in [`../prompt-signatures/`](../prompt-signatures/README.md), which stay as history. Every
 implementation of the signatures reads these files: the verifier
-([#183](https://github.com/skyengpro/another-backend/issues/183)), the cloud orchestrator, and the apps that sign
-([another-app#176](https://github.com/skyengpro/another-app/issues/176) and
-[#177](https://github.com/skyengpro/another-app/issues/177)).
+(a separate service), the cloud orchestrator, and the apps that sign.
 
 **Every key here is public and test-only.** Key files are named `*.test-only.*` and start with a `TEST ONLY` line.
 Every JSON file carries `"test_only": true`. No production key, identity or origin is a vector: origins end in
@@ -19,15 +17,15 @@ Every JSON file carries `"test_only": true`. No production key, identity or orig
 | `calls.json` | The key registry (`key_registry`: the 8-byte `kid` in hex, the leaf and its intermediate) and 78 cases. Each case has the headers of one call, the request they cover, what the verifier knows besides (`context`: the clock, the CRL's age, the run, the run's person, the client, the replay store) and the answer. Eight cases pass; the other 70 are refused, each with its reason |
 | `streams.json` | Signed streams in `application/vnd.another.cose-stream+cbor-seq`: a body in chunks of 32 bytes, an empty body, three events, a single request in one signature, and ten refused cuts, swaps and copies |
 | `streams-p256.json` | The same kind of stream signed with a P-256 key (ESP256, COSE `-9`, RFC 9864; ADR-0034 B10 as amended by ADR-0072): a body in chunks of 32 bytes, an empty body, a single request in one signature, and eight refused cuts, swaps and algorithm confusions (some carry their own `media_type`). Written by `write_the_vectors` in `crates/lib/another-cose-stream/tests/p256_vectors.rs`, never by hand and not by `generate.py`. ECDSA signs with a random nonce, so a new run writes other bytes that verify the same |
-| `assertions.json` | The role assertion, a CWT signed by another-idp: one honest case and six refusals |
-| `records.json` | The certificate cache's sealed records, as another-idp writes them to Redis |
+| `assertions.json` | The role assertion, a CWT signed by the identity provider: one honest case and six refusals |
+| `records.json` | The certificate cache's sealed records, as the identity provider writes them to Redis |
 | `kids.json` | Two byte strings that collide on a 2-byte `kid`, to test that a registry refuses a collision, and the 8-byte `kid` of every leaf |
-| `envelope-p.json` | The bytes of the prompt envelope's `p` ([ADR-0034](https://github.com/skyengpro/another-context/blob/main/adr/another-backend/0034-prompt-signatures-the-device-path-and-the-turn-signature.md), amended 2026-11-30, "the bytes of `p`"): 4 cases (plain, a float in the props, empty props, non-ASCII text). Each lists the inputs as they arrived, their JCS forms, the two inner SHA-256 hashes, the CBOR array in hex and `p`. The cloud envelopes in `calls.json` carry the `plain` case's `p`, the device envelopes the `float-props` case's |
+| `envelope-p.json` | The bytes of the prompt envelope's `p` (ADR-0034, amended 2026-11-30, "the bytes of `p`"): 4 cases (plain, a float in the props, empty props, non-ASCII text). Each lists the inputs as they arrived, their JCS forms, the two inner SHA-256 hashes, the CBOR array in hex and `p`. The cloud envelopes in `calls.json` carry the `plain` case's `p`, the device envelopes the `float-props` case's |
 | `chain/`, `keys/` | The test PKI: a root and two pinned intermediates (`workload` and `devices`) with their CRLs, and one leaf per case. A leaf names **one** purpose in its **one** URI SAN (below) and one extended key usage, `codeSigning`. `*-revoked` are on their intermediate's CRL; `*-unregistered` are valid and not in the registry; `device-expired` is past its seven days; `orchestrator-wrong-ca` has the orchestrator's identity and the devices intermediate as issuer; `request-two-uses` names two purposes; `request-old-san` uses the grammar from before the purpose moved into the SAN; `person-web-ed25519` is a web leaf with an Ed25519 key, which is refused |
 | `generate.py` | Writes all of it. `--check` regenerates into a scratch directory and diffs. `--sizes` prints the bytes of each message. Needs only the Python `cryptography` package |
 | `explain.py`, `EXAMPLES.md` | `explain.py` reads the vectors and prints one worked example per message: CBOR diagnostic notation, annotated hex and the signed bytes, checked against the leaf's public key. It never writes a vector. `EXAMPLES.md` is its generated output, quoted by ADR-0034. `python3 explain.py check` proves the page and the ADR's quotes are current |
 
-The reference verifier is [`crates/lib/another-service/tests/cose_signature_vectors.rs`](../../../../crates/lib/another-service/tests/cose_signature_vectors.rs).
+The reference verifier is [`crates/adam-service/tests/cose_signature_vectors.rs`](../../../../crates/adam-service/tests/cose_signature_vectors.rs).
 It is written in Rust from the ADRs, and the generator is Python. The two agree because the contract is clear, not because
 they share code.
 

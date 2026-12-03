@@ -165,7 +165,7 @@ pub fn collect<T>(
 // The sections the services' files share.
 // ---------------------------------------------------------------------------------------------
 
-/// `listen`: where the service binds. `HOST` and `PORT` of the platform still win (ANR-1580).
+/// `listen`: where the service binds. `HOST` and `PORT` of the platform still win.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ListenSection {

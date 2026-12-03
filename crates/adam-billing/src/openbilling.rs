@@ -9,18 +9,19 @@ use openbilling_sdk::{Client, Error as SdkError, ErrorClass as SdkClass, Idempot
 
 use crate::{
     AccountBalance, Allowed, Balance, Billing, BillingError, Caller, Credit, CreditSource,
-    DayUsage, ErrorClass, Lot, LotKind, Opened, Settled, Stamp, TopUp, rule_of,
+    DayUsage, ErrorClass, Lot, LotKind, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp,
+    rule_of,
 };
 
 /// How many lots one page asks for. An account holds a handful.
 const LOTS_PER_PAGE: &str = "200";
 
 /// The header that names the owner to a headers-mode openbilling ([`Stamp::owner`]): openbilling's default
-/// `auth.owner_header` (openbilling ADR 0016, *verified* 2026-12-02 in openbilling-rs v0.12.0).
+/// `auth.owner_header` (openbilling ADR 0016, *verified* 2026-12-02 in openbilling v0.12.0).
 pub const OWNER_HEADER: &str = "x-account-id";
 
 /// The header that names the person acting to a headers-mode openbilling ([`Stamp::subject`]): openbilling's default
-/// `auth.subject_header` (openbilling ADR 0016, *verified* 2026-12-02 in openbilling-rs v0.12.0).
+/// `auth.subject_header` (openbilling ADR 0016, *verified* 2026-12-02 in openbilling v0.12.0).
 pub const SUBJECT_HEADER: &str = "x-edge-sub";
 
 /// Where openbilling is and what it counts in. The deployment's configuration; none of it is a rule.
@@ -185,7 +186,7 @@ async fn bounded<T>(
 /// refund), so the header only guards a retry of the same bytes; a fresh key can never book twice, and a fixed one would
 /// make the API replay a first answer of "not settled yet" after the payment settled.
 fn fresh_key(kind: &str) -> Result<IdempotencyKey, BillingError> {
-    IdempotencyKey::new(format!("another-backend:{kind}:{}", uuid::Uuid::new_v4()))
+    IdempotencyKey::new(format!("adam-gateway:{kind}:{}", uuid::Uuid::new_v4()))
         .map_err(|_| BillingError::BadValue("an idempotency key"))
 }
 
@@ -359,6 +360,58 @@ impl Billing for OpenBilling {
         }
     }
 
+    async fn record_usage(
+        &self,
+        who: &Caller,
+        events: &[MeteredUsage],
+    ) -> Result<Recorded, BillingError> {
+        let Some(first) = events.first() else {
+            return Ok(Recorded {
+                accepted: 0,
+                replayed: 0,
+            });
+        };
+        let client = self.client(who).await?;
+        // The key of the batch is its first event's id: a retry of the same bytes is the same key, and openbilling's own
+        // once-only by event id and day is what makes a retry of any batch safe.
+        let key = IdempotencyKey::new(format!("adam-gateway:record-usage:{}", first.event_id))
+            .map_err(|_| BillingError::BadValue("an event id that is not a valid key"))?;
+        let events = events
+            .iter()
+            .map(|event| types::RawUsageEventInput {
+                eventId: event.event_id.clone(),
+                owner: event.owner.clone(),
+                member: event.member.clone(),
+                currency: None,
+                meter: event.meter.clone(),
+                quantity: event.quantity.into(),
+                dimensions: event
+                    .dimensions
+                    .iter()
+                    .map(|(key, value)| types::DimensionInput {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
+                occurredAt: event.occurred_at,
+            })
+            .collect();
+        let result = bounded(
+            self.settings.timeout,
+            client.record_raw_usage(
+                &procedures::record_raw_usage::Args {
+                    args: types::RawUsageBatch { events },
+                },
+                &key,
+            ),
+        )
+        .await?;
+        Ok(Recorded {
+            accepted: u32::try_from(result.accepted).unwrap_or(u32::MAX),
+            replayed: u32::try_from(result.replayed).unwrap_or(u32::MAX),
+        })
+    }
+
     async fn credits(
         &self,
         who: &Caller,
@@ -463,7 +516,7 @@ impl Billing for OpenBilling {
         let currency = self.offered(currency)?;
         let client = self.service_for(stamp)?;
         // The caller's key is the order: a retry of the same order asks openbilling for the same top-up.
-        let idempotency = IdempotencyKey::new(format!("another-backend:top-up:{key}"))
+        let idempotency = IdempotencyKey::new(format!("adam-gateway:top-up:{key}"))
             .map_err(|_| BillingError::BadValue("an idempotency key"))?;
         let started = bounded(
             self.settings.timeout,

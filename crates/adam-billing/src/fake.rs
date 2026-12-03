@@ -7,8 +7,8 @@ use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
 
 use crate::{
-    Allowed, Balance, Billing, BillingError, Caller, Credit, DayUsage, ErrorClass, Opened, Settled,
-    Stamp, TopUp,
+    Allowed, Balance, Billing, BillingError, Caller, Credit, DayUsage, ErrorClass, MeteredUsage,
+    Opened, Recorded, Settled, Stamp, TopUp,
 };
 
 /// One call that reached the fake, replays included, in order.
@@ -28,6 +28,8 @@ pub enum Call {
     /// `balance`, `credits` or `usage_days` for an owner in a currency, with the person's token (`Some`) or the
     /// service's own authority (`None`), and the stamp the call sent, if any.
     Read(String, String, Option<String>, Option<Stamp>),
+    /// `record_usage(events)`, replays included, and the stamp the call sent, if any.
+    RecordUsage(Vec<MeteredUsage>, Option<Stamp>),
 }
 
 #[derive(Default)]
@@ -40,6 +42,7 @@ struct State {
     credits: BTreeMap<(String, String), Vec<Credit>>,
     days: BTreeMap<(String, String), Vec<DayUsage>>,
     allowed: BTreeMap<(String, Option<String>), Allowed>,
+    usage: BTreeMap<String, MeteredUsage>,
 }
 
 fn token_of(who: &Caller) -> Option<String> {
@@ -175,6 +178,12 @@ impl FakeBilling {
             .insert((owner.to_owned(), currency.map(str::to_owned)), answer);
     }
 
+    /// The usage events openbilling took in, once each by id, in the order of their ids.
+    #[must_use]
+    pub async fn recorded(&self) -> Vec<MeteredUsage> {
+        self.state().await.usage.values().cloned().collect()
+    }
+
     /// What `usage_days` answers for `owner`.
     pub async fn set_days(&self, owner: &str, currency: &str, days: Vec<DayUsage>) {
         self.state()
@@ -282,6 +291,29 @@ impl Billing for FakeBilling {
             .get(&(owner.to_owned(), currency))
             .cloned()
             .unwrap_or_else(|| Allowed::Refused("balance".to_owned())))
+    }
+
+    async fn record_usage(
+        &self,
+        who: &Caller,
+        events: &[MeteredUsage],
+    ) -> Result<Recorded, BillingError> {
+        self.state()
+            .await
+            .calls
+            .push(Call::RecordUsage(events.to_vec(), stamp_of(who)));
+        self.check().await?;
+        let mut state = self.state().await;
+        let (mut accepted, mut replayed) = (0, 0);
+        for event in events {
+            if state.usage.contains_key(&event.event_id) {
+                replayed += 1;
+            } else {
+                state.usage.insert(event.event_id.clone(), event.clone());
+                accepted += 1;
+            }
+        }
+        Ok(Recorded { accepted, replayed })
     }
 
     async fn credits(

@@ -20,8 +20,11 @@
     "top_p": 0.95
   },
   "description": "A model with every field set.",
+  "expiration_date": "2027-06-30",
   "hugging_face_id": "acme/Rich-1",
   "id": "rich-1",
+  "is_open_weight": true,
+  "knowledge_cutoff": "2026-04-01",
   "name": "Rich One",
   "object": "model",
   "owned_by": "Another",
@@ -57,6 +60,7 @@
     "max_tokens",
     "reasoning"
   ],
+  "supported_voices": null,
   "top_provider": {
     "context_length": 65536,
     "is_moderated": true,

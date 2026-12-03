@@ -2,7 +2,7 @@
 //! figures depend on the network, so CI does not assert them.
 //!
 //! ```sh
-//! ANOTHER_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p another-edge --test limits_cost --release -- --ignored --nocapture
+//! ANOTHER_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p adam-request-verify --test limits_cost --release -- --ignored --nocapture
 //! ```
 //!
 //! It signs 3,000 requests, then times `Verifier::admit` for each (the record lookup, the signature, the claim with the key's

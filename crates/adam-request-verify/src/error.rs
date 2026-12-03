@@ -17,7 +17,7 @@ pub enum Reason {
     Replayed,
     /// The body is not the one the credential covers, or the two copies of a header differ.
     Mismatch,
-    /// No sealed record for the `kid`, or its seal is not another-idp's.
+    /// No sealed record for the `kid`, or its seal is not the identity provider's.
     UnknownKey,
     /// `deny:<kid>` or `deny:sub:<sub>` is set.
     Revoked,

@@ -46,7 +46,7 @@ struct Prompt {
 }
 
 impl World {
-    /// A workload key of `kind`, sealed for `sub` in the store: another-idp's record of a request key.
+    /// A workload key of `kind`, sealed for `sub` in the store: the identity provider's record of a request key.
     async fn key(&self, sub: &str, kind: &str) -> Signer {
         self.workload(sub, "chat", kind).await
     }
@@ -61,7 +61,7 @@ impl World {
         signer
     }
 
-    /// A person's prompt key of `kind`, sealed as another-idp seals a `prompt` certificate.
+    /// A person's prompt key of `kind`, sealed as the identity provider seals a `prompt` certificate.
     async fn device(&self, kind: &str) -> Signer {
         let signer = Signer::generate(false);
         let record = signer.prompt_record(PERSON, "device-1", kind, NOW - 100, NOW + 10_000);
@@ -124,6 +124,10 @@ fn with(request: reqwest::RequestBuilder, prompt: &Prompt) -> reqwest::RequestBu
 }
 
 async fn world() -> World {
+    world_with(None).await
+}
+
+async fn world_with(usage: Option<Arc<dyn adam_gateway::usage::UsageSink>>) -> World {
     let rng = SystemRandom::new();
     let idp =
         Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref()).unwrap();
@@ -152,6 +156,7 @@ async fn world() -> World {
     );
     let harness = start(Options {
         signed_agents: Some(Arc::new(signed)),
+        usage,
         ..Options::default()
     })
     .await;
@@ -685,4 +690,50 @@ async fn a_workload_whose_name_cannot_be_logged_is_not_an_agent() {
         "agent_key_required",
     )
     .await;
+}
+
+#[tokio::test]
+async fn the_person_whose_device_signed_the_prompt_is_debited_and_never_the_agent() {
+    use adam_billing::{Billing as _, FakeBilling};
+    use adam_gateway::debit::{DebitQueue, DebitSettings, DebitingSink};
+    use adam_gateway::telemetry::Pipelines;
+    use adam_gateway::testkit::MemoryUsageSink;
+
+    let billing = Arc::new(FakeBilling::new());
+    let queue = DebitQueue::spawn(
+        billing.clone(),
+        DebitSettings::default(),
+        Pipelines::without_export("test").telemetry(),
+    );
+    let log = Arc::new(MemoryUsageSink::default());
+    let world = world_with(Some(Arc::new(DebitingSink::new(
+        log.clone(),
+        queue.clone(),
+    ))))
+    .await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("desktop").await;
+    let (status, body) = answer(with(
+        world.signed(&agent, AUDIENCE, &ask()),
+        &prompt(&device, NOW),
+    ))
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(log.wait_for(1).await[0].account_id, PERSON);
+    queue.flush().await;
+    let recorded = billing.recorded().await;
+    assert_eq!(recorded.len(), 3, "{recorded:?}");
+    assert!(
+        recorded
+            .iter()
+            .all(|e| e.owner == PERSON && e.member == PERSON),
+        "{recorded:?}"
+    );
+    let calls = billing.calls().await;
+    assert_eq!(calls.len(), 1, "one call for the answer");
+    assert!(matches!(
+        &calls[0],
+        adam_billing::Call::RecordUsage(_, Some(stamp)) if stamp.owner == PERSON && stamp.subject == PERSON
+    ));
+    let _ = billing.currencies();
 }

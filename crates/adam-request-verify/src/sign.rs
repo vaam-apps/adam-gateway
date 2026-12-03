@@ -110,7 +110,7 @@ impl Signer {
         matches!(self.pair, Pair::Ed(_))
     }
 
-    /// The record another-idp would seal for this key, as a request key (`purpose` 3).
+    /// The record the identity provider would seal for this key, as a request key (`purpose` 3).
     #[must_use]
     pub fn record(
         &self,
@@ -135,7 +135,7 @@ impl Signer {
         }
     }
 
-    /// The record another-idp would seal for this key as a person's (or a webhook's) prompt key: purpose 1, issued by the
+    /// The record the identity provider would seal for this key as a person's (or a webhook's) prompt key: purpose 1, issued by the
     /// devices' class.
     #[must_use]
     pub fn prompt_record(
@@ -346,7 +346,7 @@ pub fn prompt_binding(
     .expect("binding")
 }
 
-/// Seal a record the way another-idp does: `[record, signature over "cert-cache/1" || kid || record]`.
+/// Seal a record the way the identity provider does: `[record, signature over "cert-cache/1" || kid || record]`.
 ///
 /// # Panics
 /// Never in practice.

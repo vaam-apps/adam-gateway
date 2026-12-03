@@ -26,7 +26,7 @@ pub enum ConfigError {
 /// How a service authenticates callers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthConfig {
-    /// Where the issuer publishes its signing keys (another-idp's `jwks_uri`).
+    /// Where the issuer publishes its signing keys (the identity provider's `jwks_uri`).
     pub jwks_url: String,
     /// The `iss` every accepted token must carry.
     pub issuer: String,
@@ -57,7 +57,7 @@ impl AuthConfig {
     /// failing.
     ///
     /// Half the TTL, capped at a minute. The key set is refreshed in the background at half its
-    /// TTL (ANR-1666), so the grace is only ever reached when the issuer is unreachable; it turns
+    /// TTL, so the grace is only ever reached when the issuer is unreachable; it turns
     /// a JWKS outage of a few seconds into requests that keep being served instead of a `503`
     /// storm. It stays bounded: a key the issuer has retired stops being honoured within a minute
     /// of the TTL it was already trusted for.
@@ -69,7 +69,7 @@ impl AuthConfig {
 /// The address a service listens on, with the platform's `HOST`/`PORT` taking precedence.
 ///
 /// A deployment may randomise the listen address, so the platform's variables win over whatever the
-/// service configured for itself (ANR-1558, ANR-1580). The order is:
+/// service configured for itself. The order is:
 ///
 /// 1. `PORT`, then the port the service's file configured (`listen`);
 /// 2. `HOST`, then the host it configured, then `0.0.0.0`.

@@ -66,7 +66,7 @@ pub const PROMPT_BINDING: &str = "prompt-binding";
 pub const RUN_ID: &str = "x-run-id";
 /// The client kind a workload key must have to sign a call here.
 pub const AGENT: &str = "agent";
-/// The kinds of key that may sign a prompt envelope. A closed list, as the record's `kind` is a word of another-idp's.
+/// The kinds of key that may sign a prompt envelope. A closed list, as the record's `kind` is a word of the identity provider's.
 const PROMPT_KINDS: [&str; 4] = ["phone", "desktop", "web", "webhook"];
 /// The longest `Prompt-User-Signature` read (base64url characters). An envelope is about 180.
 const MAX_ENVELOPE_B64: usize = 1024;

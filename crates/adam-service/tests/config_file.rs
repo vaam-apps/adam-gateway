@@ -278,7 +278,7 @@ fn a_reference_prints_as_the_reference() {
     assert!(!format!("{environment:?}").contains("postgres"));
 }
 
-// Secrets whose key is built at run time, one per entry of a list (another-idp's signing keys,
+// Secrets whose key is built at run time, one per entry of a list (the identity provider's signing keys,
 // ADR-0059): resolved like the others, filed under their own key, and refused by that key.
 
 #[derive(Debug, Deserialize, JsonSchema)]

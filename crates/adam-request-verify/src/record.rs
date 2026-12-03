@@ -1,5 +1,5 @@
-//! The sealed certificate record of ADR-0034 B9. Another-idp validates the chain once, when it issues the certificate, and
-//! seals the result into Redis under `cert:<kid>`. The seal is another-idp's Ed25519 signature over
+//! The sealed certificate record of ADR-0034 B9. The identity provider validates the chain once, when it issues the certificate, and
+//! seals the result into Redis under `cert:<kid>`. The seal is the identity provider's Ed25519 signature over
 //! `"cert-cache/1" || kid || record`, so a writer of Redis cannot add a key the edge accepts and a record cannot move to
 //! another `kid`. The edge builds no chain.
 
@@ -39,7 +39,7 @@ pub const PURPOSE_REQUEST: i64 = 3;
 /// The issuer class of a person's (or webhook's) device keys.
 pub const ISSUER_DEVICES: i64 = 2;
 
-/// Check the seal of `sealed` (`[record, seal]`, deterministic CBOR) for `kid` under another-idp's key, and read the
+/// Check the seal of `sealed` (`[record, seal]`, deterministic CBOR) for `kid` under the identity provider's key, and read the
 /// record.
 ///
 /// # Errors
