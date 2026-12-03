@@ -33,7 +33,7 @@ use tokio::sync::OnceCell;
 struct Instruments {
     /// The `service` label, held as `Arc<str>`: `Value` stores a string as `OtelString`, whose
     /// ref-counted variant makes a clone a refcount bump rather than an allocation — and this one
-    /// is cloned on every request, RPC call and dependency failure (ANR-1675).
+    /// is cloned on every request, RPC call and dependency failure.
     service: std::sync::Arc<str>,
     http_requests: Counter<u64>,
     http_duration: Histogram<f64>,
@@ -179,7 +179,7 @@ pub fn record_rpc_request(operation: &str, status: u16) {
     );
 }
 
-/// A dependency did not answer (PostgreSQL, another-idp, OpenObserve, vpay), by the name the
+/// A dependency did not answer (PostgreSQL, the identity provider, OpenObserve, vpay), by the name the
 /// caller knows it under — a fixed word from its own code, never an error's text.
 pub fn record_dependency_failure(dependency: &str) {
     let Some(instruments) = INSTRUMENTS.get() else {

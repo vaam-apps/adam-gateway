@@ -193,7 +193,7 @@ async fn a_record_that_changed_is_served_as_it_was_until_the_ttl() {
     )
     .await;
     assert_eq!(admit(&v, &signer).await, Ok(()));
-    // the accepted risk: another-idp's record is replaced by one that has expired, and this pod does not see it yet
+    // the accepted risk: the identity provider's record is replaced by one that has expired, and this pod does not see it yet
     put(
         &store,
         &idp,

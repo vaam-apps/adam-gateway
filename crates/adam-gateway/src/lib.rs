@@ -5,7 +5,8 @@
 //! Anthropic Messages ([`provider_anthropic`]) and Gemini ([`provider_gemini`]). It serves the rich model list, reads each
 //! call's token usage, cache writes included, and emits the usage facts; it prices nothing (the OpenTelemetry Collector
 //! does). The balance check asks openbilling's `getAllowed` ([`budget_openbilling`]) when the file names openbilling; without
-//! it an enforced budget answers 503 `budget_unavailable`.
+//! it an enforced budget answers 503 `budget_unavailable`. With `budget.openbilling.debit` it also hands openbilling each metered
+//! call's tokens after the answer ([`debit`]), so the balance goes down.
 //!
 //! The ports, one module each, each with its first adapter and a fake in [`testkit`]:
 //!
@@ -30,7 +31,9 @@ pub mod budget_openbilling;
 pub mod catalogue;
 pub mod chat;
 pub mod compact;
+pub mod compaction;
 pub mod config;
+pub mod debit;
 pub mod error;
 pub mod event;
 pub mod gemini;

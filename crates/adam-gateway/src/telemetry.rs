@@ -200,6 +200,10 @@ struct Instruments {
     upstream_fallbacks: Counter<u64>,
     budget_decisions: Counter<u64>,
     rate_limited: Counter<u64>,
+    // The debit toward openbilling (`debit.rs`).
+    debit_total: Counter<u64>,
+    debit_retries: Counter<u64>,
+    debit_pending: UpDownCounter<i64>,
     // The compact stream's own (the load study of ADR-0058).
     streams_active: UpDownCounter<i64>,
     flush_delay: Histogram<f64>,
@@ -350,6 +354,18 @@ impl Telemetry {
                 .u64_counter("llm_rate_limited_total")
                 .with_description("Calls refused 429 by a model's rate limit, by model and scope (account or total).")
                 .build(),
+            debit_total: m
+                .u64_counter("llm_debit_total")
+                .with_description("Debits of metered calls toward openbilling, by outcome: recorded, replayed, refused (not sent again) or dropped (queue full).")
+                .build(),
+            debit_retries: m
+                .u64_counter("llm_debit_retries_total")
+                .with_description("Sends of a debit repeated because openbilling did not answer.")
+                .build(),
+            debit_pending: m
+                .i64_up_down_counter("llm_debit_pending")
+                .with_description("Debits queued or being sent.")
+                .build(),
             streams_active: m
                 .i64_up_down_counter("llm_streams_active")
                 .with_description("Compact answer streams open now.")
@@ -419,6 +435,24 @@ impl Telemetry {
     /// The usage sink did not keep an event.
     pub fn usage_sink_failure(&self) {
         self.0.i.usage_sink_failures.add(1, &[]);
+    }
+
+    /// A debit ended, as `outcome`: `recorded`, `replayed`, `refused` or `dropped`.
+    pub fn debit_outcome(&self, outcome: &'static str) {
+        self.0
+            .i
+            .debit_total
+            .add(1, &[KeyValue::new("outcome", outcome)]);
+    }
+
+    /// A debit is sent again.
+    pub fn debit_retry(&self) {
+        self.0.i.debit_retries.add(1, &[]);
+    }
+
+    /// The queue of debits grew (`1`) or shrank (`-1`).
+    pub fn debit_pending(&self, delta: i64) {
+        self.0.i.debit_pending.add(delta, &[]);
     }
 
     /// A balance check, in `mode` (`enforce`), with its `decision` (`allowed`, `exhausted`, `unknown`).

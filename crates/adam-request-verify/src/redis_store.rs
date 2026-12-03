@@ -3,7 +3,7 @@
 //!
 //! | Key | Value |
 //! |---|---|
-//! | `<prefix>cert:{<kid hex>}` | another-idp's sealed record |
+//! | `<prefix>cert:{<kid hex>}` | the identity provider's sealed record |
 //! | `<prefix>deny:{<sub>}:kid:<kid hex>` | present when the key is revoked (in the person's slot, since 2026-12-01) |
 //! | `<prefix>deny:sub:{<sub>}` | present when the person is blocked |
 //! | `<prefix>replay:{<sub>}:<id hex>` | `SET NX EX`: one claim, as long as the credential could be replayed |

@@ -44,16 +44,36 @@ pub enum UpstreamWire {
     GeminiGenerateContent,
 }
 
-/// An optional Responses endpoint a provider's upstream may implement (`providers[].supports`). The gateway calls
-/// an optional endpoint upstream only when the provider declares it; without the declaration it does the work itself
-/// or refuses (ADR-AG-0001).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, schemars::JsonSchema)]
+/// An optional Responses endpoint a Responses upstream may implement (ADR-AG-0001, decision 11). A provider names the
+/// ones it serves in `providers[].supports`; without it the gateway emulates or refuses that endpoint.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
-pub enum OptionalEndpoint {
+pub enum ResponsesEndpoint {
     /// `POST {baseUrl}/responses/input_tokens`.
     InputTokens,
     /// `POST {baseUrl}/responses/compact`.
     Compact,
+}
+
+impl ResponsesEndpoint {
+    /// The path below `{baseUrl}/responses`.
+    #[must_use]
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::InputTokens => "/input_tokens",
+            Self::Compact => "/compact",
+        }
+    }
 }
 
 /// The transport that answered a call. A metric label (`another.llm.upstream.transport`).
@@ -84,6 +104,9 @@ pub struct UpstreamRequest {
     pub body: Bytes,
     /// Request headers to forward, already filtered.
     pub headers: Vec<(HeaderName, HeaderValue)>,
+    /// `None` for a create (`{baseUrl}/responses`); else the optional endpoint the call is for, which only a provider
+    /// whose [`ModelProvider::supports`] says so is sent.
+    pub endpoint: Option<ResponsesEndpoint>,
 }
 
 /// What came back.
@@ -160,6 +183,16 @@ pub trait ModelProvider: Send + Sync {
     fn speaks(&self, wire: Wire) -> bool;
     /// What the GenAI conventions need to name it: `gen_ai.provider.name`, `server.address`, `server.port`.
     fn target(&self) -> &ProviderTarget;
+    /// The wire it speaks upstream. Only a [`UpstreamWire::Responses`] provider can read an item the gateway does not
+    /// translate (a `compaction` item that is not the gateway's).
+    fn upstream_wire(&self) -> UpstreamWire {
+        UpstreamWire::Responses
+    }
+    /// Whether it implements this optional Responses endpoint, as `providers[].supports` declares. Only a Responses
+    /// upstream can; every other adapter answers `false`.
+    fn supports(&self, _endpoint: ResponsesEndpoint) -> bool {
+        false
+    }
     /// Send one call and return as soon as the answer's headers arrive.
     ///
     /// # Errors
@@ -205,7 +238,7 @@ pub struct OpenAiCompatible {
     key: Option<String>,
     target: ProviderTarget,
     client: reqwest::Client,
-    supports: Vec<OptionalEndpoint>,
+    supports: Vec<ResponsesEndpoint>,
 }
 
 impl OpenAiCompatible {
@@ -255,9 +288,9 @@ impl OpenAiCompatible {
         })
     }
 
-    /// Declare the optional endpoints the upstream implements (`providers[].supports`).
+    /// Declare the optional Responses endpoints this upstream implements (`providers[].supports`).
     #[must_use]
-    pub fn with_supports(mut self, supports: Vec<OptionalEndpoint>) -> Self {
+    pub fn with_supports(mut self, supports: Vec<ResponsesEndpoint>) -> Self {
         self.supports = supports;
         self
     }
@@ -277,14 +310,19 @@ impl ModelProvider for OpenAiCompatible {
         &self.target
     }
 
+    fn supports(&self, endpoint: ResponsesEndpoint) -> bool {
+        self.supports.contains(&endpoint)
+    }
+
     async fn send(
         &self,
         wire: Wire,
         request: UpstreamRequest,
     ) -> Result<UpstreamResponse, ProviderError> {
+        let suffix = request.endpoint.map_or("", ResponsesEndpoint::suffix);
         let mut call = self
             .client
-            .post(format!("{}{}", self.base_url, wire.upstream_path()))
+            .post(format!("{}{}{suffix}", self.base_url, wire.upstream_path()))
             .header(axum::http::header::CONTENT_TYPE, "application/json");
         for (name, value) in request.headers {
             call = call.header(name, value);
@@ -327,7 +365,7 @@ impl ModelProvider for OpenAiCompatible {
         &self,
         request: UpstreamRequest,
     ) -> Result<Option<CountAnswer>, ProviderError> {
-        if !self.supports.contains(&OptionalEndpoint::InputTokens) {
+        if !self.supports.contains(&ResponsesEndpoint::InputTokens) {
             return Ok(None);
         }
         let mut call = self

@@ -1,7 +1,7 @@
 # Worked COSE examples (TEST ONLY)
 
-Real messages from the test vectors of [ADR-0033](https://github.com/skyengpro/another-context/blob/main/adr/another-backend/0033-prompt-signatures-the-cloud-path.md) and
-[ADR-0034](https://github.com/skyengpro/another-context/blob/main/adr/another-backend/0034-prompt-signatures-the-device-path-and-the-turn-signature.md), one for each message the ADR defines.
+Real messages from the test vectors of ADR-0033 and
+ADR-0034, one for each message the ADR defines.
 Each shows the bytes on the wire and the same bytes in CBOR diagnostic notation (RFC 8949 section 8). It then annotates the hex
 and shows the bytes that are signed.
 

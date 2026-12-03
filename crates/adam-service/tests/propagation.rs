@@ -1,13 +1,13 @@
 //! A call made through [`TracedClient`] carries the caller's own trace id, so a collector can join
 //! the two services' spans.
 //!
-//! It also proves the inbound half (ANR-1497): a request that enters with a `traceparent` runs in
+//! It also proves the inbound half: a request that enters with a `traceparent` runs in
 //! **that** trace, so a call arriving at the first service continues the caller's trace instead of
 //! starting a new one. Before the fix the request span was built before the header was read, and a
 //! request that entered with `4bf92f35…` produced an outbound `bd6a11ae…` — measured here, which is
 //! how the bug was found.
 //!
-//! And the third seam (ANR-1585): [`trace_headers`], the header list a generated client's
+//! And the third seam: [`trace_headers`], the header list a generated client's
 //! authorizer returns, carries the same trace id — that is how the BFF's clients join a
 //! trace they build themselves.
 //!
@@ -84,7 +84,7 @@ fn trace_id_in(headers: &[(String, String)]) -> String {
 }
 
 /// The service that calls: it forwards through [`TracedClient`] and answers with its own trace id,
-/// the trace id a generated client's authorizer would hand over ([`trace_headers`], ANR-1585) and
+/// the trace id a generated client's authorizer would hand over ([`trace_headers`]) and
 /// what the callee reported, so the test can compare the three. The callee's URL travels in the
 /// state, not the environment: `set_var` is `unsafe` in edition 2024 and this workspace forbids
 /// `unsafe` outright.
@@ -149,7 +149,7 @@ async fn a_trace_id_crosses_a_call_boundary_through_traced_client() {
     assert_ne!(own, "none", "the caller runs in a span");
     assert_eq!(
         authorizer, own,
-        "the authorizer a generated client uses carries the same trace id (ANR-1585)"
+        "the authorizer a generated client uses carries the same trace id"
     );
     assert_eq!(
         received, own,
@@ -157,7 +157,7 @@ async fn a_trace_id_crosses_a_call_boundary_through_traced_client() {
     );
 
     // A request that enters with a traceparent runs in **that** trace: the request span is its
-    // child, so both services work under the caller's trace id (ANR-1497).
+    // child, so both services work under the caller's trace id.
     const INBOUND: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     const INBOUND_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
     let (own, authorizer, received) = call(&caller_url, Some(INBOUND)).await;

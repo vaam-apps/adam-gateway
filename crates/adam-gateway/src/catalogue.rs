@@ -102,6 +102,12 @@ pub struct ModelExtras {
     /// The tokenizer for a local input-token count (not an OpenRouter field, never listed). None: a count that
     /// the upstream cannot answer is refused (400 `input_tokens_unsupported`).
     pub count_tokenizer: Option<CountTokenizer>,
+    /// `expiration_date` (`YYYY-MM-DD`): the date after which the model may be removed; null when absent.
+    pub expiration_date: Option<String>,
+    /// `knowledge_cutoff` (`YYYY-MM-DD`): the date up to which the model was trained; null when absent.
+    pub knowledge_cutoff: Option<String>,
+    /// `is_open_weight`: the model's weights are public (false when absent).
+    pub is_open_weight: bool,
 }
 
 /// One model of the catalogue.
@@ -208,7 +214,8 @@ impl ModelEntry {
     /// every field of OpenRouter's `/api/v1/models` (checked 2026-11-30, see ADR-0058's amendment) that
     /// a gateway can state: `canonical_slug`, `hugging_face_id`, `name`, `description`, `context_length`,
     /// `architecture`, `pricing`, `top_provider`, `per_request_limits`, `supported_parameters`,
-    /// `default_parameters` and `reasoning`. Where OpenRouter returns null, this returns null. The
+    /// `default_parameters`, `reasoning`, `expiration_date`, `knowledge_cutoff`, `is_open_weight` and `supported_voices`
+    /// (always null: the gateway serves no speech model). Not listed: `endpoints` and `links`, which name OpenRouter's own API. Where OpenRouter returns null, this returns null. The
     /// pricing is the listed (charged) price; a price the file does not name is left out, as OpenRouter does.
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -290,6 +297,10 @@ impl ModelEntry {
             "supported_parameters": self.supported_parameters,
             "default_parameters": extras.default_parameters,
             "reasoning": reasoning,
+            "expiration_date": extras.expiration_date,
+            "knowledge_cutoff": extras.knowledge_cutoff,
+            "is_open_weight": extras.is_open_weight,
+            "supported_voices": Value::Null,
         })
     }
 

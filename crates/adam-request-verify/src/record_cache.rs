@@ -10,7 +10,7 @@
 //! - **Revocation is not delayed.** `deny:sub:{<sub>}` and `deny:{<sub>}:kid:<kid hex>` are read on every request, hit or
 //!   not. The checks that follow the open (a published test key, the purpose, the validity window) run on every request too.
 //! - **What a delay can hide.** A record that changed in Redis under one key id is served as it was for at most
-//!   `limits.recordCacheSecs` (default 60). Another-idp writes `cert:{<kid>}` with `NX`, so a record is never replaced in
+//!   `limits.recordCacheSecs` (default 60). The identity provider writes `cert:{<kid>}` with `NX`, so a record is never replaced in
 //!   place: only a delete followed by a new write changes it. The key id is the SHA-256 prefix of the certificate, so the
 //!   public key and the validity do not change with it either way.
 //! - **The seal keys are part of the cache.** A cache belongs to one [`crate::verify::Verifier`] and one list of seal keys. It

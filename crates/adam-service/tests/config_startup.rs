@@ -41,11 +41,14 @@ fn a_config_flag_without_a_path_or_given_twice_is_refused() {
 #[test]
 fn the_file_is_the_config_path_or_the_default_path() {
     let explicit = Invocation::parse(args(&["--config", "/tmp/c.yaml"])).unwrap();
-    assert_eq!(explicit.path("another-idp"), Path::new("/tmp/c.yaml"));
+    assert_eq!(explicit.path("example-service"), Path::new("/tmp/c.yaml"));
     let none = Invocation::default();
-    let default = default_path("another-idp");
-    assert_eq!(default, Path::new("/etc/another/another-idp/config.yaml"));
-    assert_eq!(none.path("another-idp"), default);
+    let default = default_path("example-service");
+    assert_eq!(
+        default,
+        Path::new("/etc/another/example-service/config.yaml")
+    );
+    assert_eq!(none.path("example-service"), default);
 }
 
 // A file shaped as the services' are: the shared sections, with a secret under `database.url`.

@@ -1,6 +1,6 @@
 //! adam-request-verify: the check of a signed request (ADR-0068), shared by the edge and the model gateway. A request is
 //! signed with a `Request-Signature` (a detached `COSE_Sign1`) or as a signed stream (`Stream-Header`, `mode=single` or
-//! `mode=sig`). The key's record is the one another-idp sealed into Redis under `<prefix>cert:{<kid>}`; this crate opens the
+//! `mode=sig`). The key's record is the one the identity provider sealed into Redis under `<prefix>cert:{<kid>}`; this crate opens the
 //! seal, checks the signature for one audience, and claims the nonce, in the order and with the limits the edge has always
 //! used.
 //!

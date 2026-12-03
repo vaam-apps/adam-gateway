@@ -148,6 +148,29 @@ async fn responses_input_tokens(
     )
 }
 
+/// `POST /responses/compact`: OpenAI's `CompactedResponse`, as a Responses upstream that implements it answers
+/// (the model `fail-*` is a 429).
+async fn responses_compact(
+    State(stub): State<Arc<Stub>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    let request = record(&stub, "/responses/compact", &headers, &body);
+    if request["model"].as_str().unwrap_or("").starts_with("fail") {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"error": {"message": "slow down", "type": "rate_limit"}}),
+        );
+    }
+    json_response(
+        StatusCode::OK,
+        &json!({"id": "resp_cmp_upstream", "object": "response.compaction", "created_at": 1_790_000_000,
+            "output": [{"type": "compaction", "id": "cmp_upstream", "encrypted_content": "upstream-blob"}],
+            "usage": {"input_tokens": 1200, "input_tokens_details": {"cached_tokens": 200},
+                "output_tokens": 300, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 1500}}),
+    )
+}
+
 /// `POST /messages/count_tokens`: Anthropic's `{"input_tokens": N}`; a `fail-*` model is a 429 in Anthropic's shape.
 async fn messages_count_tokens(
     State(stub): State<Arc<Stub>>,
@@ -653,6 +676,7 @@ pub async fn start_stub() -> (Arc<Stub>, std::net::SocketAddr) {
             "/v1/openai/messages/count_tokens",
             post(messages_count_tokens),
         )
+        .route("/v1/openai/responses/compact", post(responses_compact))
         .route("/v1/openai/chat/completions", post(chat_completions))
         .route("/v1/openai/messages", post(messages))
         .route("/v1/openai/models/{*rest}", post(generate_content))
@@ -717,8 +741,6 @@ pub struct Options {
     pub anthropic: Option<AnthropicSettings>,
     /// A Gemini provider with these settings.
     pub gemini: Option<GeminiSettings>,
-    /// The optional endpoints the Responses provider declares (`providers[].supports`).
-    pub supports: Vec<adam_gateway::provider::OptionalEndpoint>,
     pub budget: Option<(BudgetMode, Arc<dyn BudgetSource>)>,
     pub identity: Option<Arc<dyn CallerIdentity>>,
     /// The signed-agent path (`identity.signedAgents`), as `main` builds it.
@@ -735,6 +757,8 @@ pub struct Options {
     pub base_path: adam_service::base_path::BasePath,
     /// The surfaces' prefixes, as `main` applies them (default `/openai/v1`).
     pub surfaces: adam_gateway::api::Surfaces,
+    /// `providers[].supports` of a Responses provider.
+    pub supports: Vec<adam_gateway::provider::ResponsesEndpoint>,
 }
 
 impl Default for Options {
@@ -745,7 +769,6 @@ impl Default for Options {
             chat: None,
             anthropic: None,
             gemini: None,
-            supports: Vec::new(),
             budget: None,
             identity: None,
             signed_agents: None,
@@ -757,6 +780,7 @@ impl Default for Options {
             catalog: None,
             base_path: adam_service::base_path::BasePath::root(),
             surfaces: adam_gateway::api::Surfaces::default(),
+            supports: Vec::new(),
         }
     }
 }
@@ -773,6 +797,7 @@ pub async fn start(options: Options) -> Harness {
         None => PROVIDER_KEY.to_owned(),
     };
     let base = format!("http://{addr}/v1/openai");
+    let supports = options.supports.clone();
     let sse = |wires: Vec<Wire>, key: String| {
         OpenAiCompatible::new(
             "stub".to_owned(),
@@ -783,7 +808,7 @@ pub async fn start(options: Options) -> Harness {
             Duration::from_secs(10),
         )
         .unwrap()
-        .with_supports(options.supports.clone())
+        .with_supports(supports.clone())
     };
     let provider: Arc<dyn ModelProvider> = if let Some(settings) = options.gemini {
         Arc::new(

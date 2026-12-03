@@ -47,6 +47,7 @@ fn the_example_loads_and_the_keys_are_read_from_their_files() {
     let config = load(&example(dir.path())).expect("the example is valid");
     assert_eq!(config.models.len(), 3);
     assert_eq!(config.providers[0].key.as_ref().unwrap().expose(), KEY);
+    assert!(config.providers[0].supports.is_empty());
     // The Chat Completions provider of the example: its wire and its flavour are read.
     let fireworks = &config.providers[1];
     assert_eq!(fireworks.id, "fireworks");
@@ -310,6 +311,61 @@ fn openbilling_is_checked_key_by_key() {
             "budget.openbilling.timeoutMs",
         ),
         ("mode: enforce", "mode: off", "budget.openbilling"),
+    ] {
+        let text = base.replace(from, to);
+        assert_ne!(text, base, "{from}");
+        let errors = errors_of(&text);
+        assert!(errors.contains(key), "{to}: {errors}");
+    }
+}
+
+#[test]
+fn the_debit_is_on_with_its_section_has_defaults_and_a_switch() {
+    use adam_gateway::debit::DebitSettings;
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let debit = load(&base).unwrap().openbilling.unwrap().debit;
+    assert_eq!(debit, Some(DebitSettings::default()));
+    // A bare section is on, with the defaults.
+    let bare = load(
+        &base
+            .replace("      enabled: true", "")
+            .replace("queueCapacity: 10000", "queueCapacity: 5"),
+    )
+    .unwrap();
+    assert_eq!(bare.openbilling.unwrap().debit.unwrap().queue_capacity, 5);
+    // The switch turns it off with the section kept, and no section is off.
+    let off = load(&base.replace("enabled: true", "enabled: false")).unwrap();
+    assert!(off.openbilling.unwrap().debit.is_none());
+    let start = base.find("    debit:\n").unwrap();
+    let end = start + base[start..].find("\n\n").unwrap();
+    let without = format!("{}{}", &base[..start], &base[end + 1..]);
+    assert!(load(&without).unwrap().openbilling.unwrap().debit.is_none());
+}
+
+#[test]
+fn the_debit_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    for (from, to, key) in [
+        (
+            "queueCapacity: 10000",
+            "queueCapacity: 0",
+            "debit.queueCapacity",
+        ),
+        ("concurrency: 4", "concurrency: 65", "debit.concurrency"),
+        (
+            "initialBackoffMs: 500",
+            "initialBackoffMs: 1",
+            "debit.initialBackoffMs",
+        ),
+        (
+            "maxBackoffMs: 60000",
+            "maxBackoffMs: 100",
+            "debit.maxBackoffMs",
+        ),
+        ("flushSecs: 20", "flushSecs: 500", "debit.flushSecs"),
+        ("enabled: true", "retries: 3", "budget.openbilling"),
     ] {
         let text = base.replace(from, to);
         assert_ne!(text, base, "{from}");
@@ -618,7 +674,31 @@ fn limits_are_checked_key_by_key() {
 }
 
 #[test]
-fn supports_and_the_count_tokenizer_are_read_and_checked() {
+fn a_provider_declares_the_optional_endpoints_it_implements_and_an_unknown_one_is_refused() {
+    use adam_gateway::provider::ResponsesEndpoint;
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let declared = text.replacen(
+        "    # supports: [compact]\n",
+        "    supports: [compact, input_tokens]\n",
+        1,
+    );
+    assert_ne!(declared, text);
+    let config = load(&declared).expect("valid");
+    assert_eq!(
+        config.providers[0].supports,
+        [ResponsesEndpoint::Compact, ResponsesEndpoint::InputTokens]
+    );
+    let unknown = text.replacen(
+        "    # supports: [compact]\n",
+        "    supports: [retrieve]\n",
+        1,
+    );
+    assert!(load(&unknown).is_err());
+}
+
+#[test]
+fn the_count_tokenizer_is_read_and_checked() {
     let dir = tempfile::tempdir().unwrap();
     let text = example(dir.path());
     let config = load(&text).expect("the example is valid");
@@ -627,20 +707,7 @@ fn supports_and_the_count_tokenizer_are_read_and_checked() {
         Some(adam_gateway::catalogue::CountTokenizer::O200kBase)
     );
     assert!(config.providers[0].supports.is_empty());
-    let declared = text.replace(
-        "    # supports: [input_tokens]",
-        "    supports: [input_tokens, compact]",
-    );
-    let config = load(&declared).expect("valid");
-    assert_eq!(
-        config.providers[0].supports,
-        vec![
-            adam_gateway::provider::OptionalEndpoint::InputTokens,
-            adam_gateway::provider::OptionalEndpoint::Compact
-        ]
-    );
-    // A name that is neither is refused, as is a tokenizer the gateway does not carry.
-    assert!(load(&declared.replace("[input_tokens, compact]", "[batches]")).is_err());
+    // A tokenizer the gateway does not carry is refused.
     assert!(
         load(&text.replace("countTokenizer: o200k_base", "countTokenizer: p50k_base")).is_err()
     );

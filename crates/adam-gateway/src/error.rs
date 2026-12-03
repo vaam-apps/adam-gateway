@@ -66,6 +66,12 @@ pub enum GatewayError {
     /// The signed-agent path refused the call ([`crate::signed_agents`]).
     #[error("signed call refused")]
     Signed(SignedRefusal),
+    /// An `agc1.` compaction item that does not decode (ADR-AG-0001, decision 9).
+    #[error("invalid compaction item")]
+    InvalidCompactionItem,
+    /// A `compaction` item that is not the gateway's, sent to an upstream that is not a Responses one.
+    #[error("compaction item unsupported by the provider")]
+    CompactionItemUnsupported,
     /// The endpoint exists in the contract and is a later slice.
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
@@ -202,6 +208,21 @@ impl GatewayError {
                 "provider_unavailable",
                 None,
                 "The model provider could not be reached.".to_owned(),
+            ),
+            Self::InvalidCompactionItem => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "invalid_compaction_item",
+                Some("input"),
+                "A `compaction` item of the input is not a compaction item this gateway made.".to_owned(),
+            ),
+            Self::CompactionItemUnsupported => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "compaction_item_unsupported",
+                Some("input"),
+                "The input holds a `compaction` item that this gateway did not make, and this model's provider cannot read one. Compact again through this gateway."
+                    .to_owned(),
             ),
             Self::Signed(refusal) => signed_parts(*refusal),
             Self::NotImplemented(what) => (

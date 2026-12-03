@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use adam_billing::{
-    Allowed, Billing, BillingError, Caller, CreditSource, ErrorClass, LotKind, OpenBilling,
-    Settings, Stamp,
+    Allowed, Billing, BillingError, Caller, CreditSource, ErrorClass, LotKind, MeteredUsage,
+    OpenBilling, Settings, Stamp,
 };
 use axum::{
     Router,
@@ -167,7 +167,7 @@ async fn a_top_up_is_started_once_by_its_key_with_no_token_and_the_persons_stamp
     assert_eq!(method, "POST");
     assert!(uri.ends_with("/v1/$procs/startTopUp"), "{uri}");
     assert_eq!(auth.as_deref(), None, "a service sends no token");
-    assert_eq!(key.as_deref(), Some("another-backend:top-up:ord_1"));
+    assert_eq!(key.as_deref(), Some("adam-gateway:top-up:ord_1"));
     // A headers-mode openbilling holds the owner argument to the stamp; a token-mode one reads the token.
     assert_eq!(
         stand.edge().await[0],
@@ -709,4 +709,110 @@ async fn an_id_that_is_not_a_header_value_is_refused_before_openbilling_is_asked
         .unwrap_err();
     assert!(matches!(error, BillingError::BadValue(_)), "{error:?}");
     assert!(stand.seen().await.is_empty());
+}
+
+fn metered(id: &str, meter: &str, quantity: i64) -> MeteredUsage {
+    MeteredUsage {
+        event_id: id.to_owned(),
+        owner: "u1".to_owned(),
+        member: "u1".to_owned(),
+        meter: meter.to_owned(),
+        quantity,
+        dimensions: vec![("model".to_owned(), "m1".to_owned())],
+        occurred_at: "2026-12-03T10:00:00Z".parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn usage_is_recorded_raw_with_the_persons_headers_no_token_no_currency_and_a_key() {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "recordRawUsage",
+            200,
+            json!({"accepted": 2, "replayed": 1, "answers": []}),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    let events = [
+        metered("e1:input", "tokens.input", 900),
+        metered("e1:output", "tokens.output", 64),
+        metered("e1:cached", "tokens.cached", 100),
+    ];
+    let recorded = billing
+        .record_usage(&edge("u1", "u1"), &events)
+        .await
+        .unwrap();
+    assert_eq!((recorded.accepted, recorded.replayed), (2, 1));
+    let seen = stand.seen().await;
+    assert_eq!(seen.len(), 1, "one call for the whole batch");
+    let (method, uri, auth, key, body) = &seen[0];
+    assert_eq!(method, "POST");
+    assert!(uri.ends_with("/v1/$procs/recordRawUsage"), "{uri}");
+    assert_eq!(auth, &None, "headers mode: no token is sent");
+    assert_eq!(
+        key.as_deref(),
+        Some("adam-gateway:record-usage:e1:input"),
+        "the key is the first event's id, so a retry of the same bytes is the same key"
+    );
+    let sent = body["args"]["events"].as_array().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0]["eventId"], "e1:input");
+    assert_eq!(sent[0]["owner"], "u1");
+    assert_eq!(sent[0]["member"], "u1");
+    assert_eq!(sent[0]["meter"], "tokens.input");
+    assert_eq!(sent[0]["quantity"], "900");
+    assert_eq!(
+        sent[0]["dimensions"],
+        json!([{"key": "model", "value": "m1"}])
+    );
+    assert!(
+        sent[0].get("currency").is_none_or(Value::is_null),
+        "openbilling chooses the currency: {body}"
+    );
+    assert_eq!(
+        stand.edge().await[0],
+        (Some("u1".to_owned()), Some("u1".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn no_events_is_no_call() {
+    let stand = Stand::default();
+    let billing = adapter(&serve(&stand).await);
+    let recorded = billing.record_usage(&edge("u1", "u1"), &[]).await.unwrap();
+    assert_eq!((recorded.accepted, recorded.replayed), (0, 0));
+    assert!(stand.seen().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_unpriced_meter_is_a_refusal_that_retrying_does_not_change_and_a_5xx_is_unavailable() {
+    let stand = Stand::default();
+    let billing = adapter(&serve(&stand).await);
+    let events = [metered("e2:input", "tokens.input", 1)];
+    stand
+        .answer(
+            "recordRawUsage",
+            422,
+            json!({"code": "VALIDATION", "message": "unpriced_meter: no price for the meter in a currency"}),
+        )
+        .await;
+    let refused = billing
+        .record_usage(&edge("u1", "u1"), &events)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.rule(), Some("unpriced_meter"));
+    assert_eq!(refused.class(), ErrorClass::Invalid);
+    stand
+        .answer(
+            "recordRawUsage",
+            503,
+            json!({"code": "UNAVAILABLE", "message": "down"}),
+        )
+        .await;
+    let down = billing
+        .record_usage(&edge("u1", "u1"), &events)
+        .await
+        .unwrap_err();
+    assert_eq!(down.class(), ErrorClass::Unavailable);
 }

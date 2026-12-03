@@ -1,5 +1,5 @@
 {{- /*
-This service's Grafana dashboard, for a cluster that runs the Grafana operator (ANR-1545).
+This service's Grafana dashboard, for a cluster that runs the Grafana operator.
 
 Off by default: `grafana.enabled` is false in `values.yaml`, because a cluster without the
 operator must not receive a custom resource it cannot serve. The deployment turns it on.

@@ -62,8 +62,7 @@ async fn reqwest_get(url: &str) -> String {
     response.rsplit("\r\n\r\n").next().unwrap().to_owned()
 }
 
-/// `HOST`/`PORT` are the platform's, and win over whatever the service configured (ANR-1558,
-/// ANR-1580). The lookup is injected, so these run in parallel and need no `std::env::set_var`.
+/// `HOST`/`PORT` are the platform's, and win over whatever the service configured . The lookup is injected, so these run in parallel and need no `std::env::set_var`.
 #[test]
 fn the_platform_address_wins_and_an_unset_one_leaves_the_configured_address_alone() {
     let configured: std::net::SocketAddr = "127.0.0.1:8100".parse().unwrap();

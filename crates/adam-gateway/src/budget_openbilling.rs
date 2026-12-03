@@ -2,7 +2,7 @@
 //! ([`adam_billing`], ADR-0052) in openbilling's headers mode (`auth.mode: headers`, openbilling ADR 0016): no token.
 //!
 //! * **Who is asked about.** The caller's account id, the value of the edge's `x-account-id`. The edge stamps it with
-//!   the value of `x-edge-sub`, the person's `sub` at another-idp (ADR-0058, decision 1), so the same id is the owner and
+//!   the value of `x-edge-sub`, the person's `sub` at the identity provider (ADR-0058, decision 1), so the same id is the owner and
 //!   the member. It is forwarded as openbilling's two headers (`x-account-id`, `x-edge-sub`) and given as the `owner`
 //!   and `member` arguments, which openbilling requires to equal the headers. It is the id the usage event books the
 //!   spend to (`usage.rs`, `account_id`), and the owner commerce credits a top-up to.

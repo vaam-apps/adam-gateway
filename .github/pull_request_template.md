@@ -40,7 +40,7 @@ See [how we work](../docs/how-we-work.md).
 
 - [ ] This PR follows the accepted ADRs it touches: [ADR-NNNN, ...]
 - [ ] It changes a decision, so it adds an ADR that supersedes the old one: [ADR-NNNN]
-- [ ] It changes what the architecture (skyengpro/another-context, `arc42/`) describes, and updates that section: [section, paired PR]
+- [ ] It changes what the architecture (the maintainers' architecture description) describes, and updates that section: [section, paired PR]
 - [ ] None of the above applies
 
 ---

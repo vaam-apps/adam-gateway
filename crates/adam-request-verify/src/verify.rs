@@ -1,4 +1,4 @@
-//! The decision: is this request signed by a key another-idp vouches for, for this request and no other?
+//! The decision: is this request signed by a key the identity provider vouches for, for this request and no other?
 //!
 //! Two credentials, one rule. A request is signed either with `Request-Signature` (use 4: a detached `COSE_Sign1` over
 //! `[audience, method, path, query, SHA-256 of the body]`, so the body is read before the answer) or with a signed stream in
@@ -178,7 +178,7 @@ pub enum AuthMode {
     Signature,
     /// An access token bound to a key, with its DPoP proof (RFC 9449).
     Dpop,
-    /// An access token from another-idp, not bound to a key.
+    /// An access token from the identity provider, not bound to a key.
     Bearer,
 }
 
@@ -337,7 +337,7 @@ impl Verifier {
         }
     }
 
-    /// More keys that may seal a record, beside the first: another-idp's old and new key while it rotates (ADR-0059).
+    /// More keys that may seal a record, beside the first: the identity provider's old and new key while it rotates (ADR-0059).
     #[must_use]
     pub fn with_extra_seal_keys(mut self, keys: Vec<Key>) -> Self {
         let mut all = (*self.idp).clone();
@@ -676,7 +676,7 @@ impl Verifier {
         Ok(record)
     }
 
-    /// The record `sealed` holds for `kid`, by checking the seal under each of another-idp's keys. Only a verified seal is
+    /// The record `sealed` holds for `kid`, by checking the seal under each of the identity provider's keys. Only a verified seal is
     /// kept.
     async fn open_sealed(&self, kid: &[u8], sealed: &[u8]) -> Result<Arc<KeyRecord>, Reason> {
         let record = Arc::new(

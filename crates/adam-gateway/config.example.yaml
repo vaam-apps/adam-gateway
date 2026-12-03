@@ -20,7 +20,7 @@ identity:
   clientHeader: x-edge-kind
   # The signed-agent path, off when absent . An in-cluster cloud
   # agent's calls come from another-signer, signed with the agent's workload key, straight to this port, not through
-  # the edge. The gateway checks the signature with the edge's verifier: the record another-idp sealed in the edge's
+  # the edge. The gateway checks the signature with the edge's verifier: the record the identity provider sealed in the edge's
   # Redis (kind `agent` only, any other is a 403), the audience below, the replay claim and the key's rate limit, all
   # under the edge's key prefix. The call must also carry the
   # person's prompt envelope (`Prompt-User-Signature`) and its binding (`Prompt-Binding`), made on the person's device;
@@ -28,7 +28,7 @@ identity:
   # A NetworkPolicy admits the signer's pods to this port beside the edge's.
   # signedAgents:
   #   audience: gateway                         # what another-signer signs for (its `audience`)
-  #   seal: { publicKeysHex: ["c22b..."] }      # another-idp's seal keys, as the edge's `seal`
+  #   seal: { publicKeysHex: ["c22b..."] }      # the identity provider's seal keys, as the edge's `seal`
   #   redis:                                    # the edge's Redis, read-and-claim under the edge's prefix
   #     url: { file: /secrets/edge-redis/url }
   #     keyPrefix: "edge:"
@@ -54,6 +54,21 @@ budget:
   openbilling:
     url: http://openbilling.billing.svc.cluster.local:8080
     timeoutMs: 2000
+    # The debit (ADR-0058, amended on 2026-12-03). Absent: nothing moves a balance down. Present: after each metered
+    # answer, off the answer's path, the gateway hands the same openbilling the call's tokens (`recordRawUsage`:
+    # `tokens.input`, `tokens.cached`, `tokens.output`, dimension `model`), once by the call's event id, for the account
+    # that pays (on the signed-agent path the person who signed the prompt). openbilling rates them by its price book and
+    # charges the account in the currency it chooses. An unreachable openbilling is retried with backoff for as long as it
+    # takes; a refusal that retrying does not change (an unpriced model) is logged, counted and dropped; a full queue
+    # drops new debits, counted in `llm_debit_total{outcome="dropped"}`. Every key is optional; a dropped debit is still
+    # in the usage log.
+    debit:
+      enabled: true              # false turns it off with the section kept
+      queueCapacity: 10000       # debits waiting (1 to 1000000)
+      concurrency: 4             # calls to openbilling at once (1 to 64)
+      initialBackoffMs: 500      # the first wait before a resend (50 to 60000)
+      maxBackoffMs: 60000        # the longest wait (up to 600000)
+      flushSecs: 20              # how long a stop waits for the queue to empty (0 to 120)
 
 # The usage facts (tokens, model, provider, account, timings; never a cost), as an OpenTelemetry log record
 # through the telemetry pipeline below. The collector prices them (`cost_nano`).
@@ -128,11 +143,13 @@ providers:
     # Responses WebSocket mode; a refused upgrade fails the call) or `websocket_then_sse` (SSE only when the
     # upgrade is refused). Only OpenAI's own Responses API is verified to have the mode; DeepInfra's is *unverified*.
     # transport: sse
-    # The optional Responses endpoints its upstream implements: `input_tokens` (`POST {baseUrl}/responses/input_tokens`)
-    # and `compact`. Default none. `POST /openai/v1/responses/input_tokens` goes upstream only when `input_tokens`
-    # is listed; otherwise the gateway counts with the model's `countTokenizer`. Anthropic and Gemini providers count
-    # upstream without being listed; a Chat Completions provider is always counted by the gateway.
-    # supports: [input_tokens]
+    # The optional Responses endpoints this upstream implements (ADR-AG-0001): `compact` (`POST {baseUrl}/responses/compact`)
+    # and `input_tokens` (`POST {baseUrl}/responses/input_tokens`). A listed one is passed through. Any other is served by
+    # the gateway: `compact` with a summarising call to the same model, `input_tokens` with a local count by the model's
+    # `countTokenizer` (a model without one is refused with 400 `input_tokens_unsupported`). Default none. Only a
+    # `responses` upstream reads it; an Anthropic or Gemini provider counts upstream without being listed, and a Chat
+    # Completions provider is always counted by the gateway.
+    # supports: [compact]
   # A provider that speaks Chat Completions, not Responses (ADR-0058, amended 2026-12-02): the Responses front door
   # stays, the gateway translates at its edge. One adapter for DeepInfra, Fireworks, Together, OpenRouter, llama.cpp
   # and Mistral; the `chat` block holds what differs. Reasoning effort: `reasoning_effort` (default; Fireworks,
@@ -205,7 +222,8 @@ providers:
 # says for an unknown value (null, an empty object, `Other`, false), never a missing key:
 #   description, canonicalSlug (default: the id), huggingFaceId (null), modality (derived from the modality lists,
 #   `text+image->text`), tokenizer (`Other`), instructType (null), isModerated (false), perRequestLimits (null),
-#   defaultParameters ({}), reasoning (null).
+#   defaultParameters ({}), reasoning (null), expirationDate (null) and knowledgeCutoff (null), each `YYYY-MM-DD`,
+#   isOpenWeight (false). `created` is Unix seconds (0 when unknown).
 # Extra prices, all optional and listed only when set: requestNanoUsd, imageNanoUsd, webSearchNanoUsd (nano-USD per
 # request, image, search) and internalReasoningNanoPerMillion, inputCacheWriteNanoPerMillion (like the others).
 # `reasoning` is OpenRouter's object. Each effort is a value of the Responses API's `reasoning.effort` (none, minimal,

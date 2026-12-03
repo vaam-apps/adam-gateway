@@ -8,7 +8,7 @@ Messages API at `POST /anthropic/v1/messages` and `GET /anthropic/v1/models`, in
 (the Anthropic Messages API). A streamed answer is SSE
 by default. With `Accept: application/cbor-seq` it is the compact stream of `adam-llm-stream`
 (`Another-Stream: llm/1`). That stream sends the header item at once, the first token at once, then a flush at least every 50 ms. `Accept: application/cbor-seq` wins over the body: a call with no `stream`, or with `stream: false`, gets the compact
-stream too, and goes upstream streamed. The gateway emits one usage record of facts per metered call and **prices nothing**: the OpenTelemetry Collector does.
+stream too, and goes upstream streamed. The gateway emits one usage record of facts per metered call. It prices nothing itself: the OpenTelemetry Collector prices the record for the usage pages, and openbilling prices the debit ([the debit](DEBIT.md)).
 
 ## Where the surfaces are
 
@@ -26,6 +26,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | Works now | Not in this version |
 |---|---|
 | `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Chat Completions and Completions as front doors; files and batches |
+| `POST /openai/v1/responses/compact`, passed through to a provider that declares `compact`, else emulated ([compact](#compact)) | The stored-state endpoints, and `input_tokens` |
 | `POST /anthropic/v1/messages`, JSON and SSE, translated to the Responses request at the edge; Anthropic's error shape | Prompt caching, server tools, structured output and signed thinking on that front door |
 | `POST /openai/v1/responses/input_tokens`: the input tokens of a request, without running the model ([input token counts](#input-token-counts)) | |
 | `/openai/v1/models`, `/openai/v1/models/{id}`, `/anthropic/v1/models`, `/anthropic/v1/models/{id}` | |
@@ -64,7 +65,7 @@ process warns at start.
 
 Before every metered call the gateway asks openbilling's `getAllowed` whether the caller may spend (ADR-0058 slice 3, amended 2026-12-02).
 It asks through the repository's openbilling port, [`adam-billing`](../adam-billing).
-openbilling runs in its headers mode (`auth.mode: headers`, openbilling-rs ADR 0016): the gateway holds no token, key or another-idp client for it.
+openbilling runs in its headers mode (`auth.mode: headers`, openbilling ADR 0016): the gateway holds no token, key or identity-provider client for it.
 
 | openbilling answers | The call |
 |---|---|
@@ -74,7 +75,7 @@ openbilling runs in its headers mode (`auth.mode: headers`, openbilling-rs ADR 0
 | Another 4xx, such as 401 or 403 (openbilling is not in its headers mode, or the headers and the arguments differ) | `503` `budget_unavailable`, and an error log line: a deployment fault |
 
 - **Who.** The owner and the member are the caller's account id (`x-account-id`), the id the usage record names. The gateway sends it as two headers, `x-account-id` (the owner) and `x-edge-sub` (the person acting), and as the `owner` and `member` arguments. The edge stamps `x-account-id` with the value of `x-edge-sub`, so both carry the same id. openbilling refuses a call whose arguments differ from its headers.
-- **Which currency.** None is sent. openbilling chooses it from the owner's accounts, by the order of its own `currencies` list (openbilling-rs ADR 0017).
+- **Which currency.** None is sent. openbilling chooses it from the owner's accounts, by the order of its own `currencies` list (openbilling ADR 0017).
 - **How long.** One timeout bounds the check: `budget.openbilling.timeoutMs`, default 2000, from 100 to 10000. Nothing is retried.
 - **No cache.** Every call asks again, so a refusal holds from the next call.
 
@@ -85,6 +86,10 @@ A deployment adds, in its own configuration repository:
 1. `budget.openbilling.url` in the gateway's file: openbilling's in-cluster URL.
 2. openbilling running `auth.mode: headers`, with its default header names `x-account-id` and `x-edge-sub`.
 3. A NetworkPolicy that admits the gateway's pods to openbilling (8080): the gateway's egress and openbilling's ingress.
+
+## The debit
+
+With `budget.openbilling.debit` the gateway takes the balance down: after each metered answer it hands openbilling the call's tokens (`recordRawUsage`), once, off the answer's path, retried while openbilling is down. ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy and the metrics: [DEBIT.md](DEBIT.md).
 
 ## Rate limits
 
@@ -133,8 +138,22 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `ModelProvider` | `provider`, `provider_ws`, `provider_chat`, `provider_anthropic`, `provider_gemini` | `OpenAiCompatible`: a bearer key from a file, `/responses` passed through over SSE (and `/responses/input_tokens`, when the provider lists it). Each adapter has `count_input_tokens`, which by default says it cannot count. `OpenAiWebSocket`: the same over the Responses WebSocket mode. `ChatCompletions`: any Chat Completions provider, translated at the edge. `AnthropicMessages`: Anthropic's Messages API. `GeminiGenerateContent`: Gemini's native API |
 | `Catalogue` | `catalogue` | `ConfigCatalogue` |
 | `UsageSink` | `usage` | `OtelLogSink`, `JsonLinesSink` |
+| `Billing` (`record_usage`) | `debit` | `DebitQueue` and `DebitingSink` over `adam-billing`; `FakeBilling` in tests |
 | `BudgetSource` | `budget`, `budget_openbilling` | `OpenBillingBudget`: openbilling's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
+
+## Compact
+
+`POST {openai}/responses/compact` takes the body of OpenAI's `responses.compact` (`model`, `input`, `instructions`, `previous_response_id`) and answers OpenAI's `CompactedResponse` (`id`, `object: "response.compaction"`, `created_at`, `output`, `usage`). It goes through the same steps as a create: identity (401), model, the model's rate limit, the budget. It writes one usage event, with `operation` `compact`.
+
+Two ways to serve it:
+
+- **Pass through.** A provider with `upstreamWire: responses` and `supports: [compact]` is called at `{baseUrl}/responses/compact`. Its answer comes back as it is, and its usage is metered.
+- **Emulate.** Every other provider gets one non-streamed call to the same model. The call asks for a summary of the input, under a fixed instruction (`SUMMARY_INSTRUCTION` in `compaction.rs`). The `output` of the answer is the user messages of the input as they were, then one `compaction` item: `{"type": "compaction", "id": "cmp_…", "encrypted_content": "agc1.…"}`. The `usage` is the summarising call's.
+
+`encrypted_content` is `agc1.` and the base64url of `{"summary": …}`. It is opaque by contract and not secret: it holds only the caller's own conversation.
+
+On a later create (and a later compact), the gateway turns each of its own `compaction` items in `input` into a `developer` message, `Summary of the earlier conversation:` and the summary, before any provider sees the request. That includes a Responses provider, because no provider can read the gateway's blob. An `agc1.` blob that does not decode is a 400 `invalid_compaction_item`. A `compaction` item that is not the gateway's (OpenAI's own) goes only to a Responses provider. A Chat Completions, Anthropic or Gemini provider answers 400 `compaction_item_unsupported`.
 
 ## Telemetry
 
@@ -157,6 +176,7 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 
 `tests/compact.rs` runs the compact stream on a paused clock and over a socket. The paused clock checks the first token at once, a flush 50 ms after a batch opened, the 16-delta early flush, keep-alive and error items. The socket checks SSE, the compact stream and negotiation. `tests/api.rs` (a local stub provider; streaming time to first byte, usage, errors, budget, identity),
 `tests/model_list.rs` (golden JSON for a rich and a minimal entry, the load rules, price formatting, the effort refusal),
+`tests/responses_compact.rs` (compact passed through and emulated on Responses, Chat Completions and Anthropic stubs, the summary a later create carries, a malformed blob, a foreign item, identity, budget, metering),
 `tests/websocket.rs` (a stub upstream over WebSocket with the documented events: the same SSE answer, compact stream and usage facts as the SSE adapter, a whole JSON answer, a provider error event, a refused upgrade, `websocket_then_sse`, a close in the middle, the transport label; and `measure_memory_and_first_token_per_stream`, ignored, run by hand),
 `tests/chat_completions.rs` (a Chat Completions stub: the same compact stream and usage facts as the Responses adapter, the Responses SSE and object, reasoning, tool calls in pieces, the request translation per flavour, refusals, cut and error streams, an OpenRouter-shaped stream),
 `tests/anthropic.rs` (an Anthropic stub: summed input counts, thinking, tool calls in pieces, the Responses SSE and object, the headers and the required `max_tokens`, the error reshaped, cut and error streams),

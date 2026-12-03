@@ -1016,8 +1016,9 @@ fn rfc3339(seconds: u64) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// A catalogue entry as Anthropic's `ModelInfo`. What the catalogue does not know (capabilities, deprecation) is null,
-/// and every listed model is `active`.
+/// A catalogue entry as Anthropic's `ModelInfo` (the beta list's, a superset of the stable one's `type`, `id`,
+/// `display_name` and `created_at`). What the catalogue does not know (capabilities, deprecation) is null, no model
+/// takes a fallback (`allowed_fallback_models` is empty, Anthropic's "not supported"), and every listed model is `active`.
 #[must_use]
 pub fn model_info(entry: &ModelEntry) -> Value {
     json!({
@@ -1028,6 +1029,7 @@ pub fn model_info(entry: &ModelEntry) -> Value {
         "lifecycle": "active",
         "max_input_tokens": entry.context_length,
         "max_tokens": entry.max_completion_tokens,
+        "allowed_fallback_models": [],
         "capabilities": null,
         "deprecated_at": null,
         "retires_at": null,
@@ -1068,7 +1070,9 @@ async fn list_models(
             &anthropic_body(status, "The query is not valid.", Some("invalid_request")),
         );
     };
-    let models = gateway.catalogue.models();
+    // "More recently released models are listed first" (Anthropic's reference); ties keep the catalogue's id order.
+    let mut models = gateway.catalogue.models();
+    models.sort_by_key(|m| std::cmp::Reverse(m.created));
     let limit = usize::try_from(page.limit.unwrap_or(20).clamp(1, 1000)).unwrap_or(20);
     let position = |id: &str| models.iter().position(|m| m.id == id);
     let (start, end, has_more) = if let Some(after) = page.after_id.as_deref() {

@@ -47,6 +47,9 @@ const RICH: &str = r#"
     tokenizer: Qwen
     instructType: chatml
     isModerated: true
+    expirationDate: 2027-06-30
+    knowledgeCutoff: 2026-04-01
+    isOpenWeight: true
     provider: p
     providerModel: acme/rich-1
     created: 1790000000
@@ -196,6 +199,8 @@ fn the_other_new_fields_are_checked() {
     assert!(base("canonicalSlug: \"\"").contains("canonicalSlug"));
     assert!(base("requestNanoUsd: 999999999999999").contains("requestNanoUsd"));
     assert!(base("isModerated: maybe").contains("isModerated"));
+    assert!(base("knowledgeCutoff: yesterday").contains("knowledgeCutoff"));
+    assert!(base("expirationDate: 2027-02-30").contains("expirationDate"));
 }
 
 fn reasoning_entry() -> ModelEntry {

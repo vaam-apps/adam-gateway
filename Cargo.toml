@@ -16,7 +16,7 @@ unsafe_code = "forbid"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
-# A guard held across an `.await` blocks the executor or deadlocks: where one must be, the lock is tokio's (ANR-1604).
+# A guard held across an `.await` blocks the executor or deadlocks: where one must be, the lock is tokio's.
 # ADR-0056 goes further: tokio's are the only locks (`clippy.toml` forbids the rest), so this stays as a second line of defence.
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
@@ -47,7 +47,7 @@ openbilling-sdk = "=0.12.0"
 opentelemetry = "0.33"
 opentelemetry-appender-tracing = "0.33"
 opentelemetry-otlp = { version = "0.33", default-features = false }
-# The OTLP wire types a test decodes when it runs a collector in-process (ANR-1446).
+# The OTLP wire types a test decodes when it runs a collector in-process.
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
 opentelemetry_sdk = "0.33"
 prost = "0.14"

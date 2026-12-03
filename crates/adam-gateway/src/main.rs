@@ -13,6 +13,7 @@ use adam_gateway::config::{
     Config, FileConfig, IdentityMode, LimitsSettings, OpenBillingSettings, SignedAgentsSettings,
     UsageDestination,
 };
+use adam_gateway::debit::{DebitQueue, DebitingSink};
 use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
 use adam_gateway::limits::ModelLimits;
 use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode, UpstreamWire};
@@ -44,7 +45,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                 provider.genai_name.clone(),
                 provider.read_timeout,
             )
-            .map(|sse| sse.with_supports(provider.supports.clone()))
+            .map(|built| built.with_supports(provider.supports.clone()))
             .map_err(|_| {
                 anyhow!(
                     "the HTTP client of provider {} could not be built",
@@ -137,13 +138,35 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
             };
         providers.insert(provider.id.clone(), built);
     }
-    let usage: Arc<dyn UsageSink> = match &config.usage {
+    let sink: Arc<dyn UsageSink> = match &config.usage {
         UsageDestination::Otel => Arc::new(OtelLogSink::new(&telemetry)),
         UsageDestination::File(path) => Arc::new(
             JsonLinesSink::open(path)
                 .await
                 .with_context(|| "opening the usage file".to_owned())?,
         ),
+    };
+    // The debit sits beside the usage log: it needs the same openbilling the balance check asks, and a switch.
+    let debit = match config
+        .openbilling
+        .as_ref()
+        .and_then(|o| o.debit.map(|d| (o, d)))
+    {
+        Some((settings, debit)) => Some(DebitQueue::spawn(
+            Arc::new(openbilling_client(settings)?),
+            debit,
+            telemetry.clone(),
+        )),
+        None => {
+            tracing::warn!(
+                "budget.openbilling.debit is not on: model calls are metered in the usage log but no balance goes down"
+            );
+            None
+        }
+    };
+    let usage: Arc<dyn UsageSink> = match &debit {
+        Some(queue) => Arc::new(DebitingSink::new(sink, queue.clone())),
+        None => sink,
     };
     let identity: Arc<dyn CallerIdentity> = match config.identity_mode {
         IdentityMode::Edge => Arc::new(config.edge.clone()),
@@ -189,12 +212,17 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let addr = adam_service::config::listen_addr(config.listen)
         .map_err(|error| anyhow!("HOST/PORT are not usable: {error}"))?;
     // The catalogue is public, like the probes and the model list: no caller identity (ADR-0070).
-    adam_service::serve::serve(
+    let served = adam_service::serve::serve(
         router_under(&base_path, &surfaces, gateway).merge(catalog.router()),
         addr,
     )
     .await
-    .context("serving")
+    .context("serving");
+    // The server has stopped taking calls: give the debits still queued a bounded time to reach openbilling.
+    if let Some(queue) = debit {
+        queue.flush().await;
+    }
+    served
 }
 
 /// The per-model rate limits (`limits`): the edge's fixed-window counters, in the gateway's own Redis.
@@ -270,13 +298,18 @@ async fn signed_agents(settings: &SignedAgentsSettings) -> Result<SignedAgents> 
     ))
 }
 
-/// The balance source over openbilling's `getAllowed` (ADR-0058, slice 3). openbilling runs in its headers mode: the
-/// gateway holds no token for it and forwards the caller's edge identity on each check.
-fn openbilling(settings: &OpenBillingSettings) -> Result<OpenBillingBudget> {
-    let billing = adam_billing::OpenBilling::new(
+/// The client of openbilling, for the balance check and the debit. openbilling runs in its headers mode: the gateway holds
+/// no token for it and forwards the caller's edge identity on each call.
+fn openbilling_client(settings: &OpenBillingSettings) -> Result<adam_billing::OpenBilling> {
+    adam_billing::OpenBilling::new(
         adam_billing::Settings::new(settings.url.clone()).timeout(settings.timeout),
     )
-    .context("building the openbilling client")?;
+    .context("building the openbilling client")
+}
+
+/// The balance source over openbilling's `getAllowed` (ADR-0058, slice 3), as above.
+fn openbilling(settings: &OpenBillingSettings) -> Result<OpenBillingBudget> {
+    let billing = openbilling_client(settings)?;
     tracing::info!(
         timeout_ms = u64::try_from(settings.timeout.as_millis()).unwrap_or(u64::MAX),
         "the balance is read from openbilling's getAllowed"

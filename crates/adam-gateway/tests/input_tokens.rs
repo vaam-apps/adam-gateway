@@ -15,7 +15,7 @@ use adam_gateway::catalogue::{CountTokenizer, ModelEntry, ModelExtras};
 use adam_gateway::chat::ChatFlavour;
 use adam_gateway::config::ModelLimitSection;
 use adam_gateway::gemini::GeminiSettings;
-use adam_gateway::provider::OptionalEndpoint;
+use adam_gateway::provider::ResponsesEndpoint;
 use adam_gateway::testkit::FixedBudget;
 use adam_request_verify::testkit::{FixedClock, MemoryStore};
 use common::{Harness, LimitsSetup, Options, entry, start};
@@ -60,7 +60,7 @@ fn counted(tokens: u64) -> Value {
 #[tokio::test]
 async fn a_responses_upstream_that_declares_it_counts_the_call() {
     let gw = start(Options {
-        supports: vec![OptionalEndpoint::InputTokens],
+        supports: vec![ResponsesEndpoint::InputTokens],
         models: Some(vec![model("m-json", "json-model", None)]),
         ..Options::default()
     })
@@ -88,7 +88,7 @@ async fn a_responses_upstream_that_declares_it_counts_the_call() {
 #[tokio::test]
 async fn an_upstream_error_comes_back_as_it_is() {
     let gw = start(Options {
-        supports: vec![OptionalEndpoint::InputTokens],
+        supports: vec![ResponsesEndpoint::InputTokens],
         models: Some(vec![model("m-fail", "fail-model", None)]),
         ..Options::default()
     })

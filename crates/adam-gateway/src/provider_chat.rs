@@ -20,7 +20,7 @@ use crate::chat::{ChatDecoder, ChatFlavour, ResponsesRenderer, to_chat_request};
 use crate::event::{Chunk, WireDecoder};
 use crate::provider::{
     ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest, UpstreamResponse,
-    UpstreamTransport, classify,
+    UpstreamTransport, UpstreamWire, classify,
 };
 use crate::sse::SseReader;
 use crate::wire::Wire;
@@ -189,6 +189,10 @@ impl ModelProvider for ChatCompletions {
 
     fn target(&self) -> &ProviderTarget {
         &self.target
+    }
+
+    fn upstream_wire(&self) -> UpstreamWire {
+        UpstreamWire::ChatCompletions
     }
 
     async fn send(

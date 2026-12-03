@@ -2,7 +2,7 @@
 //! signature), as amended on 2026-11-25: the shared prompt-signature test vectors in
 //! `docs/adr/vectors/prompt-signatures/` verify, and each negative is refused with its reason.
 //!
-//! This is a reference for the vectors, not the verifier service (another-backend#183): it follows
+//! This is a reference for the vectors, not the verifier service (the verifier service): it follows
 //! the steps in the order the vectors' README gives, so that every implementation (the verifier,
 //! the orchestrator, the apps, adam) tests against the same bytes. Everything it reads is test-only.
 
@@ -213,7 +213,7 @@ impl Config {
     }
 }
 
-/// The key registry another-idp keeps: `kid` to the registered chain, leaf first.
+/// The key registry the identity provider keeps: `kid` to the registered chain, leaf first.
 struct Registry {
     entries: Vec<(String, Vec<CertificateDer<'static>>)>,
 }

@@ -25,7 +25,7 @@ use crate::api::{FORWARDED, Gateway, caller_of};
 use crate::catalogue::CountTokenizer;
 use crate::chat::Unsupported;
 use crate::error::GatewayError;
-use crate::provider::{ProviderError, UpstreamRequest, count_object};
+use crate::provider::{ProviderError, ResponsesEndpoint, UpstreamRequest, count_object};
 use crate::signed_agents::SignedCall;
 use crate::wire::Wire;
 
@@ -95,6 +95,7 @@ async fn count(
         .count_input_tokens(UpstreamRequest {
             body: Bytes::from(upstream_body),
             headers: forwarded,
+            endpoint: Some(ResponsesEndpoint::InputTokens),
         })
         .await?;
 

@@ -2,8 +2,8 @@
 //! figures depend on the network, so CI does not assert them.
 //!
 //! ```sh
-//! ANOTHER_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p another-edge --test round_trips --release -- --ignored --nocapture
-//! ANOTHER_TEST_REDIS_CLUSTER_URL=redis://127.0.0.1:7001/ cargo test -p another-edge --test round_trips --release -- --ignored --nocapture
+//! ANOTHER_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p adam-request-verify --test round_trips --release -- --ignored --nocapture
+//! ANOTHER_TEST_REDIS_CLUSTER_URL=redis://127.0.0.1:7001/ cargo test -p adam-request-verify --test round_trips --release -- --ignored --nocapture
 //! ```
 //!
 //! It wraps the Redis store in a counter, signs 3,000 requests of one key, and times `Verifier::admit` for each, with the

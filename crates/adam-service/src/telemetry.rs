@@ -88,7 +88,7 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "check",
     "class",
     "timeout_ms",
-    // A WebSocket's close code (another-edge, ADR-0068): a number the edge chose from a closed set (1000, 1001, 1003, 1008, 1009,
+    // A WebSocket's close code (the edge, ADR-0068): a number the edge chose from a closed set (1000, 1001, 1003, 1008, 1009,
     // 1011, 1013), never one the client sent.
     "close_code",
     // Lifecycle.
@@ -105,7 +105,7 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     // The model gateway's per-model limit window (`limits.windowSecs`): a configured number of seconds.
     "window_secs",
     "keys",
-    // A signing key's `kid` and the active one (another-idp, ADR-0059): public labels from the configuration file.
+    // A signing key's `kid` and the active one (the identity provider, ADR-0059): public labels from the configuration file.
     "kid",
     "active",
     // The name of the rule openbilling refused a call by (`unknown_currency`): a fixed word of `[a-z0-9_]`, at most 40
@@ -138,7 +138,7 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "legal_entity",
     "number",
     "order_id",
-    // An organisation invitation's CUID2 id (another-idp, ANR-1660): the row, never the token it
+    // An organisation invitation's CUID2 id (the identity provider): the row, never the token it
     // mailed (only that token's SHA-256 is stored) and never the address it names.
     "invitation_id",
     // The ISO 4217 code of an account's currency (configuration, never a payer's).
@@ -156,7 +156,7 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "run_date",
     "mismatches",
     "unresolved",
-    // Device grant (another-idp). Each name says what it holds, because the list is checked by
+    // Device grant (the identity provider). Each name says what it holds, because the list is checked by
     // name across the workspace: a generic name would allow more than this use.
     "client_id",
     "codes_purged",
@@ -165,7 +165,7 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     // A client's address, on a refusal for abuse only (a rate limit), where an operator needs it;
     // never on an ordinary request (ADR-0025).
     "refused_ip",
-    // another-idp opening new accounts in the ledger (S1-26): how many are still waiting, and how
+    // The identity provider opening new accounts in the ledger: how many are still waiting, and how
     // many passes one has waited through.
     "accounts_waiting",
     "ledger_attempts",
@@ -179,7 +179,7 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "already_applied",
     "debited_micro",
     "applied_ids_forgotten",
-    // An invitation whose e-mail the mailer refused (another-idp's `inviteOrganisationMember`):
+    // An invitation whose e-mail the mailer refused (the identity provider's `inviteOrganisationMember`):
     // the `inv_…` row id only. The e-mail it was for and the token it carried are never logged,
     // which is why the name is not the generic `invitation`.
     "invitation_id",
@@ -219,8 +219,7 @@ fn crate_of(target: &str) -> &str {
 
 /// Whether `target`'s crate is one of `prefixes`, or one whose name starts with it and a `_`
 /// (`authkestra_op` is `authkestra`'s). The comparison allocates nothing: this runs inside the
-/// filter that judges **every** event and span, so a `format!` here is a `String` per event
-/// (ANR-1675).
+/// filter that judges **every** event and span, so a `format!` here is a `String` per event.
 fn starts_like(target: &str, prefixes: &[&str]) -> bool {
     let krate = crate_of(target);
     prefixes.iter().any(|prefix| {
@@ -306,7 +305,7 @@ impl<B> MakeSpan<B> for RequestSpan {
         // tracing-opentelemetry layer chooses a contextual span's parent with
         // `OtelContext::current()` inside `on_new_span`, which runs inside `info_span!`. Setting the
         // parent afterwards — which is what the middleware used to do — is too late for the trace
-        // id, and the request started a new trace (ANR-1497). The guard is synchronous, so its
+        // id, and the request started a new trace. The guard is synchronous, so its
         // `!Send` type never crosses an await; that is exactly the constraint that keeps it out of
         // a middleware.
         let parent = TraceContextPropagator::new().extract(&HeaderExtractor(request.headers()));
@@ -605,7 +604,7 @@ impl TracedClient {
 
 /// The W3C trace headers the current span's context injects, for a caller that builds its own
 /// request instead of a [`reqwest::RequestBuilder`]: a generated client's authorizer returns a
-/// list of headers, and this is that list (ANR-1585).
+/// list of headers, and this is that list.
 ///
 /// Empty outside a span, exactly like [`TracedClient`]: a background task, or a service that
 /// never installed telemetry, injects nothing.
@@ -722,7 +721,7 @@ impl Extractor for HeaderExtractor<'_> {
 /// The caller's `traceparent` used to be applied here, with `set_parent` on the current span. That
 /// could not work: this middleware runs *inside* the trace layer's span, so the OpenTelemetry span
 /// already had its trace id. The parent is applied in [`RequestSpan::make_span`] now, where the
-/// span is built (ANR-1497).
+/// span is built.
 ///
 /// The metrics are why this middleware and not the tower-http trace layer's callbacks
 /// ([`RequestSpan`] / [`RequestDone`]): the route template exists only at `make_span` (the
@@ -736,7 +735,7 @@ pub async fn record_http_metrics(request: Request, next: Next) -> Response {
     // The route template and the URI are **cloned**, not owned: `next.run` consumes the request,
     // and both types are refcounted (`MatchedPath` wraps an `Arc<str>`, `Uri` holds `Bytes`), so
     // this keeps the labels alive across the await without allocating a `String` per request
-    // (ANR-1675). What is recorded below is only ever what the router matched and the gate let
+    // What is recorded below is only ever what the router matched and the gate let
     // through — a request's URI, query, headers and body have no way into a label.
     let matched = request.extensions().get::<MatchedPath>().cloned();
     let uri = request.uri().clone();
@@ -865,7 +864,7 @@ mod starts_like_tests {
     use super::starts_like;
 
     /// The filter runs on **every** event and span, so `starts_like` compares without allocating
-    /// (ANR-1675). These cases pin the answers the allocating version gave, so the rewrite cannot
+    /// These cases pin the answers the allocating version gave, so the rewrite cannot
     /// change what is recorded: a crate matches its prefix exactly, or its prefix followed by
     /// `_` — `authkestra_op` is `authkestra`'s, `authkestraa` is not.
     #[test]
@@ -891,7 +890,7 @@ mod metric_labels_template_tests {
     /// The labels a request earns are the router's **template** and, on the RPC route only, the
     /// operation the gate lets through. Pinned here because `record_http_metrics` now carries them
     /// across the await by cloning the `MatchedPath` and the `Uri` rather than owning their
-    /// strings (ANR-1675): the values must be exactly what the owning version produced.
+    /// strings: the values must be exactly what the owning version produced.
     #[test]
     fn the_labels_are_the_template_and_a_gated_operation() {
         // A matched route with a concrete path: the template, never the URI.
