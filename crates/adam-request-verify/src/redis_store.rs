@@ -1,0 +1,416 @@
+//! The Redis adapter of [`CredentialStore`] and [`ReplayStore`] (ADR-0034 B9 and the replay set), for one node or a Redis
+//! cluster (the owner's production default, row 338).
+//!
+//! | Key | Value |
+//! |---|---|
+//! | `<prefix>cert:{<kid hex>}` | another-idp's sealed record |
+//! | `<prefix>deny:{<sub>}:kid:<kid hex>` | present when the key is revoked (in the person's slot, since 2026-12-01) |
+//! | `<prefix>deny:sub:{<sub>}` | present when the person is blocked |
+//! | `<prefix>replay:{<sub>}:<id hex>` | `SET NX EX`: one claim, as long as the credential could be replayed |
+//! | `<prefix>rl:key:{<sub>}:<kid hex>:<window>` | `INCR`, `EXPIRE`: requests of one key in one fixed window |
+//! | `<prefix>rl:addr:{<bucket>}:<window>` | `INCR`, `EXPIRE`: requests of one address (an IPv6 one as its /64) in one window |
+//! | `<prefix>rl:acct:{<sub>}:<route>:<window>` | `INCR`, `EXPIRE`: requests of one person on one route in one window (ADR-0077) |
+//! | `<prefix>ws:key:{<sub>}:<kid hex>` | a sorted set: the key's open WebSocket connections, member the connection id, score the lease's end |
+//! | `<prefix>ws:sub:{<sub>}` | the same for all of the person's connections |
+//!
+//! The braces are Redis hash tags: only the text inside decides the slot. A lookup is one pipelined round trip (`GET` and
+//! `EXISTS`, both of one `kid`), a claim is one (`SET NX EX`, two `EXISTS` and the key's counter, all of one person), an address
+//! count is one (`INCR` and `EXPIRE` of one bucket), so each pipeline stays in one slot on a cluster. A WebSocket ticket's claim is
+//! one script ([`OPEN`]) over the same keys and the two connection sets, all in the person's slot, so the caps hold when two
+//! replicas race. A counter's name holds its
+//! window, so a window needs no reset and a counter that outlives its window is only garbage the `EXPIRE` collects (twice the
+//! window's length, so a replica whose clock runs a little behind still finds its key). Each call has a response timeout; a store that does not answer is [`StoreError`] and the edge refuses with 503.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
+
+use crate::error::StoreError;
+use crate::ports::{
+    Claim, CredentialStore, KeyHit, Lease, Lookup, Opened, RateStore, ReplayStore, Seat,
+    TicketClaim, Window,
+};
+
+/// A WebSocket ticket's claim and its seat, atomic (ADR-0068, amended 2026-12-02). Keys: the replay claim, the person's
+/// denial, the key's denial, the key's request counter, the key's connection set, the person's connection set. Arguments:
+/// the claim's TTL, the counter's TTL, now, the lease's end, the sets' TTL, the key's request limit, the two caps, the
+/// connection id. It drops the ended leases, counts, and writes the claim and the seat only when every check passes, so a
+/// refused ticket is not spent. Answers `[fresh, sub denied, kid denied, key hits, key connections, person connections,
+/// admitted]`.
+pub const OPEN: &str = r"
+local fresh = redis.call('EXISTS', KEYS[1]) == 0
+local sub_denied = redis.call('EXISTS', KEYS[2])
+local kid_denied = redis.call('EXISTS', KEYS[3])
+local hits = redis.call('INCR', KEYS[4])
+redis.call('EXPIRE', KEYS[4], ARGV[2])
+redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', ARGV[3])
+redis.call('ZREMRANGEBYSCORE', KEYS[6], '-inf', ARGV[3])
+local on_key = redis.call('ZCARD', KEYS[5])
+local on_sub = redis.call('ZCARD', KEYS[6])
+local admitted = 0
+if fresh and sub_denied == 0 and kid_denied == 0 and hits <= tonumber(ARGV[6])
+    and on_key < tonumber(ARGV[7]) and on_sub < tonumber(ARGV[8]) then
+  redis.call('SET', KEYS[1], 1, 'EX', ARGV[1])
+  redis.call('ZADD', KEYS[5], ARGV[4], ARGV[9])
+  redis.call('ZADD', KEYS[6], ARGV[4], ARGV[9])
+  redis.call('EXPIRE', KEYS[5], ARGV[5])
+  redis.call('EXPIRE', KEYS[6], ARGV[5])
+  admitted = 1
+end
+return {fresh and 1 or 0, sub_denied, kid_denied, hits, on_key, on_sub, admitted}
+";
+
+#[derive(Clone)]
+enum Conn {
+    Single(ConnectionManager),
+    Cluster(redis::cluster_async::ClusterConnection),
+}
+
+/// The Redis store.
+#[derive(Clone)]
+pub struct RedisStore {
+    conn: Conn,
+    prefix: String,
+    open: redis::Script,
+}
+
+impl RedisStore {
+    /// Connect. `timeout` bounds the connection and every answer. `ca_pem` is the CA of a `rediss://` server under a private
+    /// CA. `cluster`: the URL is a seed node of a Redis cluster.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the first connection cannot be made.
+    pub async fn connect(
+        url: &str,
+        prefix: &str,
+        timeout: Duration,
+        ca_pem: Option<Vec<u8>>,
+        cluster: bool,
+    ) -> Result<Self, StoreError> {
+        let certs = ca_pem.map(|root_cert| redis::TlsCertificates {
+            client_tls: None,
+            root_cert: Some(root_cert),
+        });
+        let conn = if cluster {
+            let mut builder = redis::cluster::ClusterClientBuilder::new(vec![url.to_owned()])
+                .connection_timeout(timeout)
+                .response_timeout(timeout);
+            if let Some(certs) = certs {
+                builder = builder.certs(certs);
+            }
+            let client = builder.build().map_err(|_| StoreError)?;
+            Conn::Cluster(
+                tokio::time::timeout(timeout * 3, client.get_async_connection())
+                    .await
+                    .map_err(|_| StoreError)?
+                    .map_err(|_| StoreError)?,
+            )
+        } else {
+            let client = match certs {
+                None => redis::Client::open(url),
+                Some(certs) => redis::Client::build_with_tls(url, certs),
+            }
+            .map_err(|_| StoreError)?;
+            let config = ConnectionManagerConfig::new()
+                .set_connection_timeout(Some(timeout))
+                .set_response_timeout(Some(timeout));
+            // the manager retries with a back-off of its own; the start does not wait for it
+            Conn::Single(
+                tokio::time::timeout(
+                    timeout * 3,
+                    client.get_connection_manager_with_config(config),
+                )
+                .await
+                .map_err(|_| StoreError)?
+                .map_err(|_| StoreError)?,
+            )
+        };
+        Ok(Self {
+            conn,
+            prefix: prefix.to_owned(),
+            open: redis::Script::new(OPEN),
+        })
+    }
+
+    /// `<prefix>cert:{<kid hex>}`.
+    #[must_use]
+    pub fn cert_key(&self, kid: &[u8]) -> String {
+        format!("{}cert:{{{}}}", self.prefix, hex::encode(kid))
+    }
+
+    /// `<prefix>deny:{<sub>}:kid:<kid hex>`: a key's revocation, in the person's slot, with their claims and counters.
+    #[must_use]
+    pub fn deny_kid_key(&self, sub: &str, kid: &[u8]) -> String {
+        format!("{}deny:{{{sub}}}:kid:{}", self.prefix, hex::encode(kid))
+    }
+
+    /// `<prefix>deny:sub:{<sub>}`.
+    #[must_use]
+    pub fn deny_sub_key(&self, sub: &str) -> String {
+        format!("{}deny:sub:{{{sub}}}", self.prefix)
+    }
+
+    /// `<prefix>replay:{<sub>}:<id hex>`: in the person's slot, with their denial.
+    #[must_use]
+    pub fn replay_key(&self, id: &[u8], sub: &str) -> String {
+        format!("{}replay:{{{sub}}}:{}", self.prefix, hex::encode(id))
+    }
+
+    /// `<prefix>rl:key:{<sub>}:<kid hex>:<window>`: in the person's slot, with their claims.
+    #[must_use]
+    pub fn key_rate_key(&self, sub: &str, kid: &[u8], window: Window) -> String {
+        format!(
+            "{}rl:key:{{{sub}}}:{}:{}",
+            self.prefix,
+            hex::encode(kid),
+            window.index
+        )
+    }
+
+    /// `<prefix>rl:addr:{<bucket>}:<window>`.
+    #[must_use]
+    pub fn address_rate_key(&self, bucket: &str, window: Window) -> String {
+        format!("{}rl:addr:{{{bucket}}}:{}", self.prefix, window.index)
+    }
+
+    /// `<prefix>rl:acct:{<sub>}:<route>:<window>`: one person's requests on one route, in the person's slot.
+    #[must_use]
+    pub fn account_rate_key(&self, sub: &str, route: &str, window: Window) -> String {
+        format!("{}rl:acct:{{{sub}}}:{route}:{}", self.prefix, window.index)
+    }
+
+    /// `<prefix>ws:key:{<sub>}:<kid hex>`: the key's open WebSocket connections, in the person's slot.
+    #[must_use]
+    pub fn key_connections_key(&self, sub: &str, kid: &[u8]) -> String {
+        format!("{}ws:key:{{{sub}}}:{}", self.prefix, hex::encode(kid))
+    }
+
+    /// `<prefix>ws:sub:{<sub>}`: all of the person's open WebSocket connections.
+    #[must_use]
+    pub fn account_connections_key(&self, sub: &str) -> String {
+        format!("{}ws:sub:{{{sub}}}", self.prefix)
+    }
+
+    /// Run one command, for a test or a provisioning tool that writes the records.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn command<T: redis::FromRedisValue>(
+        &self,
+        cmd: &redis::Cmd,
+    ) -> Result<T, StoreError> {
+        match &self.conn {
+            Conn::Single(c) => cmd.query_async(&mut c.clone()).await,
+            Conn::Cluster(c) => cmd.query_async(&mut c.clone()).await,
+        }
+        .map_err(|_| StoreError)
+    }
+
+    async fn pipeline<T: redis::FromRedisValue>(
+        &self,
+        pipe: &redis::Pipeline,
+    ) -> Result<T, StoreError> {
+        match &self.conn {
+            Conn::Single(c) => pipe.query_async(&mut c.clone()).await,
+            Conn::Cluster(c) => pipe.query_async(&mut c.clone()).await,
+        }
+        .map_err(|_| StoreError)
+    }
+
+    async fn script<T: redis::FromRedisValue>(
+        &self,
+        invocation: &redis::ScriptInvocation<'_>,
+    ) -> Result<T, StoreError> {
+        match &self.conn {
+            Conn::Single(c) => invocation.invoke_async(&mut c.clone()).await,
+            Conn::Cluster(c) => invocation.invoke_async(&mut c.clone()).await,
+        }
+        .map_err(|_| StoreError)
+    }
+}
+
+/// How long the connection sets live after their last write: twice a lease, so every seat in them ends first, even one
+/// written by a replica whose clock runs a little ahead.
+fn sets_ttl(lease: Lease) -> u64 {
+    lease.secs.max(1).saturating_mul(2)
+}
+
+#[async_trait]
+impl CredentialStore for RedisStore {
+    async fn lookup(&self, kid: &[u8]) -> Result<Lookup, StoreError> {
+        let mut get = redis::cmd("GET");
+        get.arg(self.cert_key(kid));
+        let sealed: Option<Vec<u8>> = self.command(&get).await?;
+        Ok(Lookup { sealed })
+    }
+
+    async fn ping(&self) -> Result<(), StoreError> {
+        self.command::<String>(&redis::cmd("PING"))
+            .await
+            .map(|_| ())
+    }
+}
+
+#[async_trait]
+impl ReplayStore for RedisStore {
+    async fn claim(
+        &self,
+        id: &[u8],
+        ttl: Duration,
+        sub: &str,
+        key: KeyHit<'_>,
+    ) -> Result<Claim, StoreError> {
+        let rate = self.key_rate_key(sub, key.kid, key.window);
+        let mut pipe = redis::pipe();
+        pipe.cmd("SET")
+            .arg(self.replay_key(id, sub))
+            .arg(1)
+            .arg("NX")
+            .arg("EX")
+            .arg(ttl.as_secs().max(1))
+            .cmd("EXISTS")
+            .arg(self.deny_sub_key(sub))
+            .cmd("EXISTS")
+            .arg(self.deny_kid_key(sub, key.kid))
+            .cmd("INCR")
+            .arg(&rate)
+            .cmd("EXPIRE")
+            .arg(&rate)
+            .arg(key.window.secs.saturating_mul(2));
+        let (set, sub_denied, kid_denied, hits, _): (Option<String>, bool, bool, u64, i64) =
+            self.pipeline(&pipe).await?;
+        Ok(Claim {
+            fresh: set.is_some(),
+            sub_denied,
+            kid_denied,
+            key_hits: hits,
+        })
+    }
+
+    async fn denied(&self, sub: &str, kid: &[u8]) -> Result<bool, StoreError> {
+        let mut pipe = redis::pipe();
+        pipe.cmd("EXISTS")
+            .arg(self.deny_sub_key(sub))
+            .cmd("EXISTS")
+            .arg(self.deny_kid_key(sub, kid));
+        let (sub_denied, kid_denied): (bool, bool) = self.pipeline(&pipe).await?;
+        Ok(sub_denied || kid_denied)
+    }
+
+    async fn claim_connection(&self, t: TicketClaim<'_>) -> Result<Opened, StoreError> {
+        let (sub, kid) = (t.seat.sub, t.seat.kid);
+        let mut invocation = self.open.prepare_invoke();
+        invocation
+            .key(self.replay_key(t.id, sub))
+            .key(self.deny_sub_key(sub))
+            .key(self.deny_kid_key(sub, kid))
+            .key(self.key_rate_key(sub, kid, t.window))
+            .key(self.key_connections_key(sub, kid))
+            .key(self.account_connections_key(sub))
+            .arg(t.ttl.as_secs().max(1))
+            .arg(t.window.secs.saturating_mul(2))
+            .arg(t.lease.now)
+            .arg(t.lease.until)
+            .arg(sets_ttl(t.lease))
+            .arg(t.caps.key_requests)
+            .arg(t.caps.key_connections)
+            .arg(t.caps.account_connections)
+            .arg(hex::encode(t.seat.connection));
+        let (fresh, sub_denied, kid_denied, hits, on_key, on_sub, admitted): (
+            bool,
+            bool,
+            bool,
+            u64,
+            u64,
+            u64,
+            bool,
+        ) = self.script(&invocation).await?;
+        Ok(Opened {
+            claim: Claim {
+                fresh,
+                sub_denied,
+                kid_denied,
+                key_hits: hits,
+            },
+            key_connections: on_key,
+            account_connections: on_sub,
+            admitted,
+        })
+    }
+
+    async fn renew_connection(&self, seat: Seat<'_>, lease: Lease) -> Result<bool, StoreError> {
+        let member = hex::encode(seat.connection);
+        let (on_key, on_sub) = (
+            self.key_connections_key(seat.sub, seat.kid),
+            self.account_connections_key(seat.sub),
+        );
+        let mut pipe = redis::pipe();
+        pipe.cmd("EXISTS")
+            .arg(self.deny_sub_key(seat.sub))
+            .cmd("EXISTS")
+            .arg(self.deny_kid_key(seat.sub, seat.kid));
+        for set in [&on_key, &on_sub] {
+            // drop the ended leases first, so XX cannot bring back a seat whose lease ended in a set no claim has swept yet
+            pipe.cmd("ZREMRANGEBYSCORE")
+                .arg(set)
+                .arg("-inf")
+                .arg(lease.now)
+                .ignore();
+            // XX: a seat that is gone (its lease ended while Redis did not answer) is not taken again past the cap
+            pipe.cmd("ZADD")
+                .arg(set)
+                .arg("XX")
+                .arg(lease.until)
+                .arg(&member)
+                .ignore()
+                .cmd("EXPIRE")
+                .arg(set)
+                .arg(sets_ttl(lease))
+                .ignore();
+        }
+        let (sub_denied, kid_denied): (bool, bool) = self.pipeline(&pipe).await?;
+        Ok(sub_denied || kid_denied)
+    }
+
+    async fn release_connection(&self, seat: Seat<'_>) -> Result<(), StoreError> {
+        let member = hex::encode(seat.connection);
+        let mut pipe = redis::pipe();
+        pipe.cmd("ZREM")
+            .arg(self.key_connections_key(seat.sub, seat.kid))
+            .arg(&member)
+            .ignore()
+            .cmd("ZREM")
+            .arg(self.account_connections_key(seat.sub))
+            .arg(&member)
+            .ignore();
+        self.pipeline::<()>(&pipe).await
+    }
+}
+
+#[async_trait]
+impl RateStore for RedisStore {
+    async fn hit_address(&self, bucket: &str, window: Window) -> Result<u64, StoreError> {
+        let rate = self.address_rate_key(bucket, window);
+        let mut pipe = redis::pipe();
+        pipe.cmd("INCR")
+            .arg(&rate)
+            .cmd("EXPIRE")
+            .arg(&rate)
+            .arg(window.secs.saturating_mul(2));
+        let (hits, _): (u64, i64) = self.pipeline(&pipe).await?;
+        Ok(hits)
+    }
+
+    async fn hit_account(&self, sub: &str, route: &str, window: Window) -> Result<u64, StoreError> {
+        let rate = self.account_rate_key(sub, route, window);
+        let mut pipe = redis::pipe();
+        pipe.cmd("INCR")
+            .arg(&rate)
+            .cmd("EXPIRE")
+            .arg(&rate)
+            .arg(window.secs.saturating_mul(2));
+        let (hits, _): (u64, i64) = self.pipeline(&pipe).await?;
+        Ok(hits)
+    }
+}

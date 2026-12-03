@@ -1,0 +1,206 @@
+//! Fakes for the ports, for this crate's tests and for the next slices'. Nothing here is used in a
+//! release build's request path.
+
+use async_trait::async_trait;
+use tokio::sync::Mutex;
+
+use crate::budget::{BudgetDecision, BudgetSource, BudgetUnavailable};
+use crate::identity::Caller;
+use crate::usage::{UsageError, UsageEvent, UsageSink};
+
+/// A usage sink that keeps what it is given.
+#[derive(Debug, Default)]
+pub struct MemoryUsageSink {
+    events: Mutex<Vec<UsageEvent>>,
+}
+
+impl MemoryUsageSink {
+    /// What has been recorded so far.
+    pub async fn events(&self) -> Vec<UsageEvent> {
+        self.events.lock().await.clone()
+    }
+
+    /// Wait (up to two seconds) until `count` events are in, then return them. The gateway records
+    /// from a task after the answer, so a test must wait for it.
+    pub async fn wait_for(&self, count: usize) -> Vec<UsageEvent> {
+        for _ in 0..200 {
+            let events = self.events().await;
+            if events.len() >= count {
+                return events;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.events().await
+    }
+}
+
+#[async_trait]
+impl UsageSink for MemoryUsageSink {
+    async fn record(&self, event: UsageEvent) -> Result<(), UsageError> {
+        self.events.lock().await.push(event);
+        Ok(())
+    }
+}
+
+/// A usage sink that always fails: a test of what the gateway does when the sink is down.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FailingUsageSink;
+
+#[async_trait]
+impl UsageSink for FailingUsageSink {
+    async fn record(&self, _event: UsageEvent) -> Result<(), UsageError> {
+        Err(UsageError::Unavailable)
+    }
+}
+
+/// A budget source with one fixed answer.
+#[derive(Clone, Copy, Debug)]
+pub struct FixedBudget(pub Result<BudgetDecision, BudgetUnavailable>);
+
+#[async_trait]
+impl BudgetSource for FixedBudget {
+    async fn check(&self, _caller: &Caller) -> Result<BudgetDecision, BudgetUnavailable> {
+        self.0
+    }
+}
+
+/// What [`FakeOpenBilling`] answers to `getAllowed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AllowedScript {
+    /// `allowed: true`.
+    Allowed,
+    /// `allowed: false`, refused by this check (`balance`, `debt_limit`, `member_cap`).
+    Refused(&'static str),
+    /// This HTTP status, with openbilling's error shape.
+    Status(u16),
+    /// openbilling's refusal of an owner with no account to choose a currency from: a 422 `unknown_account`.
+    NoAccount,
+    /// This body, as it is, with a 200: an answer that does not read as a verdict.
+    Raw(&'static str),
+    /// A verdict of `allowed: true`, after this many milliseconds.
+    SlowAllowed(u64),
+}
+
+/// One `getAllowed` request the fake saw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedRequest {
+    /// The `Authorization` header.
+    pub authorization: Option<String>,
+    /// The `x-account-id` header: the owner, to a headers-mode openbilling.
+    pub account_id: Option<String>,
+    /// The `x-edge-sub` header: the person acting, to a headers-mode openbilling.
+    pub edge_sub: Option<String>,
+    /// The JSON body.
+    pub body: serde_json::Value,
+}
+
+/// A stand-in of openbilling's HTTP surface for the balance check: `POST /v1/$procs/getAllowed` answered as scripted, in the
+/// shape of openbilling's `AllowedRow` (openbilling-sdk 0.12.0's schema; amounts are decimal strings). It applies no rule
+/// and checks no header. Any other path is a 404.
+pub struct FakeOpenBilling {
+    /// Its root URL, for `adam_billing::Settings::new`.
+    pub url: String,
+    script: std::sync::Arc<Mutex<AllowedScript>>,
+    seen: std::sync::Arc<Mutex<Vec<AllowedRequest>>>,
+}
+
+impl FakeOpenBilling {
+    /// Serve on a loopback port, answering `script`.
+    ///
+    /// # Panics
+    /// When no loopback port can be bound (a test machine fault).
+    pub async fn start(script: AllowedScript) -> Self {
+        use axum::extract::State;
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse as _;
+
+        type Shared = (
+            std::sync::Arc<Mutex<AllowedScript>>,
+            std::sync::Arc<Mutex<Vec<AllowedRequest>>>,
+        );
+
+        async fn get_allowed(
+            State((script, seen)): State<Shared>,
+            headers: HeaderMap,
+            body: bytes::Bytes,
+        ) -> axum::response::Response {
+            let header = |name: &str| {
+                headers
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
+            };
+            seen.lock().await.push(AllowedRequest {
+                authorization: header("authorization"),
+                account_id: header("x-account-id"),
+                edge_sub: header("x-edge-sub"),
+                body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+            });
+            let row = |allowed: bool, refused: Option<&str>| {
+                serde_json::json!({
+                    "allowed": allowed, "refused": refused,
+                    "balanceMicros": "0", "availableMicros": "0", "debtMicros": "0", "debtLimitMicros": null,
+                    "pastLimit": false, "memberSpentMicros": "0", "memberCapMicros": null,
+                    "memberRemainingMicros": null, "currency": "EXA", "accountId": null
+                })
+            };
+            let script = script.lock().await.clone();
+            match script {
+                AllowedScript::Allowed => axum::Json(row(true, None)).into_response(),
+                AllowedScript::Refused(check) => {
+                    axum::Json(row(false, Some(check))).into_response()
+                }
+                AllowedScript::Status(status) => (
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    axum::Json(serde_json::json!({"message": "unavailable: the stand-in says so"})),
+                )
+                    .into_response(),
+                AllowedScript::NoAccount => (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    axum::Json(
+                        serde_json::json!({"code": "VALIDATION", "message": "unknown_account: the owner has no account"}),
+                    ),
+                )
+                    .into_response(),
+                AllowedScript::Raw(text) => (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    text,
+                )
+                    .into_response(),
+                AllowedScript::SlowAllowed(ms) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    axum::Json(row(true, None)).into_response()
+                }
+            }
+        }
+
+        let script = std::sync::Arc::new(Mutex::new(script));
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .route("/v1/$procs/getAllowed", axum::routing::post(get_allowed))
+            .with_state((script.clone(), seen.clone()));
+        #[allow(clippy::expect_used)]
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        #[allow(clippy::expect_used)]
+        let url = format!(
+            "http://{}",
+            listener.local_addr().expect("the bound address")
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self { url, script, seen }
+    }
+
+    /// What it answers from now on.
+    pub async fn answer(&self, script: AllowedScript) {
+        *self.script.lock().await = script;
+    }
+
+    /// Every `getAllowed` request so far.
+    pub async fn seen(&self) -> Vec<AllowedRequest> {
+        self.seen.lock().await.clone()
+    }
+}

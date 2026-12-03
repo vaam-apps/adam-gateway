@@ -1,0 +1,28 @@
+{
+  "about": "Vectors of the compact answer stream (ADR-0058, application/cbor-seq, Another-Stream: llm/1). Each hex string was computed by hand from RFC 8949, not by the encoder. `item` names the item; a decoder must read `hex` back to it, and an encoder must write exactly `hex`.",
+  "items": [
+    {"name": "header", "item": {"kind": "header", "id": "r1", "model": "m", "created": 5}, "hex": "8201a30062723101616d0205"},
+    {"name": "header without created", "item": {"kind": "header", "id": "r1", "model": "m"}, "hex": "8201a20062723101616d"},
+    {"name": "text", "item": {"kind": "text", "text": "Hi"}, "hex": "624869"},
+    {"name": "text with a multi-byte character", "item": {"kind": "text", "text": "é"}, "hex": "62c3a9"},
+    {"name": "empty text", "item": {"kind": "text", "text": ""}, "hex": "60"},
+    {"name": "trailer", "item": {"kind": "trailer", "stop": 0, "input": 7, "output": 3}, "hex": "8202a3000001070203"},
+    {"name": "trailer with cached and reasoning counts, stopped by length", "item": {"kind": "trailer", "stop": 1, "input": 7, "output": 3, "cached": 4, "reasoning": 1}, "hex": "8202a500010107020303040401"},
+    {"name": "reasoning", "item": {"kind": "reasoning", "text": "ab"}, "hex": "8203626162"},
+    {"name": "tool call", "item": {"kind": "tool_call", "call_id": "c1", "name": "f", "arguments": "{}"}, "hex": "8204a30062633101616602627b7d"},
+    {"name": "error, retryable", "item": {"kind": "error", "class": 1, "retryable": true, "message": "x"}, "hex": "8205a3000101f5026178"},
+    {"name": "error, not retryable", "item": {"kind": "error", "class": 0, "retryable": false, "message": "x"}, "hex": "8205a3000001f4026178"},
+    {"name": "keep-alive", "item": {"kind": "keep_alive"}, "hex": "8106"}
+  ],
+  "unknown": [
+    {"name": "an array of an unknown kind is skipped", "hex": "820a01", "kind": 10},
+    {"name": "a reserved kind 0 is skipped", "hex": "820060", "kind": 0}
+  ],
+  "refused": [
+    {"name": "an indefinite-length text", "hex": "7f6141ff"},
+    {"name": "a byte that is not text, array or map at the top", "hex": "01"},
+    {"name": "text that is not UTF-8", "hex": "61ff"},
+    {"name": "a map whose value is a break code, so its last pair does not complete", "hex": "8201a100ff"},
+    {"name": "a map with an indefinite length, which would hide an unpaired key", "hex": "8201bf0001ff"}
+  ]
+}

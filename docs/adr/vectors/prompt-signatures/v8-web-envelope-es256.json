@@ -1,0 +1,40 @@
+{
+  "test_only": true,
+  "vector": "V8",
+  "description": "The web signs (owner, 2026-11-25 row 29): the browser is a device of kind `web`. Its prompt certificate `person-web` has the one URI SAN urn:another:person:<sub>:web:<device>, a P-256 key (ES256 only: the certificate of a web device with another key is refused as `bad_chain`, see WN1) and 7 days of life. The envelope is the cloud path's, `aud` the app-facing origin, with a statement whose `azp` is `another-web`. ECDSA is randomized in general: verify it, never compare its bytes.",
+  "key": {
+    "kid": "MAg",
+    "certificate": "person-web (V1)",
+    "owner": "test-person-alice",
+    "kind": "web",
+    "device": "dev-test-web",
+    "alg": "ES256",
+    "jwk": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "tgPtxdvrXDN_gOtIMOoa4uYRPUOJGxIwIg9m5udUiek",
+      "y": "y5yrCBr-On16lJyeNgO8xlwyGT8iyG8oOmTXgtrNqzo"
+    }
+  },
+  "content": [
+    {
+      "type": "text",
+      "text": "Bonjour, ça va ? Résume le fil « projet » 🙂"
+    },
+    {
+      "type": "text",
+      "text": "日本語の部分もあります。"
+    }
+  ],
+  "p_members": {
+    "agent": "adam",
+    "content_sha256": "Pnd6eq0pPEk6UX6jE4dCmkBqlA6U1S5IKBUpDeyhC_8",
+    "msg": "msg-test-0008",
+    "props_sha256": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+    "thread": "thread-test-0001"
+  },
+  "protected_header_jcs": "{\"alg\":\"ES256\",\"kid\":\"MAg\"}",
+  "payload_jcs": "{\"aud\":\"https://api.test.invalid\",\"iat\":1794999995,\"nonce\":\"gIGCg4SFhoeIiYqLjI2Ojw\",\"p\":\"HPezktI2l3Sfa_Zvkar2gWYxyBPZ_FQHGdzxvQGPVCI\"}",
+  "envelope": "eyJhbGciOiJFUzI1NiIsImtpZCI6Ik1BZyJ9.eyJhdWQiOiJodHRwczovL2FwaS50ZXN0LmludmFsaWQiLCJpYXQiOjE3OTQ5OTk5OTUsIm5vbmNlIjoiZ0lHQ2c0U0Zob2VJaVlxTGpJMk9qdyIsInAiOiJIUGV6a3RJMmwzU2ZhX1p2a2FyMmdXWXh5QlBaX0ZRSEdkenh2UUdQVkNJIn0.K5qJQpieEf2Qqk1z5znawoXaXGo_1lUVbuP3U3s8x1PNByN8Y6YOdjjk9WfprZO6k1Zho9D1DvxTX95G2hsdqA",
+  "statement": "eyJhbGciOiJFZERTQSIsImtpZCI6IkVBRSJ9.eyJhMmEiOnsiY29udGV4dElkIjoiY3R4LXRlc3QtMDAwMSIsIm1lc3NhZ2VJZCI6ImEyYS1tc2ctdGVzdC0wMDA4In0sImFnZW50IjoiY29kZXIiLCJhdWQiOiJodHRwczovL21vZGVscy50ZXN0LmludmFsaWQiLCJhenAiOiJhbm90aGVyLXdlYiIsImNvbnRlbnRfc2hhMjU2IjoiSDU4eFQzd1ZVUkFJNHN0aEJBUW0yZ21qMnVicDRpWWtxamdqLUZWMk54cyIsImVudl9zaGEyNTYiOiJ2bzlKYnFtOUtlXzVKdENoWFF4OE5hQk1kLWRzN1dQSVFMS2hnbmlfeWJnIiwiaWF0IjoxNzk1MDAwMDAwLCJqdGkiOiJDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBIiwic3JjIjoiY2hhdCIsInN1YiI6InRlc3QtcGVyc29uLWFsaWNlIiwidGhyZWFkIjoidGhyZWFkLXRlc3QtMDAwMSJ9.-ofKgpWi4w_kkUG8sXI1pkCZIR4FCBRXquHXuG41Z1HdCXRDy2j3wX3gEDpZCL3GTI4RSLyl4_YL7VA1eWfQBg"
+}

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "include-component-in-tag": true,
+  "plugins": [
+    {
+      "type": "cargo-workspace",
+      "merge": false
+    }
+  ],
+  "changelog-sections": [
+    { "type": "feat", "section": "Features" },
+    { "type": "fix", "section": "Bug Fixes" },
+    { "type": "perf", "section": "Performance Improvements" },
+    { "type": "revert", "section": "Reverts" },
+    { "type": "refactor", "section": "Code Refactoring" },
+    { "type": "ci", "section": "Continuous Integration" },
+    { "type": "build", "section": "Build System" },
+    { "type": "docs", "section": "Documentation" },
+    { "type": "chore", "section": "Miscellaneous", "hidden": true },
+    { "type": "test", "section": "Tests", "hidden": true },
+    { "type": "style", "section": "Styles", "hidden": true }
+  ],
+  "packages": {
+    "crates/adam-gateway": {
+      "package-name": "adam-gateway",
+      "release-type": "rust",
+      "component": "adam-gateway",
+      "extra-files": [
+        { "type": "generic", "path": "/charts/adam-gateway/Chart.yaml" },
+        { "type": "generic", "path": "/charts/adam-gateway/values.yaml" }
+      ]
+    }
+  }
+}

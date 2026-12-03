@@ -1,0 +1,61 @@
+{{- /*
+  adam-gateway takes the account from the edge's stamp (x-edge-verified and the account header) and authenticates nobody (ADR-0058): whoever reaches its port spends anyone's credit.
+  Who reaches the port is the whole trust (ADR-0075: "trust the CNI"), so the NetworkPolicy is not optional (ADR-0026).
+  The chart refuses to render unless:
+    - networkpolicies.main is enabled and has ingress rules;
+    - every rule has a `from` whose peers each name pods (a non-empty podSelector, with a namespaceSelector for another
+      namespace), never a namespace, an address range or an empty peer alone, and lists its ports;
+    - at least one rule admits the port that trusts the stamp (`api`, 3010);
+  and it refuses any ingress or Gateway route of its own: the callers come through the edge, the BFF or the named
+  services, and a public route is the deployment's HTTPRoute, limited to the paths that read no stamp.
+*/ -}}
+{{- $policy := .Values.networkpolicies | default dict -}}
+{{- $np := get $policy "main" | default dict -}}
+{{- if not (get $np "enabled") -}}
+  {{- fail "adam-gateway requires networkpolicies.main.enabled=true: it trusts the edge's stamp, so only the named callers may reach it (ADR-0026, ADR-0075)" -}}
+{{- end -}}
+{{- $rules := get $np "rules" | default dict -}}
+{{- if not (get $rules "ingress") -}}
+  {{- fail "networkpolicies.main.rules.ingress must name the callers; an empty list would admit every pod (ADR-0026)" -}}
+{{- end -}}
+{{- $admitted := false -}}
+{{- range $i, $rule := (get $rules "ingress") -}}
+  {{- $from := get $rule "from" -}}
+  {{- if not $from -}}
+    {{- fail (printf "networkpolicies.main.rules.ingress[%d] has no `from`: a rule with only ports (or nothing) admits every pod (ADR-0026)" $i) -}}
+  {{- end -}}
+  {{- range $j, $peer := $from -}}
+    {{- if not $peer -}}
+      {{- fail (printf "networkpolicies.main.rules.ingress[%d].from[%d] is empty: an empty peer admits every pod (ADR-0026)" $i $j) -}}
+    {{- end -}}
+    {{- $ps := get $peer "podSelector" | default dict -}}
+    {{- if not (or (get $ps "matchLabels") (get $ps "matchExpressions")) -}}
+      {{- fail (printf "networkpolicies.main.rules.ingress[%d].from[%d] names no pods: a peer must carry a non-empty podSelector (with a namespaceSelector for another namespace), never a namespace or an address range alone (ADR-0026)" $i $j) -}}
+    {{- end -}}
+    {{- if hasKey $peer "ipBlock" -}}
+      {{- fail (printf "networkpolicies.main.rules.ingress[%d].from[%d] has an ipBlock: callers are named by their pods (ADR-0026)" $i $j) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $ports := get $rule "ports" -}}
+  {{- if not $ports -}}
+    {{- fail (printf "networkpolicies.main.rules.ingress[%d] lists no ports: it would admit its callers to every port (ADR-0026)" $i) -}}
+  {{- end -}}
+  {{- range $ports -}}
+    {{- if or (eq (toString .port) "api") (eq (toString .port) "3010") -}}
+      {{- $admitted = true -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if not $admitted -}}
+  {{- fail "networkpolicies.main.rules.ingress admits nobody to the port that trusts the stamp (`api`, 3010): name its callers there (ADR-0075)" -}}
+{{- end -}}
+{{- $ingress := .Values.ingress | default dict -}}
+{{- range $name, $route := $ingress -}}
+  {{- /* bjw-s enables an ingress unless it says `enabled: false`, so absence is refused too. */ -}}
+  {{- if or (not (hasKey $route "enabled")) (get $route "enabled") -}}
+    {{- fail (printf "ingress.%s is not explicitly disabled: adam-gateway trusts a stamp, so no route of its own may reach it (ADR-0075)" $name) -}}
+  {{- end -}}
+{{- end -}}
+{{- if .Values.route -}}
+  {{- fail "route is set: adam-gateway trusts a stamp, so no route of its own may reach it (ADR-0075)" -}}
+{{- end -}}

@@ -1,0 +1,118 @@
+{
+ "test_only": true,
+ "description": "The bytes of the prompt envelope's `p` (ADR-0034, amended 2026-11-30, \"the bytes of p\"). p is the SHA-256 of the deterministic CBOR array [agent, content_sha256, msg, props_sha256, thread]: agent, msg and thread are text strings; the two hashes are 32-byte byte strings. Each hash is the SHA-256 of the RFC 8785 (JCS) form of the chat request's JSON as it arrived. All hashes and `cbor` are in hex.",
+ "order": [
+  "agent",
+  "content_sha256",
+  "msg",
+  "props_sha256",
+  "thread"
+ ],
+ "cases": [
+  {
+   "id": "plain",
+   "description": "A string content and props of integers and strings.",
+   "agent": "adam",
+   "msg": "msg-test-0001",
+   "thread": "thread-test-0001",
+   "content": "Summarise the open pull requests of the example repository.",
+   "forwardedProps": {
+    "vymalo": {
+     "model": "test-model",
+     "reasoning": "medium"
+    },
+    "maxTurns": 12
+   },
+   "content_jcs": "\"Summarise the open pull requests of the example repository.\"",
+   "props_jcs": "{\"maxTurns\":12,\"vymalo\":{\"model\":\"test-model\",\"reasoning\":\"medium\"}}",
+   "content_sha256": "2bcae990f81b87bc4a1440371a5b3be8c36a3ef35078aa753a72d6520083363e",
+   "props_sha256": "77e20fbb87abb03cb2e3262fe9a9e23a641c11a39e2d8e1f5b7ab675fc0c080f",
+   "cbor": "85646164616d58202bcae990f81b87bc4a1440371a5b3be8c36a3ef35078aa753a72d6520083363e6d6d73672d746573742d30303031582077e20fbb87abb03cb2e3262fe9a9e23a641c11a39e2d8e1f5b7ab675fc0c080f707468726561642d746573742d30303031",
+   "p": "1b537112af1062727e02a13223c1af9350aae1b719f661a06da6981b4253072d"
+  },
+  {
+   "id": "float-props",
+   "description": "The same content; props hold a float (0.25) and a negative integer. This is why the two inner hashes stay JSON: the CBOR profile refuses floats.",
+   "agent": "adam",
+   "msg": "msg-test-0002",
+   "thread": "thread-test-0001",
+   "content": "Summarise the open pull requests of the example repository.",
+   "forwardedProps": {
+    "maxTurns": 12,
+    "temperature": 0.25,
+    "limits": {
+     "limit": 1500000,
+     "offset": -3
+    }
+   },
+   "content_jcs": "\"Summarise the open pull requests of the example repository.\"",
+   "props_jcs": "{\"limits\":{\"limit\":1500000,\"offset\":-3},\"maxTurns\":12,\"temperature\":0.25}",
+   "content_sha256": "2bcae990f81b87bc4a1440371a5b3be8c36a3ef35078aa753a72d6520083363e",
+   "props_sha256": "311fedda0132aebf23245af0d59df86f6b6959a7d68fc144fe78f27b13b449cf",
+   "cbor": "85646164616d58202bcae990f81b87bc4a1440371a5b3be8c36a3ef35078aa753a72d6520083363e6d6d73672d746573742d303030325820311fedda0132aebf23245af0d59df86f6b6959a7d68fc144fe78f27b13b449cf707468726561642d746573742d30303031",
+   "p": "b68d28aa2111477a1b44c25c446771375e99513eace63f3cb915378d588f3cb5"
+  },
+  {
+   "id": "empty-props",
+   "description": "No forwardedProps: they hash as {}.",
+   "agent": "adam",
+   "msg": "msg-test-0003",
+   "thread": "thread-test-0001",
+   "content": "Summarise the open pull requests of the example repository.",
+   "forwardedProps": {},
+   "content_jcs": "\"Summarise the open pull requests of the example repository.\"",
+   "props_jcs": "{}",
+   "content_sha256": "2bcae990f81b87bc4a1440371a5b3be8c36a3ef35078aa753a72d6520083363e",
+   "props_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+   "cbor": "85646164616d58202bcae990f81b87bc4a1440371a5b3be8c36a3ef35078aa753a72d6520083363e6d6d73672d746573742d30303033582044136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a707468726561642d746573742d30303031",
+   "p": "db4e2a92b858a9e231ab797ac7b868913105ed6c48598fb4ec13fce3d0e01d17"
+  },
+  {
+   "id": "non-ascii",
+   "description": "Multi-part content with non-ASCII text, and a thread id with non-ASCII letters: CBOR counts the UTF-8 bytes, JCS keeps the characters as they are.",
+   "agent": "adam",
+   "msg": "msg-test-0004",
+   "thread": "fil-\u00e9t\u00e9-0004",
+   "content": [
+    {
+     "type": "text",
+     "text": "Bonjour, \u00e7a va ? R\u00e9sume le fil \u00ab projet \u00bb \ud83d\ude42"
+    },
+    {
+     "type": "text",
+     "text": "\u65e5\u672c\u8a9e\u306e\u90e8\u5206\u3082\u3042\u308a\u307e\u3059\u3002"
+    }
+   ],
+   "forwardedProps": {
+    "temperature": 0.5
+   },
+   "content_jcs": "[{\"text\":\"Bonjour, \u00e7a va ? R\u00e9sume le fil \u00ab projet \u00bb \ud83d\ude42\",\"type\":\"text\"},{\"text\":\"\u65e5\u672c\u8a9e\u306e\u90e8\u5206\u3082\u3042\u308a\u307e\u3059\u3002\",\"type\":\"text\"}]",
+   "props_jcs": "{\"temperature\":0.5}",
+   "content_sha256": "3e777a7aad293c493a517ea31387429a406a940e94d52e482815290deca10bff",
+   "props_sha256": "ef6fd868675eeb00944f6c7e6a9b6ddc2aebd02b110b99d760e38cc6639790fb",
+   "cbor": "85646164616d58203e777a7aad293c493a517ea31387429a406a940e94d52e482815290deca10bff6d6d73672d746573742d303030345820ef6fd868675eeb00944f6c7e6a9b6ddc2aebd02b110b99d760e38cc6639790fb6e66696c2dc3a974c3a92d30303034",
+   "p": "5e2ba340957d0dc548fb883ef9511217baa5a7e7715063c70f1ea77e18b5f7ed"
+  },
+  {
+   "id": "jcs-edges",
+   "description": "JCS edges: a string with a line feed, a tab, a quote and U+0001 (escaped as \\n, \\t, \\\" and \\u0001), an integer above 2^53 (9007199254740993 prints as the double 9007199254740992), 2^53 itself, and member names that sort differently by code point and by UTF-16 code unit.",
+   "agent": "adam",
+   "msg": "msg-test-0005",
+   "thread": "thread-test-0001",
+   "content": "line one\nline two\ttab \"quoted\" \u0001 end",
+   "forwardedProps": {
+    "big": 9007199254740993,
+    "exact": 9007199254740992,
+    "negative": -9007199254740993,
+    "\uff5e": 1,
+    "\ud83d\ude00": 2
+   },
+   "content_jcs": "\"line one\\nline two\\ttab \\\"quoted\\\" \\u0001 end\"",
+   "props_jcs": "{\"big\":9007199254740992,\"exact\":9007199254740992,\"negative\":-9007199254740992,\"\ud83d\ude00\":2,\"\uff5e\":1}",
+   "content_sha256": "9a9c2e9ffc5d41c4cfa23e7cb15b38b91daaf438850bae782734b708622a0f2b",
+   "props_sha256": "fd546f440ab9bbdaedf8f292b075990d5dbded3cc221ba9178a165e6dacb0ccd",
+   "cbor": "85646164616d58209a9c2e9ffc5d41c4cfa23e7cb15b38b91daaf438850bae782734b708622a0f2b6d6d73672d746573742d303030355820fd546f440ab9bbdaedf8f292b075990d5dbded3cc221ba9178a165e6dacb0ccd707468726561642d746573742d30303031",
+   "p": "f289db9452205d3c9be5c831f8a0b054912dc586822f68f34d109e34b248d343"
+  }
+ ]
+}

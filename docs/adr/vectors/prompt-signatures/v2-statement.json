@@ -1,0 +1,29 @@
+{
+  "test_only": true,
+  "vector": "V2",
+  "description": "The orchestrator's prompt statement for V3a: a compact JWS with an attached payload (RFC 8785 canonical JSON), header {alg, kid} (no x5c, no typ), `kid` the orchestrator leaf's serial. Ed25519 is deterministic: these are exact bytes.",
+  "signer_seed_hex": "784ff236d6d2e63675c9b6edfb5f451dab26e764a0135cf5308423f58caa0db3",
+  "kid": "EAE",
+  "protected_header": {
+    "alg": "EdDSA",
+    "kid": "EAE"
+  },
+  "payload": {
+    "a2a": {
+      "contextId": "ctx-test-0001",
+      "messageId": "a2a-msg-test-0001"
+    },
+    "agent": "coder",
+    "aud": "https://models.test.invalid",
+    "azp": "another-direct",
+    "content_sha256": "JxGPjXYg4m-m6Js13GQLI0YjIJBqyrCWpKwXl6pRhGg",
+    "env_sha256": "lwy6zy4E_hsBjf7Th9dYGVYPJ16FeNQ9o3jzW0PoQBk",
+    "iat": 1795000000,
+    "jti": "AQEBAQEBAQEBAQEBAQEBAQ",
+    "src": "chat",
+    "sub": "test-person-alice",
+    "thread": "thread-test-0001"
+  },
+  "payload_jcs": "{\"a2a\":{\"contextId\":\"ctx-test-0001\",\"messageId\":\"a2a-msg-test-0001\"},\"agent\":\"coder\",\"aud\":\"https://models.test.invalid\",\"azp\":\"another-direct\",\"content_sha256\":\"JxGPjXYg4m-m6Js13GQLI0YjIJBqyrCWpKwXl6pRhGg\",\"env_sha256\":\"lwy6zy4E_hsBjf7Th9dYGVYPJ16FeNQ9o3jzW0PoQBk\",\"iat\":1795000000,\"jti\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"src\":\"chat\",\"sub\":\"test-person-alice\",\"thread\":\"thread-test-0001\"}",
+  "statement": "eyJhbGciOiJFZERTQSIsImtpZCI6IkVBRSJ9.eyJhMmEiOnsiY29udGV4dElkIjoiY3R4LXRlc3QtMDAwMSIsIm1lc3NhZ2VJZCI6ImEyYS1tc2ctdGVzdC0wMDAxIn0sImFnZW50IjoiY29kZXIiLCJhdWQiOiJodHRwczovL21vZGVscy50ZXN0LmludmFsaWQiLCJhenAiOiJhbm90aGVyLWRpcmVjdCIsImNvbnRlbnRfc2hhMjU2IjoiSnhHUGpYWWc0bS1tNkpzMTNHUUxJMFlqSUpCcXlyQ1dwS3dYbDZwUmhHZyIsImVudl9zaGEyNTYiOiJsd3k2enk0RV9oc0JqZjdUaDlkWUdWWVBKMTZGZU5ROW8zanpXMFBvUUJrIiwiaWF0IjoxNzk1MDAwMDAwLCJqdGkiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRIiwic3JjIjoiY2hhdCIsInN1YiI6InRlc3QtcGVyc29uLWFsaWNlIiwidGhyZWFkIjoidGhyZWFkLXRlc3QtMDAwMSJ9.aP3epc19d_bh5Am9SuuhxyzpZDBwPAkPDq3d43YV2eFG6uJX8eDa8hAg1mnIP6K1b1NunEWzsIZSNdIbsWYaDw"
+}

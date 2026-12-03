@@ -1,0 +1,249 @@
+//! The usage event and the port that takes it (ADR-0058). It states **facts only**: who, which model
+//! on which provider, how many tokens of each kind, which API, how long. **It carries no cost**: the
+//! OpenTelemetry Collector prices it (`cost_nano`, integer nano-USD) from a price table, so a price
+//! change is a collector change and the gateway never knows what a token is worth. The names are those
+//! of the `usage_events` stream (`account_id`, `model`, `prompt_tokens`, ...), so another-usage and the
+//! dashboards keep reading it.
+
+use std::path::Path;
+
+use async_trait::async_trait;
+use serde::Serialize;
+use tokio::io::AsyncWriteExt as _;
+use tokio::sync::Mutex;
+
+/// One metered model call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsageEvent {
+    /// The account the spend is booked to.
+    pub account_id: String,
+    /// The model the caller asked for (the catalogue id, not the provider's name).
+    pub model: String,
+    /// The client the person used, when the verifier named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub azp: Option<String>,
+    /// The thread the person's signed prompt named, on a signed agent's call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The message the person's signed prompt named, on a signed agent's call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// The gateway's own id for the call: the key a consumer makes the event once-only by.
+    pub event_id: String,
+    /// The front door the caller used: `responses` (`/v1/responses`) or `messages` (`/anthropic/v1/messages`). The
+    /// provider call behind both is the same, so it changes no count.
+    pub operation: &'static str,
+    /// The provider that served it (`providers[].id`).
+    pub provider: String,
+    /// Milliseconds from the request's arrival to the end of the answer.
+    pub duration_ms: u64,
+    /// Milliseconds to the first chunk of a streamed answer; absent for a whole answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    /// Input tokens (cached ones included).
+    pub prompt_tokens: u64,
+    /// Output tokens (reasoning ones included).
+    pub completion_tokens: u64,
+    /// Input plus output.
+    pub total_tokens: u64,
+    /// Input tokens served from the provider's cache.
+    pub cached_tokens: u64,
+    /// Input tokens the provider wrote to its cache on this call (part of `prompt_tokens`, which it prices
+    /// apart: a cache write costs more than plain input). Absent from the record when zero, as the collector's
+    /// defaulting statement reads a missing count as zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
+    /// Output tokens spent on reasoning. `None` when the provider did not report it: the field
+    /// is then absent from the record, in the OpenTelemetry sink and the JSON-lines sink alike (unknown, not zero).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    /// The trace and span ids of the call (hex), to join the record to its trace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<(String, String)>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// A sink could not take an event. Names no value.
+#[derive(Debug, thiserror::Error)]
+pub enum UsageError {
+    /// The destination could not be written.
+    #[error("the usage sink could not be written")]
+    Unavailable,
+}
+
+/// The usage port. `record` must be safe to call again with the same `event_id` (a consumer
+/// makes events once-only by that id), and must not block the caller for long: the gateway calls it
+/// from a task of its own, after the answer.
+#[async_trait]
+pub trait UsageSink: Send + Sync {
+    /// Take one event.
+    ///
+    /// # Errors
+    /// [`UsageError::Unavailable`] when it could not be kept.
+    async fn record(&self, event: UsageEvent) -> Result<(), UsageError>;
+}
+
+/// The first adapter: one JSON object per line, appended to a file a collector tails (the
+/// OpenTelemetry `filelog` receiver) and ships to OpenObserve and openbilling as it does today.
+#[derive(Debug)]
+pub struct JsonLinesSink {
+    file: Mutex<tokio::fs::File>,
+}
+
+impl JsonLinesSink {
+    /// Open (and create) `path` for appending.
+    ///
+    /// # Errors
+    /// When the file cannot be opened: the start stops, not the first call.
+    pub async fn open(path: &Path) -> std::io::Result<Self> {
+        let file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .await?;
+        Ok(Self {
+            file: Mutex::new(file),
+        })
+    }
+}
+
+#[async_trait]
+impl UsageSink for JsonLinesSink {
+    async fn record(&self, event: UsageEvent) -> Result<(), UsageError> {
+        let mut line = serde_json::to_vec(&event).map_err(|_| UsageError::Unavailable)?;
+        line.push(b'\n');
+        // One `write_all` of a whole line on an `O_APPEND` file: lines of concurrent calls never interleave.
+        let mut file = self.file.lock().await;
+        file.write_all(&line)
+            .await
+            .map_err(|_| UsageError::Unavailable)?;
+        file.flush().await.map_err(|_| UsageError::Unavailable)
+    }
+}
+
+/// The adapter for production: the event as an OpenTelemetry **log record** through the service's
+/// shared OTLP pipeline (`adam_service::telemetry`), so the collector that carries the other signals
+/// carries this one. The record's attributes are the event's fields, under the names the `usage_events` stream
+/// already has (`account_id`, `model`, `prompt_tokens`, ...), plus the GenAI names
+/// (`gen_ai.operation.name`, `gen_ai.request.model`, `gen_ai.usage.*`), and the record carries the
+/// call's trace and span ids. It has no body: the event is its attributes.
+pub struct OtelLogSink {
+    logger: opentelemetry_sdk::logs::SdkLogger,
+}
+
+impl OtelLogSink {
+    /// A sink over the telemetry's logger.
+    #[must_use]
+    pub fn new(telemetry: &crate::telemetry::Telemetry) -> Self {
+        Self {
+            logger: telemetry.logger().clone(),
+        }
+    }
+}
+
+/// The event name of the record.
+pub const USAGE_EVENT_NAME: &str = "another.llm_gateway.usage";
+
+#[async_trait]
+impl UsageSink for OtelLogSink {
+    async fn record(&self, event: UsageEvent) -> Result<(), UsageError> {
+        use opentelemetry::logs::{AnyValue, LogRecord as _, Logger as _, Severity};
+        use opentelemetry::{
+            Key,
+            trace::{SpanId, TraceId},
+        };
+
+        let int = |value: u64| AnyValue::Int(i64::try_from(value).unwrap_or(i64::MAX));
+        let mut record = self.logger.create_log_record();
+        record.set_event_name(USAGE_EVENT_NAME);
+        record.set_severity_number(Severity::Info);
+        record.set_severity_text("INFO");
+        let mut attributes: Vec<(Key, AnyValue)> = vec![
+            ("account_id".into(), event.account_id.into()),
+            ("model".into(), event.model.clone().into()),
+            ("event_id".into(), event.event_id.into()),
+            ("operation".into(), event.operation.into()),
+            ("provider".into(), event.provider.into()),
+            ("duration_ms".into(), int(event.duration_ms)),
+            ("prompt_tokens".into(), int(event.prompt_tokens)),
+            ("completion_tokens".into(), int(event.completion_tokens)),
+            ("total_tokens".into(), int(event.total_tokens)),
+            ("cached_tokens".into(), int(event.cached_tokens)),
+            ("gen_ai.operation.name".into(), event.operation.into()),
+            ("gen_ai.request.model".into(), event.model.into()),
+            ("gen_ai.usage.input_tokens".into(), int(event.prompt_tokens)),
+            (
+                "gen_ai.usage.output_tokens".into(),
+                int(event.completion_tokens),
+            ),
+        ];
+        if let Some(reasoning) = event.reasoning_tokens {
+            attributes.push(("reasoning_tokens".into(), int(reasoning)));
+        }
+        if event.cache_write_tokens > 0 {
+            attributes.push(("cache_write_tokens".into(), int(event.cache_write_tokens)));
+            attributes.push((
+                "gen_ai.usage.cache_creation.input_tokens".into(),
+                int(event.cache_write_tokens),
+            ));
+        }
+        if let Some(first) = event.first_token_ms {
+            attributes.push(("first_token_ms".into(), int(first)));
+        }
+        if let Some(azp) = event.azp {
+            attributes.push(("azp".into(), azp.into()));
+        }
+        if let Some(thread) = event.thread_id {
+            attributes.push(("thread_id".into(), thread.into()));
+        }
+        if let Some(message) = event.message_id {
+            attributes.push(("message_id".into(), message.into()));
+        }
+        record.add_attributes(attributes);
+        if let Some((trace, span)) = &event.trace
+            && let (Ok(trace), Ok(span)) = (TraceId::from_hex(trace), SpanId::from_hex(span))
+        {
+            record.set_trace_context(trace, span, None);
+        }
+        self.logger.emit(record);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(reasoning_tokens: Option<u64>) -> UsageEvent {
+        UsageEvent {
+            account_id: "a".into(),
+            model: "m".into(),
+            azp: None,
+            thread_id: None,
+            message_id: None,
+            event_id: "e".into(),
+            operation: "responses",
+            provider: "p".into(),
+            duration_ms: 1,
+            first_token_ms: None,
+            prompt_tokens: 1,
+            completion_tokens: 64,
+            total_tokens: 65,
+            cached_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens,
+            trace: None,
+        }
+    }
+
+    #[test]
+    fn an_unknown_reasoning_count_is_absent_from_the_json_line_not_null_and_not_zero() {
+        let unknown = serde_json::to_value(event(None)).expect("json");
+        assert!(unknown.get("reasoning_tokens").is_none());
+        let known = serde_json::to_value(event(Some(0))).expect("json");
+        assert_eq!(known["reasoning_tokens"], 0);
+    }
+}

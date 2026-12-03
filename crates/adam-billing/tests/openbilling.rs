@@ -1,0 +1,712 @@
+//! The adapter against a stand-in of openbilling's HTTP surface: what it sends (the token, the owner, the currency, a key
+//! on every write) and how it reads the answers. The stand-in returns canned JSON in the shapes of openbilling's schema
+//! (`crates/openbilling-sdk/schema/openbilling.cstack` at v0.12.0); it applies no rule.
+
+use std::sync::Arc;
+
+use adam_billing::{
+    Allowed, Billing, BillingError, Caller, CreditSource, ErrorClass, LotKind, OpenBilling,
+    Settings, Stamp,
+};
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::any,
+};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+/// Method, URI, authorization, idempotency key, body.
+type Seen = (String, String, Option<String>, Option<String>, Value);
+
+/// The two headers of openbilling's headers mode, as sent: `x-account-id`, `x-edge-sub`.
+type Edge = (Option<String>, Option<String>);
+
+#[derive(Clone, Default)]
+struct Stand {
+    seen: Arc<Mutex<Vec<Seen>>>,
+    edge: Arc<Mutex<Vec<Edge>>>,
+    answers: Arc<Mutex<std::collections::BTreeMap<String, (u16, Value)>>>,
+    delay_ms: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Stand {
+    async fn answer(&self, procedure: &str, status: u16, body: Value) {
+        self.answers
+            .lock()
+            .await
+            .insert(procedure.to_owned(), (status, body));
+    }
+    async fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().await.clone()
+    }
+    async fn edge(&self) -> Vec<Edge> {
+        self.edge.lock().await.clone()
+    }
+}
+
+async fn handle(State(stand): State<Stand>, request: Request) -> Response {
+    let delay = stand.delay_ms.load(std::sync::atomic::Ordering::SeqCst);
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let header = |name: &str| {
+        parts
+            .headers
+            .get(name)
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    let path = parts.uri.path().to_owned();
+    let key = path.rsplit('/').next().unwrap_or_default().to_owned();
+    stand
+        .edge
+        .lock()
+        .await
+        .push((header("x-account-id"), header("x-edge-sub")));
+    stand.seen.lock().await.push((
+        parts.method.to_string(),
+        parts.uri.to_string(),
+        header("authorization"),
+        header("idempotency-key"),
+        body,
+    ));
+    let (status, body) = stand
+        .answers
+        .lock()
+        .await
+        .get(&key)
+        .cloned()
+        .unwrap_or((404, json!({"message": "no stand-in answer"})));
+    (StatusCode::from_u16(status).unwrap(), axum::Json(body)).into_response()
+}
+
+async fn serve(stand: &Stand) -> String {
+    let app = Router::new()
+        .fallback(any(handle))
+        .with_state(stand.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+fn adapter(url: &str) -> OpenBilling {
+    // The currencies are configuration: this deployment offers EXA and USD; an owner holds an account in each.
+    OpenBilling::new(Settings::new(url).account(["EXA", "USD"], "main")).unwrap()
+}
+
+#[tokio::test]
+async fn a_payment_is_settled_by_its_id_with_no_token_and_a_key() {
+    let stand = Stand::default();
+    stand.answer(
+        "reconcilePayment",
+        200,
+        json!({"outcome": "credited", "accountId": "u1:main", "transaction": "tx-1", "replayed": false}),
+    ).await;
+    let billing = adapter(&serve(&stand).await);
+    let settled = billing.settle_payment("pay_1").await.unwrap();
+    assert_eq!(settled.transaction, "tx-1");
+    assert!(!settled.replayed);
+    let seen = stand.seen().await;
+    assert_eq!(seen.len(), 1);
+    let (method, uri, auth, key, body) = &seen[0];
+    assert_eq!(method, "POST");
+    assert!(uri.ends_with("/v1/$procs/reconcilePayment"), "{uri}");
+    assert_eq!(auth.as_deref(), None, "a service sends no token");
+    assert!(
+        key.as_deref().is_some_and(|k| !k.is_empty()),
+        "every write carries a key"
+    );
+    assert!(body.to_string().contains("pay_1"), "{body}");
+}
+
+#[test]
+fn the_default_currency_is_usd_and_a_deployment_may_name_another() {
+    assert_eq!(Settings::new("http://x").currencies, ["USD"]);
+    assert_eq!(
+        Settings::new("http://x")
+            .account(["EXA", "USD"], "main")
+            .currencies,
+        ["EXA", "USD"]
+    );
+}
+
+#[tokio::test]
+async fn a_top_up_is_started_once_by_its_key_with_no_token_and_the_persons_stamp() {
+    let stand = Stand::default();
+    stand.answer(
+        "startTopUp",
+        200,
+        json!({"payment": "pi_9", "status": "requires_action", "checkoutId": "cs_9", "checkoutUrl": "https://pay.example/cs_9"}),
+    ).await;
+    let billing = adapter(&serve(&stand).await);
+    let started = billing
+        .start_top_up(
+            &Stamp::person("u1"),
+            "ord_1",
+            "u1",
+            "EXA",
+            5_000_000_000,
+            "https://ok",
+            "https://no",
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.payment_id, "pi_9");
+    assert_eq!(started.checkout_id, "cs_9");
+    assert_eq!(
+        started.checkout_url.as_deref(),
+        Some("https://pay.example/cs_9")
+    );
+    let (method, uri, auth, key, body) = &stand.seen().await[0];
+    assert_eq!(method, "POST");
+    assert!(uri.ends_with("/v1/$procs/startTopUp"), "{uri}");
+    assert_eq!(auth.as_deref(), None, "a service sends no token");
+    assert_eq!(key.as_deref(), Some("another-backend:top-up:ord_1"));
+    // A headers-mode openbilling holds the owner argument to the stamp; a token-mode one reads the token.
+    assert_eq!(
+        stand.edge().await[0],
+        (Some("u1".to_owned()), Some("u1".to_owned()))
+    );
+    let body = body.to_string();
+    for part in [
+        "\"key\":\"ord_1\"",
+        "\"owner\":\"u1\"",
+        "\"currency\":\"EXA\"",
+        "\"label\":\"main\"",
+        "5000000000",
+        "https://ok",
+        "https://no",
+    ] {
+        assert!(body.contains(part), "{part} in {body}");
+    }
+}
+
+/// The calls no person's request starts (opening an account, settling a payment or a refund, an operator's read) send no
+/// stamp, even right after a call that sent one: a stamp is set on a client of the call's own, never on the shared one.
+#[tokio::test]
+async fn a_call_no_person_started_sends_no_stamp() {
+    let stand = Stand::default();
+    stand.answer(
+        "startTopUp",
+        200,
+        json!({"payment": "pi_9", "status": "requires_action", "checkoutId": "cs_9", "checkoutUrl": "https://pay.example/cs_9"}),
+    ).await;
+    stand
+        .answer(
+            "openAccount",
+            200,
+            json!({"accountId": "u1:EXA:main", "replayed": true}),
+        )
+        .await;
+    stand.answer(
+        "reconcilePayment",
+        200,
+        json!({"outcome": "credited", "accountId": "u1:main", "transaction": "tx-1", "replayed": false}),
+    ).await;
+    stand.answer(
+        "reconcileRefund",
+        200,
+        json!({"outcome": "reversed", "accountId": "u1:main", "transaction": "tx-r", "replayed": false}),
+    ).await;
+    stand.answer("listCredits", 200, json!([])).await;
+    let billing = adapter(&serve(&stand).await);
+    billing
+        .start_top_up(
+            &Stamp::person("u1"),
+            "ord_1",
+            "u1",
+            "EXA",
+            1,
+            "https://ok",
+            "https://no",
+        )
+        .await
+        .unwrap();
+    billing.open_account("u1", "EXA").await.unwrap();
+    billing.settle_payment("pi_9").await.unwrap();
+    billing.settle_refund("re_1").await.unwrap();
+    billing
+        .credits(&Caller::Service, "u1", "EXA")
+        .await
+        .unwrap();
+    let edge = stand.edge().await;
+    assert_eq!(edge.len(), 5, "{edge:?}");
+    assert_eq!(edge[0], (Some("u1".to_owned()), Some("u1".to_owned())));
+    for stamp in &edge[1..] {
+        assert_eq!(stamp, &(None, None), "{edge:?}");
+    }
+    for (_, uri, auth, _, _) in stand.seen().await {
+        assert_eq!(auth.as_deref(), None, "a service sends no token: {uri}");
+    }
+}
+
+#[tokio::test]
+async fn a_payment_that_is_not_paid_yet_books_nothing_and_says_so() {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "reconcilePayment",
+            200,
+            json!({"outcome": "payment_not_settled", "replayed": false}),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    let error = billing.settle_payment("pay_1").await.unwrap_err();
+    assert!(
+        matches!(&error, BillingError::NotSettled(outcome) if outcome == "payment_not_settled")
+    );
+    assert_eq!(error.class(), ErrorClass::Conflict);
+}
+
+#[tokio::test]
+async fn a_refund_is_a_reversal_and_a_payment_outcome_is_not_one() {
+    let stand = Stand::default();
+    stand.answer(
+        "reconcileRefund",
+        200,
+        json!({"outcome": "reversed", "accountId": "u1:main", "transaction": "tx-r", "replayed": true}),
+    ).await;
+    let billing = adapter(&serve(&stand).await);
+    let reversed = billing.settle_refund("re_1").await.unwrap();
+    assert!(reversed.replayed);
+    stand
+        .answer(
+            "reconcileRefund",
+            200,
+            json!({"outcome": "credited", "accountId": "a", "transaction": "t", "replayed": false}),
+        )
+        .await;
+    assert!(billing.settle_refund("re_1").await.is_err());
+}
+
+#[tokio::test]
+async fn a_mismatch_is_a_conflict_a_wrong_token_is_refused_and_a_5xx_is_unavailable() {
+    let stand = Stand::default();
+    let billing = adapter(&serve(&stand).await);
+    for (status, class) in [
+        (409, ErrorClass::Conflict),
+        (403, ErrorClass::Refused),
+        (401, ErrorClass::Refused),
+        (503, ErrorClass::Unavailable),
+    ] {
+        stand
+            .answer("reconcilePayment", status, json!({"message": "x"}))
+            .await;
+        let error = billing.settle_payment("pay_1").await.unwrap_err();
+        assert_eq!(error.class(), class, "status {status}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_carries_its_rule_name_and_nothing_else_of_the_text() {
+    let stand = Stand::default();
+    let billing = adapter(&serve(&stand).await);
+    stand
+        .answer(
+            "openAccount",
+            422,
+            json!({"code": "VALIDATION", "message": "unknown_currency: a currency the operator has not named (EXA at http://secret.internal)"}),
+        )
+        .await;
+    let error = billing.open_account("u1", "EXA").await.unwrap_err();
+    assert_eq!(error.rule(), Some("unknown_currency"));
+    assert_eq!(error.class(), ErrorClass::Invalid);
+    let shown = format!("{error} {error:?}");
+    assert!(
+        !shown.contains("secret.internal") && !shown.contains("operator"),
+        "{shown}"
+    );
+    // A body that is not a rule (a proxy's page) is no rule: nothing of it is kept.
+    stand
+        .answer(
+            "openAccount",
+            422,
+            json!({"code": "VALIDATION", "message": "<html>Bad Gateway</html>"}),
+        )
+        .await;
+    let error = billing.open_account("u1", "EXA").await.unwrap_err();
+    assert_eq!(error.rule(), None);
+    assert!(
+        matches!(error, BillingError::Failed(ErrorClass::Invalid)),
+        "{error:?}"
+    );
+    // A server fault never names a rule, even in the shape of one.
+    stand
+        .answer(
+            "openAccount",
+            503,
+            json!({"code": "UNAVAILABLE", "message": "unavailable: later"}),
+        )
+        .await;
+    let error = billing.open_account("u1", "EXA").await.unwrap_err();
+    assert_eq!(error.rule(), None);
+}
+
+#[tokio::test]
+async fn an_account_is_opened_for_its_owner_in_the_configured_currency() {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "openAccount",
+            200,
+            json!({"accountId": "u1:main", "replayed": false}),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    let opened = billing.open_account("u1", "EXA").await.unwrap();
+    assert_eq!(opened.account_id, "u1:main");
+    let body = stand.seen().await[0].4.to_string();
+    assert!(body.contains("\"owner\":\"u1\""), "{body}");
+    assert!(body.contains("\"currency\":\"EXA\""), "{body}");
+    assert!(body.contains("\"label\":\"main\""), "{body}");
+}
+
+#[tokio::test]
+async fn a_person_reads_with_their_own_token_and_never_the_services() {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "getBalance",
+            200,
+            json!([{
+                "accountId": "u1:main", "label": "main", "currency": "EXA",
+                "availableMicros": "300000000", "ownerAvailableMicros": "300000000",
+                "debtMicros": "5000000", "netMicros": "295000000",
+                "debtLimitMicros": null, "pastLimit": false
+            }]),
+        )
+        .await;
+    stand.answer(
+        "lots",
+        200,
+        json!({"items": [{
+            "lotId": "0b0f2c0e-2f64-4c5f-9a53-1d5d2f5b1e11", "accountId": "u1:main", "kind": "payment",
+            "source": "payment", "creditId": "pay_1", "amount": "500000000", "remaining": "300000000",
+            "expiresAt": null, "openedAt": "2026-11-01T10:00:00Z"
+        }], "totalCount": 1, "pageInfo": {"hasNextPage": false, "hasPreviousPage": false}}),
+    ).await;
+    let billing = adapter(&serve(&stand).await);
+    let balance = billing
+        .balance(
+            &Caller::Person {
+                token: "person-token".to_owned(),
+                stamp: Stamp::person("u1"),
+            },
+            "u1",
+            "EXA",
+        )
+        .await
+        .unwrap();
+    assert_eq!(balance.available_micros, 300_000_000);
+    assert_eq!(balance.debt_micros, 5_000_000);
+    assert_eq!(balance.net_micros, 295_000_000);
+    assert_eq!(balance.lots.len(), 1);
+    assert_eq!(balance.lots[0].kind, LotKind::Payment);
+    assert_eq!(balance.lots[0].credit_id.as_deref(), Some("pay_1"));
+    // Both ways openbilling may check the person, on every call of the read (the balance and the lots): the token for a
+    // token-mode openbilling, the stamp for a headers-mode one.
+    for (_, _, auth, _, _) in stand.seen().await {
+        assert_eq!(auth.as_deref(), Some("Bearer person-token"));
+    }
+    let stamps = stand.edge().await;
+    assert_eq!(stamps.len(), 2, "{stamps:?}");
+    for stamp in stamps {
+        assert_eq!(stamp, (Some("u1".to_owned()), Some("u1".to_owned())));
+    }
+}
+
+#[tokio::test]
+async fn an_owner_openbilling_has_never_seen_reads_as_zero() {
+    let stand = Stand::default();
+    stand.answer("getBalance", 200, json!([])).await;
+    let billing = adapter(&serve(&stand).await);
+    let balance = billing
+        .balance(&Caller::Service, "nobody", "EXA")
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            balance.available_micros,
+            balance.debt_micros,
+            balance.net_micros
+        ),
+        (0, 0, 0)
+    );
+    assert!(balance.accounts.is_empty() && balance.lots.is_empty());
+}
+
+#[tokio::test]
+async fn credits_are_listed_with_their_source_and_an_unknown_source_is_refused_not_guessed() {
+    let stand = Stand::default();
+    let row = |source: &str| {
+        json!({
+            "source": source, "creditId": "pay_1", "accountId": "u1:main", "label": "main",
+            "amountMicros": "100000000", "expiresAt": null, "bookedAt": "2026-11-02T08:00:00Z"
+        })
+    };
+    stand
+        .answer(
+            "listCredits",
+            200,
+            json!([row("payment"), row("adjustment")]),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    let credits = billing
+        .credits(&Caller::Service, "u1", "EXA")
+        .await
+        .unwrap();
+    assert_eq!(credits[0].source, CreditSource::Payment);
+    assert_eq!(credits[1].source, CreditSource::Adjustment);
+    stand
+        .answer("listCredits", 200, json!([row("barter")]))
+        .await;
+    assert!(
+        billing
+            .credits(&Caller::Service, "u1", "EXA")
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn a_bad_url_is_refused_at_construction() {
+    assert!(OpenBilling::new(Settings::new("not a url")).is_err());
+    assert!(OpenBilling::new(Settings::new("ftp://x")).is_err());
+}
+
+#[tokio::test]
+async fn a_call_that_takes_too_long_is_unavailable_not_a_hang() {
+    let stand = Stand::default();
+    stand.answer("getBalance", 200, json!([])).await;
+    stand
+        .delay_ms
+        .store(2_000, std::sync::atomic::Ordering::SeqCst);
+    let mut settings = Settings::new(serve(&stand).await).account(["EXA"], "main");
+    settings.timeout = std::time::Duration::from_millis(200);
+    let billing = OpenBilling::new(settings).unwrap();
+    let error = billing
+        .balance(&Caller::Service, "u1", "EXA")
+        .await
+        .unwrap_err();
+    assert_eq!(error.class(), ErrorClass::Unavailable);
+}
+
+#[tokio::test]
+async fn one_owner_has_an_account_per_currency_and_a_currency_not_offered_is_refused_before_any_call()
+ {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "openAccount",
+            200,
+            json!({"accountId": "u1:USD:main", "replayed": false}),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    billing.open_account("u1", "EXA").await.unwrap();
+    billing.open_account("u1", "USD").await.unwrap();
+    let seen = stand.seen().await;
+    assert_eq!(seen.len(), 2);
+    let (exa, usd) = (seen[0].4.to_string(), seen[1].4.to_string());
+    assert!(
+        exa.contains("\"accountId\":\"u1:EXA:main\"") && exa.contains("\"currency\":\"EXA\""),
+        "{exa}"
+    );
+    assert!(
+        usd.contains("\"accountId\":\"u1:USD:main\"") && usd.contains("\"currency\":\"USD\""),
+        "{usd}"
+    );
+
+    let error = billing
+        .balance(&Caller::Service, "u1", "EUR")
+        .await
+        .unwrap_err();
+    assert!(matches!(error, BillingError::BadValue(_)), "{error:?}");
+    let error = billing
+        .start_top_up(
+            &Stamp::person("u1"),
+            "k",
+            "u1",
+            "EUR",
+            1,
+            "https://ok",
+            "https://no",
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, BillingError::BadValue(_)), "{error:?}");
+    assert_eq!(stand.seen().await.len(), 2, "nothing was sent for EUR");
+    assert_eq!(billing.currencies(), ["EXA", "USD"]);
+}
+
+/// `getAllowed`'s answer, in the shape of openbilling's `AllowedRow` (amounts are decimal strings).
+fn allowed_row(allowed: bool, refused: Option<&str>) -> serde_json::Value {
+    json!({
+        "allowed": allowed, "refused": refused,
+        "balanceMicros": "0", "availableMicros": "0", "debtMicros": "0", "debtLimitMicros": null,
+        "pastLimit": false, "memberSpentMicros": "0", "memberCapMicros": null, "memberRemainingMicros": null
+    })
+}
+
+#[tokio::test]
+async fn allowed_asks_get_allowed_with_no_token_and_reads_the_verdict() {
+    let stand = Stand::default();
+    stand
+        .answer("getAllowed", 200, allowed_row(true, None))
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    assert_eq!(
+        billing
+            .allowed(&Caller::Service, "u1", Some("EXA"), "u1")
+            .await
+            .unwrap(),
+        Allowed::Yes
+    );
+    let seen = stand.seen().await;
+    let (method, uri, auth, key, body) = &seen[0];
+    assert_eq!(method, "POST");
+    assert!(uri.ends_with("/v1/$procs/getAllowed"), "{uri}");
+    assert_eq!(auth.as_deref(), None, "a service sends no token");
+    assert!(key.is_none(), "a read carries no key");
+    assert_eq!(
+        body,
+        &json!({"args": {"owner": "u1", "currency": "EXA", "member": "u1"}})
+    );
+
+    stand
+        .answer("getAllowed", 200, allowed_row(false, Some("balance")))
+        .await;
+    assert_eq!(
+        billing
+            .allowed(&Caller::Service, "u1", Some("EXA"), "u1")
+            .await
+            .unwrap(),
+        Allowed::Refused("balance".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_allowed_answer_that_contradicts_itself_is_not_a_verdict() {
+    let stand = Stand::default();
+    let billing = adapter(&serve(&stand).await);
+    for (allowed, refused) in [
+        (true, Some("balance")),
+        (false, None),
+        (false, Some("Not A Word")),
+    ] {
+        stand
+            .answer("getAllowed", 200, allowed_row(allowed, refused))
+            .await;
+        let error = billing
+            .allowed(&Caller::Service, "u1", Some("EXA"), "u1")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, BillingError::BadValue(_)),
+            "{allowed} {refused:?}: {error:?}"
+        );
+    }
+    stand
+        .answer("getAllowed", 200, json!({"allowed": "yes"}))
+        .await;
+    assert!(
+        billing
+            .allowed(&Caller::Service, "u1", Some("EXA"), "u1")
+            .await
+            .is_err(),
+        "an answer that does not parse is an error, never a verdict"
+    );
+}
+
+fn edge(owner: &str, subject: &str) -> Caller {
+    Caller::Edge(Stamp {
+        owner: owner.to_owned(),
+        subject: subject.to_owned(),
+    })
+}
+
+#[tokio::test]
+async fn allowed_for_the_edge_sends_its_headers_no_token_and_no_currency() {
+    let stand = Stand::default();
+    let mut row = allowed_row(true, None);
+    row["currency"] = json!("EXA");
+    row["accountId"] = json!("u1:EXA:main");
+    stand.answer("getAllowed", 200, row).await;
+    let billing = adapter(&serve(&stand).await);
+    assert_eq!(
+        billing
+            .allowed(&edge("u1", "u1"), "u1", None, "u1")
+            .await
+            .unwrap(),
+        Allowed::Yes
+    );
+    let seen = stand.seen().await;
+    let (_, uri, auth, _, body) = &seen[0];
+    assert!(uri.ends_with("/v1/$procs/getAllowed"), "{uri}");
+    assert_eq!(auth, &None, "headers mode: no token is sent");
+    let args = body["args"].as_object().unwrap();
+    assert_eq!(args["owner"], "u1");
+    assert_eq!(args["member"], "u1");
+    assert!(
+        args.get("currency").is_none_or(Value::is_null),
+        "openbilling chooses the currency: {body}"
+    );
+    assert_eq!(
+        stand.edge().await[0],
+        (Some("u1".to_owned()), Some("u1".to_owned()))
+    );
+    // The service's own calls carry neither header: the edge's never leak onto the shared client.
+    stand
+        .answer("getAllowed", 200, allowed_row(true, None))
+        .await;
+    billing
+        .allowed(&Caller::Service, "u1", Some("EXA"), "u1")
+        .await
+        .unwrap();
+    assert_eq!(stand.edge().await[1], (None, None));
+}
+
+#[tokio::test]
+async fn an_owner_with_no_account_is_refused_when_openbilling_chooses_the_currency() {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "getAllowed",
+            422,
+            json!({"code": "VALIDATION", "message": "unknown_account: the owner has no account"}),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    assert_eq!(
+        billing
+            .allowed(&edge("u1", "u1"), "u1", None, "u1")
+            .await
+            .unwrap(),
+        Allowed::Refused("unknown_account".to_owned())
+    );
+    // With a currency given, the same answer is a refusal of the call, not a verdict.
+    let error = billing
+        .allowed(&Caller::Service, "u1", Some("EXA"), "u1")
+        .await
+        .unwrap_err();
+    assert_eq!(error.rule(), Some("unknown_account"), "{error:?}");
+}
+
+#[tokio::test]
+async fn an_id_that_is_not_a_header_value_is_refused_before_openbilling_is_asked() {
+    let stand = Stand::default();
+    let billing = adapter(&serve(&stand).await);
+    let error = billing
+        .allowed(&edge("u 1", "u1"), "u 1", None, "u1")
+        .await
+        .unwrap_err();
+    assert!(matches!(error, BillingError::BadValue(_)), "{error:?}");
+    assert!(stand.seen().await.is_empty());
+}

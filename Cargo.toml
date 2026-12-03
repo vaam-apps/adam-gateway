@@ -1,0 +1,99 @@
+[workspace]
+resolver = "3"
+members = ["crates/adam-billing", "crates/adam-cose-stream", "crates/adam-gateway", "crates/adam-llm-load", "crates/adam-llm-stream", "crates/adam-request-verify", "crates/adam-service"]
+
+[workspace.package]
+edition = "2024"
+# The MSRV of the dependency graph. rust-toolchain.toml pins the exact patch release.
+rust-version = "1.98"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# A stub is a typed error the caller can see, never a panic waiting in a handler.
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+# A guard held across an `.await` blocks the executor or deadlocks: where one must be, the lock is tokio's (ANR-1604).
+# ADR-0056 goes further: tokio's are the only locks (`clippy.toml` forbids the rest), so this stays as a second line of defence.
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+
+# A member says `x.workspace = true` and adds only its own features. A version is changed here and nowhere else.
+[workspace.dependencies]
+adam-billing = { path = "crates/adam-billing" }
+adam-cose-stream = { path = "crates/adam-cose-stream" }
+adam-llm-stream = { path = "crates/adam-llm-stream" }
+adam-request-verify = { path = "crates/adam-request-verify" }
+adam-service = { path = "crates/adam-service", default-features = false }
+anyhow = "1"
+async-stream = "0.3"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.23"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+ciborium = "0.2"
+cratestack-catalog = { version = "=0.21.1", default-features = false, features = ["axum"] }
+futures-util = "0.3"
+hex = "0.4"
+http-body-util = "0.1"
+jsonschema = { version = "0.63", default-features = false }
+jsonwebtoken = "12"
+openbilling-sdk = "=0.12.0"
+opentelemetry = "0.33"
+opentelemetry-appender-tracing = "0.33"
+opentelemetry-otlp = { version = "0.33", default-features = false }
+# The OTLP wire types a test decodes when it runs a collector in-process (ANR-1446).
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
+opentelemetry_sdk = "0.33"
+prost = "0.14"
+redis = { version = "1.8", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "connection-manager", "script"] }
+# Defaults off, so a member that must not link reqwest's bundled aws-lc-rs provider can say so; the members that
+# always had the defaults name them below.
+reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "signal", "sync"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["trace", "cors"] }
+tracing = "0.1"
+tracing-opentelemetry = "0.34"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+webpki-roots = "1"
+
+[profile.dev]
+# Link steps hold the whole ~600-crate graph per test binary; line tables keep backtraces readable
+# at a fraction of the artifact size (a laptop or a CI runner can run out of disk or memory).
+debug = "line-tables-only"
+
+
+
+# `release` stays cargo's own: what `cargo build --release` and the tests use. `prod` is what ships:
+# every service image is compiled with it (Dockerfile `CARGO_PROFILE`), optimised as far as cargo
+# goes. Fat LTO across the whole crate graph and one codegen unit let the optimiser see everything
+# at once; symbols are stripped, so a panic's backtrace shows addresses, not function names (the
+# images never carried debug info anyway). `panic` stays `unwind` on purpose: with `abort`,
+# one panicking request would kill the pod and every other request in flight with it.
+[profile.prod]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false
+incremental = false
+panic = "unwind"

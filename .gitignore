@@ -1,0 +1,11 @@
+target/
+.idea/
+.env
+secrets/
+# Vendored chart dependencies (helm dependency build)
+charts/*/charts/
+charts/*/Chart.lock
+# A real gateway file and its keys
+*.real.yaml
+__pycache__/
+*.pyc

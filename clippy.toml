@@ -1,0 +1,46 @@
+# ADR-0056: tokio's `sync` is the only synchronisation this workspace uses. A lock, a once-cell, a lazy static or a
+# channel is `tokio::sync`'s; `Arc` and the atomics are not locks and stay. `cargo clippy -D warnings` fails on a new
+# use of any type or function below (the lint is `clippy::disallowed_types` / `disallowed_methods` /
+# `disallowed_macros`, so it also covers tests, benches and build scripts).
+
+disallowed-types = [
+  # std::sync: locks, once-cells, lazy statics, barriers.
+  { path = "std::sync::Mutex", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::Mutex (await the lock) or restructure the state" },
+  { path = "std::sync::MutexGuard", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::MutexGuard" },
+  { path = "std::sync::RwLock", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::RwLock" },
+  { path = "std::sync::RwLockReadGuard", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::RwLockReadGuard" },
+  { path = "std::sync::RwLockWriteGuard", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::RwLockWriteGuard" },
+  { path = "std::sync::Condvar", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::Notify (or a watch channel)" },
+  { path = "std::sync::Barrier", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::Barrier" },
+  { path = "std::sync::Once", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::OnceCell, or make the call idempotent" },
+  { path = "std::sync::OnceLock", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::OnceCell (async getter, or sync get/set), or build the value at start-up and pass it in" },
+  { path = "std::sync::LazyLock", reason = "ADR-0056: only tokio::sync is used; build the value at async start-up and pass it in, or use tokio::sync::OnceCell" },
+  { path = "std::sync::PoisonError", reason = "ADR-0056: tokio's locks do not poison; there is no std lock to recover" },
+  # std::sync::mpsc: channels.
+  { path = "std::sync::mpsc::Sender", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::mpsc / oneshot / watch" },
+  { path = "std::sync::mpsc::SyncSender", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::mpsc" },
+  { path = "std::sync::mpsc::Receiver", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::mpsc / oneshot / watch" },
+  # parking_lot, once_cell, lazy_static: the same locks and statics from other crates. `allow-invalid` because the crate
+# may be absent from the dependency graph (that is the goal), and clippy would warn about a path it cannot reach.
+  { path = "parking_lot::Mutex", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::Mutex", allow-invalid = true },
+  { path = "parking_lot::RwLock", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::RwLock", allow-invalid = true },
+  { path = "parking_lot::ReentrantMutex", reason = "ADR-0056: only tokio::sync is used; restructure the state", allow-invalid = true },
+  { path = "parking_lot::FairMutex", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::Mutex", allow-invalid = true },
+  { path = "parking_lot::Condvar", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::Notify", allow-invalid = true },
+  { path = "parking_lot::Once", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::OnceCell", allow-invalid = true },
+  { path = "once_cell::sync::Lazy", reason = "ADR-0056: only tokio::sync is used; build the value at async start-up and pass it in, or use tokio::sync::OnceCell", allow-invalid = true },
+  { path = "once_cell::sync::OnceCell", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::OnceCell", allow-invalid = true },
+  { path = "once_cell::race::OnceBox", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::OnceCell", allow-invalid = true },
+]
+
+disallowed-methods = [
+  { path = "std::sync::mpsc::channel", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::mpsc::channel" },
+  { path = "std::sync::mpsc::sync_channel", reason = "ADR-0056: only tokio::sync is used; use tokio::sync::mpsc::channel" },
+  { path = "tokio::sync::Mutex::blocking_lock", reason = "ADR-0056: never block a runtime thread on a lock; await lock() or restructure" },
+  { path = "tokio::sync::RwLock::blocking_read", reason = "ADR-0056: never block a runtime thread on a lock; await read() or restructure" },
+  { path = "tokio::sync::RwLock::blocking_write", reason = "ADR-0056: never block a runtime thread on a lock; await write() or restructure" },
+]
+
+disallowed-macros = [
+  { path = "lazy_static::lazy_static", reason = "ADR-0056: only tokio::sync is used; build the value at async start-up and pass it in, or use tokio::sync::OnceCell", allow-invalid = true },
+]

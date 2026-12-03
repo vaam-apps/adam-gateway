@@ -1,0 +1,73 @@
+[package]
+name = "adam-gateway"
+description = "The model gateway (ADR-0058): OpenAI- and Anthropic-compatible endpoints over our model providers, a rich model catalogue, exact usage and cost, a budget check. Walking skeleton."
+version = "4.0.1"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "adam-gateway"
+path = "src/main.rs"
+
+[dependencies]
+# Config, telemetry, graceful serve.
+adam-service = { workspace = true }
+# The port to openbilling (ADR-0052): the balance check asks `getAllowed` through it (ADR-0058, slice 3). It brings
+# openbilling-sdk and its generated client.
+adam-billing.workspace = true
+# The signed-agent path (`identity.signedAgents`): the edge's own check of a COSE signature, against the sealed records in
+# the edge's Redis.
+adam-request-verify.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+# RFC 3339 dates in the Anthropic model list (`created_at`).
+chrono.workspace = true
+axum.workspace = true
+# The prompt headers are base64url.
+base64.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+# The seal keys of `identity.signedAgents.seal`, as the edge's file writes them.
+hex.workspace = true
+# A signed stream's body, frame by frame, through its verifier.
+http-body-util.workspace = true
+async-stream.workspace = true
+adam-llm-stream.workspace = true
+opentelemetry.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["rt-tokio"] }
+# `stream` for the unbuffered response body; the rest as another-usage.
+reqwest = { workspace = true, features = ["default-tls", "charset", "http2", "system-proxy", "stream"] }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+# The WebSocket client toward a provider (ADR-0058, 2026-12-02): `connect` and rustls with an explicit provider (provider_ws.rs), never a process default.
+tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-webpki-roots"] }
+rustls = { workspace = true, features = ["std", "tls12"] }
+webpki-roots.workspace = true
+tracing.workspace = true
+tracing-opentelemetry.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# tests/signed_agents.rs: another-idp's seal key, made up for the test.
+ring.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["rt-tokio", "testing"] }
+adam-service = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower = { workspace = true, features = ["util"] }
+axum = { workspace = true, features = ["ws"] }
+tracing-subscriber.workspace = true
+
+[[bench]]
+name = "compact"
+harness = false
+
+[lints]
+workspace = true

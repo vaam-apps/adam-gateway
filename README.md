@@ -1,2 +1,58 @@
 # adam-gateway
-A model gateway in Rust: the OpenAI Responses API and Anthropic Messages over many model providers, with exact usage, budgets, rate limits and signed agents.
+
+A model gateway. It serves OpenAI's Responses API and Anthropic's Messages API in front of the model providers you configure,
+lists the models with their prices, meters every call (exact token usage as OpenTelemetry records), and checks a balance
+before a call is let through. It does not price a call: the OpenTelemetry Collector does.
+
+The repository holds the gateway and the crates it shares:
+
+| Path | What it is |
+|---|---|
+| `crates/adam-gateway` | The service: library `adam_gateway`, binary `adam-gateway`. Its README is the reference |
+| `crates/adam-service` | Config file loading, telemetry, the edge's identity stamp, graceful serve |
+| `crates/adam-billing` | The port to the billing service and a fake for tests |
+| `crates/adam-request-verify` | The check of a COSE-signed request against the sealed records in Redis |
+| `crates/adam-cose-stream` | The codec of the signed request stream |
+| `crates/adam-llm-stream` | The compact answer stream (`application/cbor-seq`) |
+| `crates/adam-llm-load` | The load test of the compact stream |
+| `charts/adam-gateway` | The Helm chart |
+| `docs/adr/vectors` | The test vectors the codecs and verifiers are checked against |
+
+## Endpoints
+
+| Method and path | What it does |
+|---|---|
+| `POST /openai/v1/responses` | The Responses API, streamed as SSE or as the compact stream (`Accept: application/cbor-seq`) |
+| `GET /openai/v1/models`, `GET /openai/v1/models/{id}` | The model list |
+| `POST /anthropic/v1/messages` | The Messages API |
+| `GET /anthropic/v1/models`, `GET /anthropic/v1/models/{id}` | The model list in Anthropic's shape |
+| `GET /.well-known/api-catalog` | The API catalogue (RFC 9727) |
+| `GET /healthz`, `GET /readyz` | The probes |
+
+The callers' identity comes from headers the edge in front of the gateway stamps. The gateway checks no token itself, so
+only the edge's pods may reach it (the chart's network policy is required). The details are in
+[the gateway's README](crates/adam-gateway/README.md).
+
+## Run it locally
+
+```sh
+cargo run -p adam-gateway -- --config crates/adam-gateway/config.example.yaml --check   # load and validate the file
+```
+
+`config.example.yaml` is the whole configuration. Every secret is `{ file: PATH }`; the process reads no environment variable
+but `HOST` and `PORT`. To run it against a provider, copy the file, set `identity.mode: open` (development only), point a
+provider's `apiKey` at a file that holds your key, and start it without `--check`.
+
+## Check a change
+
+```sh
+just check
+```
+
+`just check` runs what CI runs: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`, the tests (it starts a
+local Redis and a three-node Redis cluster, so `redis-server` must be installed), then `cargo deny` and `helm lint` when they
+are installed. `just check-in-container` does the same inside a Rust container. CI calls the scripts in `tools/ci/`.
+
+## Licence
+
+No licence is granted yet. The code is public to read; all rights are reserved until the owner picks one.

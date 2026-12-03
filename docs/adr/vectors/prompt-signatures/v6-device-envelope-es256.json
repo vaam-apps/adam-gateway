@@ -1,0 +1,42 @@
+{
+  "test_only": true,
+  "vector": "V6",
+  "description": "The device path with an ES256 prompt key (P-256, raw r||s), the forwardedProps of V3c. ECDSA is randomized in general: verify it, never compare its bytes.",
+  "key": {
+    "kid": "MAI",
+    "certificate": "person-p256 (V1)",
+    "owner": "test-person-alice",
+    "use": "prompt",
+    "alg": "ES256",
+    "jwk": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "fJEy8lxE1gszCE5brG5LKphpWOx5cclljOKZxt9aP1E",
+      "y": "ktN8WSQwnNWnpRo-pcrqB0v0wK47qlzXaRlhgZvMiyc"
+    }
+  },
+  "content": "Run the tests again with more turns.",
+  "forwardedProps": {
+    "vymalo": {
+      "accessTier": "read",
+      "reasoning": "medium",
+      "model": "test-model"
+    },
+    "maxTurns": 12,
+    "temperature": 0.25,
+    "limits": {
+      "limit": 1500000,
+      "offset": -3
+    }
+  },
+  "p_members": {
+    "agent": "adam",
+    "content_sha256": "g932rJJE-pTgtPFPzKyo_O8PT6UcQeC5Q-BiR3ZGRqU",
+    "msg": "msg-test-0006",
+    "props_sha256": "ag-QZ8M5nVXqCYTRaoLjqAKBJzJkGN0p3OGDfaYrMDA",
+    "thread": "thread-test-0001"
+  },
+  "protected_header_jcs": "{\"alg\":\"ES256\",\"kid\":\"MAI\"}",
+  "payload_jcs": "{\"aud\":\"https://models.test.invalid\",\"iat\":1794999995,\"nonce\":\"cHFyc3R1dnd4eXp7fH1-fw\",\"p\":\"FbN6s7XqYfr8cdHWODiI0xUhuZZuxUCYece4lJ3rF0k\"}",
+  "envelope": "eyJhbGciOiJFUzI1NiIsImtpZCI6Ik1BSSJ9.eyJhdWQiOiJodHRwczovL21vZGVscy50ZXN0LmludmFsaWQiLCJpYXQiOjE3OTQ5OTk5OTUsIm5vbmNlIjoiY0hGeWMzUjFkbmQ0ZVhwN2ZIMS1mdyIsInAiOiJGYk42czdYcVlmcjhjZEhXT0RpSTB4VWh1Wlp1eFVDWWVjZTRsSjNyRjBrIn0.Q0qyDZcBauMbXUWFzB6jO7VfXFVj4uXHWy9U_1VuOevnfDvHQhXrCe88GkAhAQPya877kwycr97yGCmnK1xPDA"
+}

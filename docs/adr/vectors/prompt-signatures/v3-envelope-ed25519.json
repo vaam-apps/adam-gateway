@@ -1,0 +1,102 @@
+{
+  "test_only": true,
+  "vector": "V3",
+  "description": "The person's envelope (system ADR 0087, amended by ADR-0034): a compact JWS with an ATTACHED payload, header {alg, kid}, payload {aud, iat, nonce, p}, signed with the RFC 8032 section 7.1 TEST 1 key under the certificate `person-ed25519`. `p` is the SHA-256 (base64url) of the RFC 8785 form of p_members: the five values only the chat request holds, which the cloud orchestrator recomputes at intake. On the cloud path `aud` is the app-facing origin the person signed for.",
+  "key": {
+    "kid": "MAE",
+    "certificate": "person-ed25519 (V1)",
+    "owner": "test-person-alice",
+    "alg": "EdDSA",
+    "seed_hex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "public_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+  },
+  "vectors": {
+    "V3a": {
+      "description": "content is one string; no forwardedProps (hashed as {})",
+      "content": "Summarise the open pull requests of the example repository.",
+      "forwardedProps": null,
+      "content_jcs": "\"Summarise the open pull requests of the example repository.\"",
+      "content_sha256": "K8rpkPgbh7xKFEA3Gls76MNqPvNQeKp1OnLWUgCDNj4",
+      "props_jcs": "{}",
+      "props_sha256": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+      "p_members": {
+        "agent": "adam",
+        "content_sha256": "K8rpkPgbh7xKFEA3Gls76MNqPvNQeKp1OnLWUgCDNj4",
+        "msg": "msg-test-0001",
+        "props_sha256": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+        "thread": "thread-test-0001"
+      },
+      "p_jcs": "{\"agent\":\"adam\",\"content_sha256\":\"K8rpkPgbh7xKFEA3Gls76MNqPvNQeKp1OnLWUgCDNj4\",\"msg\":\"msg-test-0001\",\"props_sha256\":\"RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o\",\"thread\":\"thread-test-0001\"}",
+      "p": "C7VkrK98fYooQtFQFltcrnPgtPlYHWqz1psYWym02wo",
+      "protected_header_jcs": "{\"alg\":\"EdDSA\",\"kid\":\"MAE\"}",
+      "payload_jcs": "{\"aud\":\"https://api.test.invalid\",\"iat\":1794999995,\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"p\":\"C7VkrK98fYooQtFQFltcrnPgtPlYHWqz1psYWym02wo\"}",
+      "envelope": "eyJhbGciOiJFZERTQSIsImtpZCI6Ik1BRSJ9.eyJhdWQiOiJodHRwczovL2FwaS50ZXN0LmludmFsaWQiLCJpYXQiOjE3OTQ5OTk5OTUsIm5vbmNlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EdyIsInAiOiJDN1Zrcks5OGZZb29RdEZRRmx0Y3JuUGd0UGxZSFdxejFwc1lXeW0wMndvIn0.U2A5_QL9cziJjSzFxedXG43h3AvC2zg0BI3RJCZg8s8PNfdGFSkIFnjfJt_ZaPb-hnSOi6fKnce_m8KJp06mDw",
+      "env_sha256": "lwy6zy4E_hsBjf7Th9dYGVYPJ16FeNQ9o3jzW0PoQBk"
+    },
+    "V3b": {
+      "description": "content is a multi-part array with non-ASCII text; no forwardedProps",
+      "content": [
+        {
+          "type": "text",
+          "text": "Bonjour, ça va ? Résume le fil « projet » 🙂"
+        },
+        {
+          "type": "text",
+          "text": "日本語の部分もあります。"
+        }
+      ],
+      "forwardedProps": null,
+      "content_jcs": "[{\"text\":\"Bonjour, ça va ? Résume le fil « projet » 🙂\",\"type\":\"text\"},{\"text\":\"日本語の部分もあります。\",\"type\":\"text\"}]",
+      "content_sha256": "Pnd6eq0pPEk6UX6jE4dCmkBqlA6U1S5IKBUpDeyhC_8",
+      "props_jcs": "{}",
+      "props_sha256": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+      "p_members": {
+        "agent": "adam",
+        "content_sha256": "Pnd6eq0pPEk6UX6jE4dCmkBqlA6U1S5IKBUpDeyhC_8",
+        "msg": "msg-test-0002",
+        "props_sha256": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+        "thread": "thread-test-0001"
+      },
+      "p_jcs": "{\"agent\":\"adam\",\"content_sha256\":\"Pnd6eq0pPEk6UX6jE4dCmkBqlA6U1S5IKBUpDeyhC_8\",\"msg\":\"msg-test-0002\",\"props_sha256\":\"RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o\",\"thread\":\"thread-test-0001\"}",
+      "p": "_PRoroyaLOuqs08-iH18LyNllcgkXCtbba6nibtEi_4",
+      "protected_header_jcs": "{\"alg\":\"EdDSA\",\"kid\":\"MAE\"}",
+      "payload_jcs": "{\"aud\":\"https://api.test.invalid\",\"iat\":1794999995,\"nonce\":\"EBESExQVFhcYGRobHB0eHw\",\"p\":\"_PRoroyaLOuqs08-iH18LyNllcgkXCtbba6nibtEi_4\"}",
+      "envelope": "eyJhbGciOiJFZERTQSIsImtpZCI6Ik1BRSJ9.eyJhdWQiOiJodHRwczovL2FwaS50ZXN0LmludmFsaWQiLCJpYXQiOjE3OTQ5OTk5OTUsIm5vbmNlIjoiRUJFU0V4UVZGaGNZR1JvYkhCMGVIdyIsInAiOiJfUFJvcm95YUxPdXFzMDgtaUgxOEx5TmxsY2drWEN0YmJhNm5pYnRFaV80In0.qrq-PRaCfFLHmW8TGXB003BqzM_Q0pDFLZWF3JA4dc87GwkfKs2V5KezrVXdKtiqOGSs2xvdc_R_aBeN4o6cDQ",
+      "env_sha256": "4c_yemLettF1UPhkwMIUOYN3b9xc8W5vV6XfXSsi-SQ"
+    },
+    "V3c": {
+      "description": "content is one string; forwardedProps holds integers, a fraction and a nested object",
+      "content": "Run the tests again with more turns.",
+      "forwardedProps": {
+        "vymalo": {
+          "accessTier": "read",
+          "reasoning": "medium",
+          "model": "test-model"
+        },
+        "maxTurns": 12,
+        "temperature": 0.25,
+        "limits": {
+          "limit": 1500000,
+          "offset": -3
+        }
+      },
+      "content_jcs": "\"Run the tests again with more turns.\"",
+      "content_sha256": "g932rJJE-pTgtPFPzKyo_O8PT6UcQeC5Q-BiR3ZGRqU",
+      "props_jcs": "{\"limits\":{\"limit\":1500000,\"offset\":-3},\"maxTurns\":12,\"temperature\":0.25,\"vymalo\":{\"accessTier\":\"read\",\"model\":\"test-model\",\"reasoning\":\"medium\"}}",
+      "props_sha256": "ag-QZ8M5nVXqCYTRaoLjqAKBJzJkGN0p3OGDfaYrMDA",
+      "p_members": {
+        "agent": "adam",
+        "content_sha256": "g932rJJE-pTgtPFPzKyo_O8PT6UcQeC5Q-BiR3ZGRqU",
+        "msg": "msg-test-0003",
+        "props_sha256": "ag-QZ8M5nVXqCYTRaoLjqAKBJzJkGN0p3OGDfaYrMDA",
+        "thread": "thread-test-0001"
+      },
+      "p_jcs": "{\"agent\":\"adam\",\"content_sha256\":\"g932rJJE-pTgtPFPzKyo_O8PT6UcQeC5Q-BiR3ZGRqU\",\"msg\":\"msg-test-0003\",\"props_sha256\":\"ag-QZ8M5nVXqCYTRaoLjqAKBJzJkGN0p3OGDfaYrMDA\",\"thread\":\"thread-test-0001\"}",
+      "p": "UoU-YqCcZ2wRkp9-7e2s3qixFx-zcaeqPLwzycuB1Hc",
+      "protected_header_jcs": "{\"alg\":\"EdDSA\",\"kid\":\"MAE\"}",
+      "payload_jcs": "{\"aud\":\"https://api.test.invalid\",\"iat\":1794999995,\"nonce\":\"ICEiIyQlJicoKSorLC0uLw\",\"p\":\"UoU-YqCcZ2wRkp9-7e2s3qixFx-zcaeqPLwzycuB1Hc\"}",
+      "envelope": "eyJhbGciOiJFZERTQSIsImtpZCI6Ik1BRSJ9.eyJhdWQiOiJodHRwczovL2FwaS50ZXN0LmludmFsaWQiLCJpYXQiOjE3OTQ5OTk5OTUsIm5vbmNlIjoiSUNFaUl5UWxKaWNvS1NvckxDMHVMdyIsInAiOiJVb1UtWXFDY1oyd1JrcDktN2UyczNxaXhGeC16Y2FlcVBMd3p5Y3VCMUhjIn0.AGWZyp6L4ckv8HJdZ3GIaR85C60DbcvYgk_SOYJLeUbVTKd7aX-3aAyC8KpI50S64pg84llWKIot0VyynEuLAw",
+      "env_sha256": "nR0UGdbSkArMFtESuJDQl7FJn_zB1S8GRcA-qrbK1Z0"
+    }
+  }
+}

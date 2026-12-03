@@ -1,0 +1,54 @@
+{
+  "test_only": true,
+  "vector": "V7",
+  "description": "The turn signature: adam's signature of one model request, a compact JWS header.payload.signature with the header {alg, kid} and the payload {iat, nonce}. The signed bytes are BASE64URL(header) '.' BASE64URL(payload) '.' BASE64URL(binding), where the binding is the RFC 8785 form of {body_sha256, method, path, prompt_jti, run}: the verifier rebuilds it from the request, X-Run-Id and the prompt headers, so the third segment is never on the wire. V7a is cloud adam's (workload intermediate), V7b the device adam's (devices intermediate). Ed25519 is deterministic: exact bytes.",
+  "keys": {
+    "V7a": {
+      "leaf": "adam (V1)",
+      "kid": "IAE",
+      "seed_hex": "95767d71d7cc86081e2b95534a549fcad76f8997ec9d73a22801104b09cff6a4"
+    },
+    "V7b": {
+      "leaf": "device-turn (V1)",
+      "kid": "MAM",
+      "owner": "test-person-alice",
+      "use": "turn",
+      "seed_hex": "a80a47f216f0fdb73fa76c6ec4be175218918d4e5d580f9d7f0fe51f328fcafa"
+    }
+  },
+  "header": "Turn-Signature",
+  "vectors": {
+    "V7a": {
+      "call": "V2+V3a",
+      "path": "cloud",
+      "signer": "adam",
+      "kid": "IAE",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+      },
+      "protected_header_jcs": "{\"alg\":\"EdDSA\",\"kid\":\"IAE\"}",
+      "payload_jcs": "{\"iat\":1795000599,\"nonce\":\"iMBVjR5Gp7XDmjSHZv1AMQ\"}",
+      "binding_jcs": "{\"body_sha256\":\"l96mUuHYBDdzvt4Vt0Fn0OCVnF3N620ZBQaJJTdp-XI\",\"method\":\"POST\",\"path\":\"/v1/chat/completions\",\"prompt_jti\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"run\":\"run-test-0001\"}",
+      "signing_input": "eyJhbGciOiJFZERTQSIsImtpZCI6IklBRSJ9.eyJpYXQiOjE3OTUwMDA1OTksIm5vbmNlIjoiaU1CVmpSNUdwN1hEbWpTSFp2MUFNUSJ9.eyJib2R5X3NoYTI1NiI6Imw5Nm1VdUhZQkRkenZ0NFZ0MEZuME9DVm5GM042MjBaQlFhSkpUZHAtWEkiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS9jaGF0L2NvbXBsZXRpb25zIiwicHJvbXB0X2p0aSI6IkFRRUJBUUVCQVFFQkFRRUJBUUVCQVEiLCJydW4iOiJydW4tdGVzdC0wMDAxIn0",
+      "turn_signature": "eyJhbGciOiJFZERTQSIsImtpZCI6IklBRSJ9.eyJpYXQiOjE3OTUwMDA1OTksIm5vbmNlIjoiaU1CVmpSNUdwN1hEbWpTSFp2MUFNUSJ9.TcU9jGkH7IWf3SL50lKcFxisXKY-5ZzQqy15FwMLm7vCPiKyH7DE6BNw6oYg3YP4exy26Li-cZbDtoyk0hM-BA"
+    },
+    "V7b": {
+      "call": "D1",
+      "path": "device",
+      "signer": "device-turn",
+      "kid": "MAM",
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "body": "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Summarise the open pull requests of the example repository.\"}],\"stream\":true}"
+      },
+      "protected_header_jcs": "{\"alg\":\"EdDSA\",\"kid\":\"MAM\"}",
+      "payload_jcs": "{\"iat\":1795000599,\"nonce\":\"b83du4fJzo6pbk7iiO4vmQ\"}",
+      "binding_jcs": "{\"body_sha256\":\"l96mUuHYBDdzvt4Vt0Fn0OCVnF3N620ZBQaJJTdp-XI\",\"method\":\"POST\",\"path\":\"/v1/chat/completions\",\"prompt_jti\":\"YGFiY2RlZmdoaWprbG1ubw\",\"run\":\"run-test-0001\"}",
+      "signing_input": "eyJhbGciOiJFZERTQSIsImtpZCI6Ik1BTSJ9.eyJpYXQiOjE3OTUwMDA1OTksIm5vbmNlIjoiYjgzZHU0Zkp6bzZwYms3aWlPNHZtUSJ9.eyJib2R5X3NoYTI1NiI6Imw5Nm1VdUhZQkRkenZ0NFZ0MEZuME9DVm5GM042MjBaQlFhSkpUZHAtWEkiLCJtZXRob2QiOiJQT1NUIiwicGF0aCI6Ii92MS9jaGF0L2NvbXBsZXRpb25zIiwicHJvbXB0X2p0aSI6IllHRmlZMlJsWm1kb2FXcHJiRzF1YnciLCJydW4iOiJydW4tdGVzdC0wMDAxIn0",
+      "turn_signature": "eyJhbGciOiJFZERTQSIsImtpZCI6Ik1BTSJ9.eyJpYXQiOjE3OTUwMDA1OTksIm5vbmNlIjoiYjgzZHU0Zkp6bzZwYms3aWlPNHZtUSJ9.fFYmvUC0uypmAi-nCT-G8QTOGuXLv4gEcxMw3je4agKP7OW1D72IlHU19Qw-vAUSwB8Gv_bseb43EeagsZvpCQ"
+    }
+  }
+}

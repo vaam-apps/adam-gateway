@@ -1,0 +1,16 @@
+[package]
+name = "adam-llm-stream"
+description = "The compact answer stream of ADR-0058 (application/cbor-seq, Another-Stream: llm/1): items, encoder, incremental decoder and the flush rule. Pure: no I/O, no async runtime, no dependencies."
+version = "0.3.3"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

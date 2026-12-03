@@ -1,0 +1,40 @@
+# cargo-deny policy, run by CI's `deny` job (advisories | bans licenses sources) over the whole
+# workspace. An entry in an ignore or allow list is a decision: say why next to it, and say what removes it.
+
+[licenses]
+unused-allowed-license = "warn"
+confidence-threshold = 0.95
+allow = [
+    "Zlib",
+    "ISC",
+    "Unicode-3.0",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    # minicbor / minicbor-serde, cratestack's CBOR codec. Permissive (MIT-like, with a patent grant).
+    "BlueOak-1.0.0",
+    # borrow-or-share, under `referencing` (jsonschema's JSON-Schema resolver).
+    # MIT-0 is MIT without the attribution clause: strictly more permissive, and it is a small
+    # borrow/ownership helper, not code this workspace links into a trust boundary.
+    "MIT-0",
+]
+
+# The workspace's own crates are `publish = false` and carry no `license` yet (the owner will pick one); their licence
+# is not a dependency question.
+[licenses.private]
+ignore = true
+
+[advisories]
+ignore = [
+    # chrono is unmaintained (an `unmaintained` notice, not a vulnerability; no release fixes it).
+    # It is the date type of this workspace (the Anthropic model list, openbilling's SDK, the catalogue crate), so it
+    # cannot be dropped here alone. Remove when the workspace and those crates move to jiff or time.
+    "RUSTSEC-2026-0543",
+]
+
+[sources]
+unknown-git = "deny"
+allow-git = []
