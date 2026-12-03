@@ -696,3 +696,180 @@ fn a_provider_declares_the_optional_endpoints_it_implements_and_an_unknown_one_i
     );
     assert!(load(&unknown).is_err());
 }
+
+#[test]
+fn the_count_tokenizer_is_read_and_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let config = load(&text).expect("the example is valid");
+    assert_eq!(
+        config.models[0].extras.count_tokenizer,
+        Some(adam_gateway::catalogue::CountTokenizer::O200kBase)
+    );
+    assert!(config.providers[0].supports.is_empty());
+    // A tokenizer the gateway does not carry is refused.
+    assert!(
+        load(&text.replace("countTokenizer: o200k_base", "countTokenizer: p50k_base")).is_err()
+    );
+}
+
+/// The example with `responses` turned on, its Redis file in `dir`.
+fn with_responses(dir: &std::path::Path, section: &str) -> String {
+    std::fs::write(dir.join("responses-redis-url"), "redis://127.0.0.1:6379/\n").unwrap();
+    let section = section.replace(
+        "REDIS",
+        &dir.join("responses-redis-url").display().to_string(),
+    );
+    format!("{}\n{section}", example(dir))
+}
+
+#[test]
+fn the_response_store_is_off_when_absent_and_read_with_its_defaults() {
+    use adam_gateway::config::ResponseStoreSettings;
+    let dir = tempfile::tempdir().unwrap();
+    assert!(load(&example(dir.path())).unwrap().responses.is_none());
+
+    let redis = "responses:\n  store: { redis: { url: { file: REDIS } } }\n";
+    let config = load(&with_responses(dir.path(), redis)).unwrap();
+    let responses = config.responses.as_ref().expect("responses");
+    assert_eq!(responses.retention.as_secs(), 30 * 86_400);
+    match &responses.store {
+        ResponseStoreSettings::Redis {
+            prefix,
+            cluster,
+            timeout,
+            ..
+        } => {
+            assert_eq!(prefix, "gw:responses:");
+            assert!(!cluster);
+            assert_eq!(timeout.as_millis(), 150);
+        }
+        other @ ResponseStoreSettings::Memory => panic!("{other:?}"),
+    }
+    let printed = format!("{config:?}");
+    assert!(!printed.contains("redis://127.0.0.1"), "{printed}");
+
+    let full = "responses:\n  retention: 12h\n  store:\n    redis: { url: { file: REDIS }, mode: cluster, keyPrefix: 'x:', timeoutMs: 300 }\n";
+    let config = load(&with_responses(dir.path(), full)).unwrap();
+    let responses = config.responses.unwrap();
+    assert_eq!(responses.retention.as_secs(), 12 * 3_600);
+    assert!(matches!(
+        responses.store,
+        ResponseStoreSettings::Redis { cluster: true, ref prefix, .. } if prefix == "x:"
+    ));
+
+    let memory = "responses:\n  store: { memory: {} }\n";
+    let config = load(&with_responses(dir.path(), memory)).unwrap();
+    assert!(matches!(
+        config.responses.unwrap().store,
+        ResponseStoreSettings::Memory
+    ));
+}
+
+#[test]
+fn the_response_store_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let redis = "responses:\n  retention: 30d\n  store: { redis: { url: { file: REDIS } } }\n";
+    for (from, to, key) in [
+        (
+            "url: { file: REDIS }",
+            "url: { env: RESPONSES_REDIS }",
+            "responses.store.redis.url",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { file: REDIS }, keyPrefix: '{x}'",
+            "responses.store.redis.keyPrefix",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { file: REDIS }, timeoutMs: 0",
+            "responses.store.redis.timeoutMs",
+        ),
+        ("retention: 30d", "retention: 30", "responses"),
+        ("retention: 30d", "retention: 30w", "responses.retention"),
+        ("retention: 30d", "retention: 0d", "responses.retention"),
+        (
+            "retention: 30d",
+            "retention: 30 days",
+            "responses.retention",
+        ),
+        ("retention: 30d", "retention: 4000d", "responses.retention"),
+        (
+            "retention: 30d",
+            "retention: 30d\n  unknown: 1",
+            "responses",
+        ),
+        (
+            "store: { redis: { url: { file: REDIS } } }",
+            "store: { memory: {}, redis: { url: { file: REDIS } } }",
+            "responses.store",
+        ),
+        (
+            "store: { redis: { url: { file: REDIS } } }",
+            "store: {}",
+            "responses.store",
+        ),
+        (
+            "store: { redis: { url: { file: REDIS } } }",
+            "store: { memory: { size: 1 } }",
+            "responses",
+        ),
+    ] {
+        let text = with_responses(dir.path(), &redis.replace(from, to));
+        assert_ne!(redis, redis.replace(from, to));
+        assert!(errors_of(&text).contains(key), "{to}: {}", errors_of(&text));
+    }
+    // A retention with no store has nothing to apply to.
+    let lonely = with_responses(dir.path(), "responses:\n  retention: 30d\n");
+    assert!(errors_of(&lonely).contains("responses.retention"));
+}
+
+#[test]
+fn the_websocket_limits_have_defaults_and_are_validated() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let config = load(&text).expect("the example is valid");
+    assert_eq!(
+        config.websocket.idle_timeout,
+        std::time::Duration::from_secs(300)
+    );
+    assert_eq!(config.websocket.max_message_bytes, 32 << 20);
+    assert_eq!(
+        config.websocket.max_lifetime,
+        std::time::Duration::from_secs(3600)
+    );
+
+    let set = format!(
+        "{text}\nresponses: {{ websocket: {{ idleTimeout: 90s, maxMessageBytes: 1048576 }} }}\n"
+    );
+    let config = load(&set).unwrap();
+    assert_eq!(
+        config.websocket.idle_timeout,
+        std::time::Duration::from_secs(90)
+    );
+    assert_eq!(config.websocket.max_message_bytes, 1 << 20);
+    let minutes = format!("{text}\nresponses: {{ websocket: {{ idleTimeout: 2m }} }}\n");
+    assert_eq!(
+        load(&minutes).unwrap().websocket.idle_timeout,
+        std::time::Duration::from_secs(120)
+    );
+
+    for (bad, key) in [
+        ("idleTimeout: 0s", "responses.websocket.idleTimeout"),
+        ("idleTimeout: 2h", "responses.websocket.idleTimeout"),
+        ("idleTimeout: 5", "responses.websocket.idleTimeout"),
+        ("idleTimeout: soon", "responses.websocket.idleTimeout"),
+        ("maxMessageBytes: 10", "responses.websocket.maxMessageBytes"),
+        (
+            "maxMessageBytes: 999999999999",
+            "responses.websocket.maxMessageBytes",
+        ),
+    ] {
+        let refused = format!("{text}\nresponses: {{ websocket: {{ {bad} }} }}\n");
+        assert!(errors_of(&refused).contains(key), "{bad}");
+    }
+    // A key that does not exist is refused, not ignored.
+    let unknown = format!("{text}\nresponses: {{ websocket: {{ maxLifetime: 5m }} }}\n");
+    assert!(load(&unknown).is_err());
+}

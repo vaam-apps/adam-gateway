@@ -129,6 +129,16 @@ pub enum UpstreamBody {
     Stream(BoxStream<'static, Result<Chunk, ProviderError>>),
 }
 
+/// An upstream's answer to a token count: its status and a JSON body, already in OpenAI's shape (the count object
+/// `{"object":"response.input_tokens","input_tokens":N}` on success, OpenAI's error shape otherwise).
+#[derive(Clone, Debug)]
+pub struct CountAnswer {
+    /// The provider's status, passed to the caller as it is.
+    pub status: u16,
+    /// The body.
+    pub body: Bytes,
+}
+
 /// A provider could not answer. Names no value (a URL, a key, a body).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
@@ -192,6 +202,69 @@ pub trait ModelProvider: Send + Sync {
         wire: Wire,
         request: UpstreamRequest,
     ) -> Result<UpstreamResponse, ProviderError>;
+
+    /// Count the input tokens of a Responses request (`POST {openai}/responses/input_tokens`, ADR-AG-0001) without
+    /// running the model. `request.body` is the caller's body, its `model` already the provider's name.
+    ///
+    /// `Ok(None)` (the default) means this provider has no way to count: the gateway counts with the
+    /// model's tokenizer instead. A provider's own error status is an `Ok(Some(..))` in OpenAI's error shape.
+    ///
+    /// # Errors
+    /// A [`ProviderError`] when no answer came, or the request has what the provider's wire cannot carry.
+    async fn count_input_tokens(
+        &self,
+        _request: UpstreamRequest,
+    ) -> Result<Option<CountAnswer>, ProviderError> {
+        Ok(None)
+    }
+
+    /// Whether the provider is a Responses upstream that keeps the responses it answers (`previous_response_id` can go to
+    /// it as it is). A translated wire (Chat Completions, Anthropic, Gemini) does not. Default: no.
+    fn keeps_responses(&self) -> bool {
+        false
+    }
+
+    /// Ask the provider to delete the response `id` it holds (`DELETE {baseUrl}/responses/{id}`). Best effort: the gateway
+    /// logs and meters a failure and never fails its caller for it (ADR-AG-0001). Default: nothing to delete, a translated
+    /// wire holds no response.
+    ///
+    /// # Errors
+    /// A [`ProviderError`] when the provider could not be asked or refused.
+    async fn delete_response(&self, _id: &str) -> Result<(), ProviderError> {
+        Ok(())
+    }
+}
+
+/// OpenAI's count object, `{"object":"response.input_tokens","input_tokens":N}` (the `openai` SDK's
+/// `InputTokenCountResponse`).
+#[must_use]
+pub fn count_object(input_tokens: u64) -> Bytes {
+    Bytes::from(
+        serde_json::json!({"object": "response.input_tokens", "input_tokens": input_tokens})
+            .to_string(),
+    )
+}
+
+/// `DELETE {base_url}/responses/{id}` with the provider's key. A `404` is a success: the response is gone either way.
+pub(crate) async fn delete_upstream(
+    client: &reqwest::Client,
+    base_url: &str,
+    key: Option<&str>,
+    id: &str,
+) -> Result<(), ProviderError> {
+    let mut call = client.delete(format!("{base_url}/responses/{id}"));
+    if let Some(key) = key {
+        let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| ProviderError::Unreachable)?;
+        value.set_sensitive(true);
+        call = call.header(axum::http::header::AUTHORIZATION, value);
+    }
+    let response = call.send().await.map_err(classify)?;
+    if response.status().is_success() || response.status() == reqwest::StatusCode::NOT_FOUND {
+        Ok(())
+    } else {
+        Err(ProviderError::Interrupted)
+    }
 }
 
 /// A provider that speaks OpenAI's wires at `base_url` (`https://api.deepinfra.com/v1/openai`) and
@@ -279,6 +352,14 @@ impl ModelProvider for OpenAiCompatible {
         self.supports.contains(&endpoint)
     }
 
+    fn keeps_responses(&self) -> bool {
+        self.wires.contains(&Wire::Responses)
+    }
+
+    async fn delete_response(&self, id: &str) -> Result<(), ProviderError> {
+        delete_upstream(&self.client, &self.base_url, self.key.as_deref(), id).await
+    }
+
     async fn send(
         &self,
         wire: Wire,
@@ -322,6 +403,34 @@ impl ModelProvider for OpenAiCompatible {
             transport: UpstreamTransport::Sse,
             body,
         })
+    }
+
+    /// Passes the call through to `POST {baseUrl}/responses/input_tokens` when the provider declares
+    /// `input_tokens`; `None` otherwise.
+    async fn count_input_tokens(
+        &self,
+        request: UpstreamRequest,
+    ) -> Result<Option<CountAnswer>, ProviderError> {
+        if !self.supports.contains(&ResponsesEndpoint::InputTokens) {
+            return Ok(None);
+        }
+        let mut call = self
+            .client
+            .post(format!("{}/responses/input_tokens", self.base_url))
+            .header(axum::http::header::CONTENT_TYPE, "application/json");
+        for (name, value) in request.headers {
+            call = call.header(name, value);
+        }
+        if let Some(key) = &self.key {
+            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(|_| ProviderError::Unreachable)?;
+            value.set_sensitive(true);
+            call = call.header(axum::http::header::AUTHORIZATION, value);
+        }
+        let response = call.body(request.body).send().await.map_err(classify)?;
+        let status = response.status().as_u16();
+        let body = response.bytes().await.map_err(classify)?;
+        Ok(Some(CountAnswer { status, body }))
     }
 }
 

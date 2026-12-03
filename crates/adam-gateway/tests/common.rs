@@ -112,10 +112,17 @@ async fn responses(
     }
     let usage = json!({"input_tokens": 1000, "output_tokens": 500, "total_tokens": 1500,
         "input_tokens_details": {"cached_tokens": 400}, "output_tokens_details": {"reasoning_tokens": 120}});
-    let response = json!({"id": "resp_abc", "object": "response", "model": format!("{model}-0731"), "status": "completed",
+    // A test that stores several responses names each one's id: `metadata.stub_id`.
+    let id = request["metadata"]["stub_id"]
+        .as_str()
+        .unwrap_or("resp_abc")
+        .to_owned();
+    let response = json!({"id": id, "object": "response", "model": format!("{model}-0731"), "status": "completed",
         "output": [{"type": "message", "content": [{"type": "output_text", "text": "the answer"}]}], "usage": usage});
     if model.starts_with("stream") {
-        let first = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_abc\",\"model\":\"m-0731\",\"status\":\"in_progress\"}}\n\n".to_owned();
+        let first = format!(
+            "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"{id}\",\"model\":\"m-0731\",\"status\":\"in_progress\"}}}}\n\n"
+        );
         let last = format!(
             "event: response.completed\ndata: {}\n\n",
             json!({"type": "response.completed", "response": response})
@@ -127,6 +134,49 @@ async fn responses(
         return sse(stub, vec![first], vec![delta, last]);
     }
     json_response(StatusCode::OK, &response)
+}
+
+/// `POST /responses/input_tokens`: OpenAI's count object; a `fail-*` model is a 429.
+async fn responses_input_tokens(
+    State(stub): State<Arc<Stub>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    let request = record(&stub, "/responses/input_tokens", &headers, &body);
+    if request["model"].as_str().unwrap_or("").starts_with("fail") {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"error": {"message": "slow down", "type": "rate_limit"}}),
+        );
+    }
+    json_response(
+        StatusCode::OK,
+        &json!({"object": "response.input_tokens", "input_tokens": 123}),
+    )
+}
+
+/// `DELETE /responses/{id}`: records the call; an id that starts with `resp_upfail` is a 500.
+async fn delete_response(
+    State(stub): State<Arc<Stub>>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    record(
+        &stub,
+        &format!("DELETE /responses/{id}"),
+        &headers,
+        &Bytes::new(),
+    );
+    if id.starts_with("resp_upfail") {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error": {"message": "no"}}),
+        );
+    }
+    json_response(
+        StatusCode::OK,
+        &json!({"id": id, "object": "response", "deleted": true}),
+    )
 }
 
 /// `POST /responses/compact`: OpenAI's `CompactedResponse`, as a Responses upstream that implements it answers
@@ -150,6 +200,22 @@ async fn responses_compact(
             "usage": {"input_tokens": 1200, "input_tokens_details": {"cached_tokens": 200},
                 "output_tokens": 300, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 1500}}),
     )
+}
+
+/// `POST /messages/count_tokens`: Anthropic's `{"input_tokens": N}`; a `fail-*` model is a 429 in Anthropic's shape.
+async fn messages_count_tokens(
+    State(stub): State<Arc<Stub>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    let request = record(&stub, "/messages/count_tokens", &headers, &body);
+    if request["model"].as_str().unwrap_or("").starts_with("fail") {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}}),
+        );
+    }
+    json_response(StatusCode::OK, &json!({"input_tokens": 77}))
 }
 
 /// `POST /chat/completions`: Chat Completions chunks, scripted by the provider's model name. `stream-*` waits for
@@ -451,6 +517,16 @@ async fn generate_content(
     let mut request = record(&stub, &path, &headers, &body);
     let model = rest.split(':').next().unwrap_or("").to_owned();
     request["model"] = json!(model);
+    if rest.ends_with(":countTokens") {
+        return if model.starts_with("fail") {
+            json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                &json!({"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}}),
+            )
+        } else {
+            json_response(StatusCode::OK, &json!({"totalTokens": 55}))
+        };
+    }
     if model.starts_with("fail") {
         return json_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -623,7 +699,19 @@ pub async fn start_stub() -> (Arc<Stub>, std::net::SocketAddr) {
     let stub = Arc::new(Stub::default());
     let app = Router::new()
         .route("/v1/openai/responses", post(responses).get(ws_responses))
+        .route(
+            "/v1/openai/responses/input_tokens",
+            post(responses_input_tokens),
+        )
+        .route(
+            "/v1/openai/messages/count_tokens",
+            post(messages_count_tokens),
+        )
         .route("/v1/openai/responses/compact", post(responses_compact))
+        .route(
+            "/v1/openai/responses/{id}",
+            axum::routing::delete(delete_response),
+        )
         .route("/v1/openai/chat/completions", post(chat_completions))
         .route("/v1/openai/messages", post(messages))
         .route("/v1/openai/models/{*rest}", post(generate_content))
@@ -695,6 +783,8 @@ pub struct Options {
     /// The per-model rate limits (`limits`): window, default, each model's own, and the counters' store and clock.
     pub limits: Option<LimitsSetup>,
     pub usage: Option<Arc<dyn UsageSink>>,
+    /// The response store (`responses.store`), as `main` builds it.
+    pub responses: Option<Arc<dyn adam_gateway::store::ResponseStore>>,
     pub pipelines: Option<Pipelines>,
     pub key_file: Option<std::path::PathBuf>,
     pub models: Option<Vec<ModelEntry>>,
@@ -706,6 +796,8 @@ pub struct Options {
     pub surfaces: adam_gateway::api::Surfaces,
     /// `providers[].supports` of a Responses provider.
     pub supports: Vec<adam_gateway::provider::ResponsesEndpoint>,
+    /// The Responses WebSocket mode's limits (`responses.websocket`).
+    pub websocket: adam_gateway::responses_ws::WebsocketSettings,
 }
 
 impl Default for Options {
@@ -721,6 +813,7 @@ impl Default for Options {
             signed_agents: None,
             limits: None,
             usage: None,
+            responses: None,
             pipelines: None,
             key_file: None,
             models: None,
@@ -728,6 +821,7 @@ impl Default for Options {
             base_path: adam_service::base_path::BasePath::root(),
             surfaces: adam_gateway::api::Surfaces::default(),
             supports: Vec::new(),
+            websocket: adam_gateway::responses_ws::WebsocketSettings::default(),
         }
     }
 }
@@ -843,11 +937,13 @@ pub async fn start(options: Options) -> Harness {
                 telemetry.clone(),
             )
         }),
+        responses: options.responses,
         budget: BudgetGate::new(mode, source, telemetry.clone()),
         usage: options
             .usage
             .unwrap_or_else(|| usage.clone() as Arc<dyn UsageSink>),
         telemetry,
+        websocket: options.websocket,
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The price a model is listed at, in nano-USD per million tokens. Display only.
@@ -38,6 +40,17 @@ pub struct DisplayPrice {
 /// which of them a model takes is model-dependent). A model's list may only hold these.
 pub const REASONING_EFFORTS: [&str; 7] =
     ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The tokenizer the gateway counts a model's input with when the upstream cannot count it
+/// (`models[].countTokenizer`, `POST {openai}/responses/input_tokens`). Both tables ship inside the `tiktoken-rs` crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CountTokenizer {
+    /// `o200k_base`, the table of OpenAI's current models.
+    O200kBase,
+    /// `cl100k_base`, the table of the GPT-4 and GPT-3.5 generation.
+    Cl100kBase,
+}
 
 /// What a model's reasoning looks like to a caller: OpenRouter's `reasoning` object, field for field
 /// (`mandatory`, `default_enabled`, `supported_efforts`, `default_effort`). Each effort is a value of the
@@ -86,6 +99,9 @@ pub struct ModelExtras {
     pub default_parameters: BTreeMap<String, Option<f64>>,
     /// `reasoning`; null when absent.
     pub reasoning: Option<Reasoning>,
+    /// The tokenizer for a local input-token count (not an OpenRouter field, never listed). None: a count that
+    /// the upstream cannot answer is refused (400 `input_tokens_unsupported`).
+    pub count_tokenizer: Option<CountTokenizer>,
     /// `expiration_date` (`YYYY-MM-DD`): the date after which the model may be removed; null when absent.
     pub expiration_date: Option<String>,
     /// `knowledge_cutoff` (`YYYY-MM-DD`): the date up to which the model was trained; null when absent.

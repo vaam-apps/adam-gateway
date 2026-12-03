@@ -64,6 +64,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
 subtle = "2"
+# Local token counts (`POST /responses/input_tokens`): the BPE tables ship inside the crate, so counting never goes to the network. 0.12.1 of 2026-09-24; a single maintainer (zurawiki), 28M downloads, on crates.io since 2023.
+tiktoken-rs = "=0.12.1"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "signal", "sync"] }

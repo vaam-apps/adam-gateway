@@ -26,7 +26,8 @@ anyhow.workspace = true
 async-trait.workspace = true
 # RFC 3339 dates in the Anthropic model list (`created_at`).
 chrono.workspace = true
-axum.workspace = true
+# `ws`: the Responses WebSocket mode served downstream (ADR-AG-0002).
+axum = { workspace = true, features = ["ws"] }
 # The prompt headers are base64url.
 base64.workspace = true
 bytes.workspace = true
@@ -50,6 +51,7 @@ tokio.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-webpki-roots"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
 webpki-roots.workspace = true
+tiktoken-rs.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
 uuid.workspace = true
@@ -62,7 +64,6 @@ adam-service = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
-axum = { workspace = true, features = ["ws"] }
 tracing-subscriber.workspace = true
 
 [[bench]]

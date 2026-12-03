@@ -204,3 +204,45 @@ impl FakeOpenBilling {
         self.seen.lock().await.clone()
     }
 }
+
+/// A response store that never answers: a test of what the gateway does when the store is down (a write is a warning and a
+/// metric, never a failed call; a read is a 503).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FailingResponseStore;
+
+#[async_trait]
+impl crate::store::ResponseStore for FailingResponseStore {
+    async fn put(
+        &self,
+        _account: &str,
+        _id: &str,
+        _record: &crate::store::StoredResponse,
+        _input_items: &[serde_json::Value],
+    ) -> Result<(), crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+
+    async fn get(
+        &self,
+        _account: &str,
+        _id: &str,
+    ) -> Result<Option<crate::store::StoredResponse>, crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+
+    async fn input_items(
+        &self,
+        _account: &str,
+        _id: &str,
+    ) -> Result<Option<Vec<serde_json::Value>>, crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+
+    async fn delete(&self, _account: &str, _id: &str) -> Result<bool, crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+
+    async fn purge_account(&self, _account: &str) -> Result<u64, crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+}

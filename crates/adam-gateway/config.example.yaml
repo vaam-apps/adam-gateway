@@ -134,6 +134,35 @@ catalog:
 #     example-model: { perAccount: 60, total: 600 }
 #     example-local-model: {}           # neither: unlimited
 
+# The Responses API's state (ADR-AG-0001): where the gateway keeps each response it answered, under the account that made
+# it, so a caller can retrieve it (`GET /openai/v1/responses/{id}`), delete it, list its input items, and continue from it
+# with `previous_response_id` on any upstream. Off when absent: those endpoints answer 501 `response_store_disabled`, and a
+# create keeps nothing. A stored response holds what a person wrote and what the model answered: personal data. Production
+# uses a Redis with TLS and ACLs; `memory: {}` is for tests and one local process (nothing survives a restart, replicas do
+# not share it). `retention` is the TTL of every key (a whole number and `s`, `m`, `h` or `d`; default 30d). Left out of this
+# example's file so that it loads without a Redis; a deployment adds, for instance:
+#
+# responses:
+#   store:
+#     redis:
+#       url: { file: /secrets/responses-redis/url }
+#       mode: single                    # or `cluster`
+#       caFile: /secrets/responses-redis/ca.pem   # for a `rediss://` server under a private CA
+#       keyPrefix: "gw:responses:"      # the default
+#       timeoutMs: 150
+#   retention: 30d
+#
+# `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key of one account and prints how many went.
+
+# The Responses API's own settings. `websocket` is OpenAI's WebSocket mode (`responses.connect`): the gateway serves
+# `GET {openai}/responses` with an upgrade itself (ADR-AG-0002). Both keys are optional; the values are the defaults.
+# A socket also lives at most 60 minutes, which is not a setting. Until the deployment's edge routes the upgrade (an edge
+# route and the proxy's WebSocket setting), the mode is reachable only inside the cluster.
+responses:
+  websocket:
+    idleTimeout: 5m          # no frame from the client and no response running for this long closes the socket (1s to 60m)
+    maxMessageBytes: 33554432  # a larger frame is refused (`message_too_large`) and the socket closes (code 1009)
+
 providers:
   - id: deepinfra
     baseUrl: https://api.deepinfra.com/v1/openai
@@ -144,8 +173,11 @@ providers:
     # upgrade is refused). Only OpenAI's own Responses API is verified to have the mode; DeepInfra's is *unverified*.
     # transport: sse
     # The optional Responses endpoints this upstream implements (ADR-AG-0001): `compact` (`POST {baseUrl}/responses/compact`)
-    # and `input_tokens`. A listed one is passed through. Any other is served by the gateway: `compact` with a summarising
-    # call to the same model. Default none. Only a `responses` upstream reads it.
+    # and `input_tokens` (`POST {baseUrl}/responses/input_tokens`). A listed one is passed through. Any other is served by
+    # the gateway: `compact` with a summarising call to the same model, `input_tokens` with a local count by the model's
+    # `countTokenizer` (a model without one is refused with 400 `input_tokens_unsupported`). Default none. Only a
+    # `responses` upstream reads it; an Anthropic or Gemini provider counts upstream without being listed, and a Chat
+    # Completions provider is always counted by the gateway.
     # supports: [compact]
   # A provider that speaks Chat Completions, not Responses (ADR-0058, amended 2026-12-02): the Responses front door
   # stays, the gateway translates at its edge. One adapter for DeepInfra, Fireworks, Together, OpenRouter, llama.cpp
@@ -237,6 +269,10 @@ models:
     tokenizer: Other
     provider: deepinfra
     providerModel: example-org/example-model
+    # The tokenizer for `POST /openai/v1/responses/input_tokens` when the provider cannot count: `o200k_base` or
+    # `cl100k_base`. Absent: that count is refused 400 `input_tokens_unsupported`. (`tokenizer` above is
+    # OpenRouter's display field and is unrelated.)
+    countTokenizer: o200k_base
     contextLength: 1000000
     maxCompletionTokens: 131072
     supportedParameters: [tools, tool_choice, temperature, top_p, top_k, max_tokens, stop, frequency_penalty, presence_penalty, seed, response_format, structured_outputs, reasoning]

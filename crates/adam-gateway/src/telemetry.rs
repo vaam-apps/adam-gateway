@@ -197,6 +197,8 @@ struct Instruments {
     // The gateway's own, named as the repository's other metrics are.
     usage_missing: Counter<u64>,
     usage_sink_failures: Counter<u64>,
+    response_store_failures: Counter<u64>,
+    response_upstream_delete_failures: Counter<u64>,
     upstream_fallbacks: Counter<u64>,
     budget_decisions: Counter<u64>,
     rate_limited: Counter<u64>,
@@ -204,6 +206,10 @@ struct Instruments {
     debit_total: Counter<u64>,
     debit_retries: Counter<u64>,
     debit_pending: UpDownCounter<i64>,
+    // The Responses WebSocket mode's own (ADR-AG-0002).
+    websocket_opened: Counter<u64>,
+    websocket_closed: Counter<u64>,
+    websocket_frames_refused: Counter<u64>,
     // The compact stream's own (the load study of ADR-0058).
     streams_active: UpDownCounter<i64>,
     flush_delay: Histogram<f64>,
@@ -348,6 +354,10 @@ impl Telemetry {
             ),
             usage_missing: m.u64_counter("llm_usage_missing_total").build(),
             usage_sink_failures: m.u64_counter("llm_usage_sink_failures_total").build(),
+            response_store_failures: m.u64_counter("llm_response_store_failures_total").build(),
+            response_upstream_delete_failures: m
+                .u64_counter("llm_response_upstream_delete_failures_total")
+                .build(),
             upstream_fallbacks: m.u64_counter("llm_upstream_fallbacks_total").build(),
             budget_decisions: m.u64_counter("llm_budget_decisions_total").build(),
             rate_limited: m
@@ -365,6 +375,18 @@ impl Telemetry {
             debit_pending: m
                 .i64_up_down_counter("llm_debit_pending")
                 .with_description("Debits queued or being sent.")
+                .build(),
+            websocket_opened: m
+                .u64_counter("llm_websocket_opened_total")
+                .with_description("Responses WebSocket connections accepted.")
+                .build(),
+            websocket_closed: m
+                .u64_counter("llm_websocket_closed_total")
+                .with_description("Responses WebSocket connections ended, by reason (client, idle, lifetime, too_large, error).")
+                .build(),
+            websocket_frames_refused: m
+                .u64_counter("llm_websocket_frames_refused_total")
+                .with_description("Frames a Responses WebSocket connection refused, by reason (invalid_json, unknown_event_type, message_too_large, background_not_supported).")
                 .build(),
             streams_active: m
                 .i64_up_down_counter("llm_streams_active")
@@ -455,6 +477,20 @@ impl Telemetry {
         self.0.i.debit_pending.add(delta, &[]);
     }
 
+    /// The response store failed an `operation` (`put`, `get`, `delete`): a write is a warning and this count, never a
+    /// failed call (ADR-AG-0001).
+    pub fn response_store_failure(&self, operation: &'static str) {
+        self.0
+            .i
+            .response_store_failures
+            .add(1, &[KeyValue::new("operation", operation)]);
+    }
+
+    /// The best-effort `DELETE` of a stored response upstream failed (ADR-AG-0001).
+    pub fn response_upstream_delete_failure(&self) {
+        self.0.i.response_upstream_delete_failures.add(1, &[]);
+    }
+
     /// A balance check, in `mode` (`enforce`), with its `decision` (`allowed`, `exhausted`, `unknown`).
     pub fn budget_decision(&self, mode: &'static str, decision: &'static str) {
         self.0.i.budget_decisions.add(
@@ -475,6 +511,27 @@ impl Telemetry {
                 KeyValue::new("scope", scope),
             ],
         );
+    }
+
+    /// A Responses WebSocket connection was accepted (ADR-AG-0002).
+    pub fn websocket_opened(&self) {
+        self.0.i.websocket_opened.add(1, &[]);
+    }
+
+    /// A Responses WebSocket connection ended. `reason` is a fixed word, never a value of the connection.
+    pub fn websocket_closed(&self, reason: &'static str) {
+        self.0
+            .i
+            .websocket_closed
+            .add(1, &[KeyValue::new("reason", reason)]);
+    }
+
+    /// A Responses WebSocket connection refused a frame. `reason` is a fixed word; the frame is never recorded.
+    pub fn websocket_frame_refused(&self, reason: &'static str) {
+        self.0
+            .i
+            .websocket_frames_refused
+            .add(1, &[KeyValue::new("reason", reason)]);
     }
 
     /// A request has arrived. The request span (`adam_service::telemetry::RequestSpan`, which took

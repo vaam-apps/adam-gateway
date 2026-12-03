@@ -20,6 +20,9 @@
 //!   redis: { url: { file: /secrets/limits-redis/url } }   # shared by every replica; fails closed
 //!   default: { perAccount: 30 }        # for a model that names none
 //!   models: { example-model: { perAccount: 60, total: 600 } }
+//! responses:                           # off when absent: the stateful endpoints answer 501 (ADR-AG-0001)
+//!   store: { redis: { url: { file: /secrets/responses-redis/url } } }   # or `memory: {}` for one local process
+//!   retention: 30d                     # the TTL of every key (default 30d)
 //! usage: { sink: otel }
 //! telemetry:
 //!   otlpEndpoint: http://otel-collector:4318
@@ -61,7 +64,8 @@ use crate::anthropic::{AnthropicSettings, Auth, Thinking};
 use crate::api::Surfaces;
 use crate::budget::BudgetMode;
 use crate::catalogue::{
-    DisplayPrice, ModelEntry, ModelExtras, REASONING_EFFORTS, Reasoning, RequestLimits,
+    CountTokenizer, DisplayPrice, ModelEntry, ModelExtras, REASONING_EFFORTS, Reasoning,
+    RequestLimits,
 };
 use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
 use crate::gemini::{GeminiSettings, GeminiThinking};
@@ -104,6 +108,78 @@ pub struct FileConfig {
     /// Where each provider-compatible surface is served, under `listen.basePath`.
     #[serde(default)]
     pub surfaces: SurfacesSection,
+    /// The Responses API's own settings: the state it keeps (off when it names no store) and the WebSocket mode.
+    #[serde(default)]
+    pub responses: ResponsesSection,
+}
+
+/// `responses.websocket`: the limits of a socket. A socket also lives at most 60 minutes (not a setting).
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WebsocketSection {
+    /// A socket with no frame from the client, and no response running, for this long is closed. A whole number and a
+    /// unit (`ms`, `s`, `m`, `h`): `30s`, `5m`. From 1s to 60m, default `5m`.
+    pub idle_timeout: Option<String>,
+    /// The largest frame, bytes (1024 to 134217728, default 33554432: the HTTP body limit). A larger frame is
+    /// refused with the `message_too_large` event and the socket closes with code 1009.
+    pub max_message_bytes: Option<u64>,
+}
+
+/// A duration written as a whole number and a unit: `ms`, `s`, `m` or `h`.
+fn parse_duration(text: &str) -> Option<Duration> {
+    let digits = text.find(|c: char| !c.is_ascii_digit())?;
+    let (number, unit) = text.split_at(digits);
+    let number: u64 = number.parse().ok()?;
+    match unit {
+        "ms" => Some(Duration::from_millis(number)),
+        "s" => Some(Duration::from_secs(number)),
+        "m" => number.checked_mul(60).map(Duration::from_secs),
+        "h" => number.checked_mul(3600).map(Duration::from_secs),
+        _ => None,
+    }
+}
+
+impl WebsocketSection {
+    /// The rules, under `responses.websocket`.
+    fn rules(&self) -> Vec<FileError> {
+        let mut errors = Vec::new();
+        if let Some(text) = &self.idle_timeout {
+            let in_range = parse_duration(text)
+                .is_some_and(|d| d >= Duration::from_secs(1) && d <= Duration::from_secs(60 * 60));
+            if !in_range {
+                errors.push(FileError::rule(
+                    "responses.websocket.idleTimeout",
+                    "expected a whole number and a unit (ms, s, m, h) from 1s to 60m, such as `5m`",
+                ));
+            }
+        }
+        if let Some(bytes) = self.max_message_bytes
+            && !(1024..=128 << 20).contains(&bytes)
+        {
+            errors.push(FileError::rule(
+                "responses.websocket.maxMessageBytes",
+                "expected a whole number of bytes between 1024 and 134217728",
+            ));
+        }
+        errors
+    }
+
+    /// The settings, with the defaults. Run after the rules, so a value that does not parse is already refused.
+    fn settings(&self) -> crate::responses_ws::WebsocketSettings {
+        let defaults = crate::responses_ws::WebsocketSettings::default();
+        crate::responses_ws::WebsocketSettings {
+            idle_timeout: self
+                .idle_timeout
+                .as_deref()
+                .and_then(parse_duration)
+                .unwrap_or(defaults.idle_timeout),
+            max_message_bytes: self
+                .max_message_bytes
+                .and_then(|bytes| usize::try_from(bytes).ok())
+                .unwrap_or(defaults.max_message_bytes),
+            max_lifetime: defaults.max_lifetime,
+        }
+    }
 }
 
 /// `surfaces`: each provider-compatible surface's prefix. No surface is served at the bare root.
@@ -287,6 +363,122 @@ pub struct LimitsSection {
     /// A model's own limit, by catalogue id. It replaces `default` for that model, whole.
     #[serde(default)]
     pub models: BTreeMap<String, ModelLimitSection>,
+}
+
+/// `responses`: settings of the Responses API (ADR-AG-0001, ADR-AG-0002). Without a store, retrieve, delete and input
+/// items answer 501 `response_store_disabled`, and a create behaves as it did before the store.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResponsesSection {
+    /// The WebSocket mode (`GET {openai}/responses` with an upgrade).
+    #[serde(default)]
+    pub websocket: WebsocketSection,
+    /// Where the responses are kept.
+    pub store: Option<ResponseStoreSection>,
+    /// How long a stored response lives, as a whole number and a unit (`s`, `m`, `h` or `d`): `30d`, the default. It is the
+    /// TTL of every key of a response.
+    pub retention: Option<String>,
+}
+
+/// `responses.store`: exactly one of `memory` and `redis`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResponseStoreSection {
+    /// Keep the responses in this process (`memory: {}`): tests and one local process. Nothing survives a restart, and
+    /// replicas do not share it.
+    pub memory: Option<MemoryStoreSection>,
+    /// Keep them in the gateway's own Redis, shared by every replica.
+    pub redis: Option<ResponsesRedisSection>,
+}
+
+/// `responses.store.memory`: no setting.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MemoryStoreSection {}
+
+/// `responses.store.redis`: as `limits.redis`, with a prefix of its own (default `gw:responses:`).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResponsesRedisSection {
+    /// The connection URL: a mounted file.
+    pub url: SecretRef,
+    /// `single` (default) or `cluster`.
+    #[serde(default)]
+    pub mode: RedisMode,
+    /// A PEM file of the CA that signs a `rediss://` server's certificate.
+    pub ca_file: Option<PathBuf>,
+    /// The prefix of every key (default `gw:responses:`).
+    #[serde(default = "default_responses_prefix")]
+    pub key_prefix: String,
+    /// The connection and answer timeout, milliseconds (default 150).
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_responses_prefix() -> String {
+    crate::store::DEFAULT_PREFIX.to_owned()
+}
+
+/// A retention such as `30d`: a whole number of at least 1 and a unit, `s`, `m`, `h` or `d`; at most 3650 days.
+fn parse_retention(text: &str) -> Result<Duration, &'static str> {
+    const RULE: &str =
+        "expected a whole number and a unit, `s`, `m`, `h` or `d` (30d), from 1m to 3650d";
+    let split = text.len().checked_sub(1).ok_or(RULE)?;
+    let (number, unit) = text.split_at_checked(split).ok_or(RULE)?;
+    let number: u64 = number.parse().map_err(|_| RULE)?;
+    let secs = number
+        .checked_mul(match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3_600,
+            "d" => 86_400,
+            _ => return Err(RULE),
+        })
+        .ok_or(RULE)?;
+    if !(60..=3650 * 86_400).contains(&secs) {
+        return Err(RULE);
+    }
+    Ok(Duration::from_secs(secs))
+}
+
+/// The rules of `responses`.
+fn responses_rules(section: &ResponsesSection, errors: &mut Vec<FileError>) {
+    if let Some(retention) = &section.retention
+        && let Err(rule) = parse_retention(retention)
+    {
+        errors.push(FileError::rule("responses.retention", rule));
+    }
+    let Some(store) = &section.store else {
+        if section.retention.is_some() {
+            errors.push(FileError::rule(
+                "responses.retention",
+                "has no effect without `responses.store`: add a store, or remove it",
+            ));
+        }
+        return;
+    };
+    match (&store.memory, &store.redis) {
+        (None, None) | (Some(_), Some(_)) => errors.push(FileError::rule(
+            "responses.store",
+            "name exactly one store: `memory: {}` or `redis: { url: ... }`",
+        )),
+        (_, Some(redis)) => {
+            let key = "responses.store.redis";
+            only_files(errors, format!("{key}.url"), &redis.url);
+            if !adam_service::edge_store::valid_key_prefix(&redis.key_prefix) {
+                errors.push(FileError::rule(
+                    format!("{key}.keyPrefix"),
+                    adam_service::edge_store::KEY_PREFIX_RULE,
+                ));
+            }
+            if redis.timeout_ms == Some(0) {
+                errors.push(FileError::rule(
+                    format!("{key}.timeoutMs"),
+                    "expected at least 1",
+                ));
+            }
+        }
+        (Some(_), None) => {}
+    }
 }
 
 /// One model's limits. A field left out is no limit of that kind.
@@ -835,6 +1027,10 @@ pub struct ModelSection {
     pub default_parameters: BTreeMap<String, Option<f64>>,
     /// The model's reasoning levels (default: none, listed as null).
     pub reasoning: Option<ReasoningSection>,
+    /// The tokenizer for `POST {openai}/responses/input_tokens` when the upstream cannot count: `o200k_base` or
+    /// `cl100k_base`. Absent: such a count is refused (400 `input_tokens_unsupported`). Not listed in the model list
+    /// (`tokenizer` above is OpenRouter's display field and is unrelated).
+    pub count_tokenizer: Option<CountTokenizer>,
     /// OpenRouter's `expiration_date`, `YYYY-MM-DD` (default null).
     pub expiration_date: Option<String>,
     /// OpenRouter's `knowledge_cutoff`, `YYYY-MM-DD` (default null).
@@ -928,6 +1124,7 @@ impl Rules for FileConfig {
             self.listen.base_path.as_deref(),
         ));
         errors.extend(self.surfaces.rules());
+        errors.extend(self.responses.websocket.rules());
         if self.listen.port == Some(0) {
             errors.push(FileError::rule(
                 "listen.port",
@@ -963,6 +1160,7 @@ impl Rules for FileConfig {
         if let Some(section) = &self.limits {
             limits_rules(self, section, &mut errors);
         }
+        responses_rules(&self.responses, &mut errors);
         match (self.usage.sink, &self.usage.file) {
             (UsageSinkSetting::File, None) => {
                 errors.push(FileError::rule("usage.file", "`sink: file` needs a file"))
@@ -1320,6 +1518,35 @@ pub struct LimitsSettings {
     pub models: BTreeMap<String, ModelLimitSection>,
 }
 
+/// Where the responses are kept, resolved.
+#[derive(Clone, Debug)]
+pub enum ResponseStoreSettings {
+    /// In this process.
+    Memory,
+    /// In Redis.
+    Redis {
+        /// The Redis URL (holds a password).
+        url: SecretString,
+        /// Whether it is a cluster.
+        cluster: bool,
+        /// The CA of a `rediss://` server, read.
+        ca: Option<Vec<u8>>,
+        /// The key prefix.
+        prefix: String,
+        /// The Redis timeout.
+        timeout: Duration,
+    },
+}
+
+/// `responses`, resolved.
+#[derive(Clone, Debug)]
+pub struct ResponsesSettings {
+    /// Where the responses are kept.
+    pub store: ResponseStoreSettings,
+    /// The TTL of every key of a response.
+    pub retention: Duration,
+}
+
 /// Everything `main` needs.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -1337,6 +1564,8 @@ pub struct Config {
     pub signed_agents: Option<SignedAgentsSettings>,
     /// The per-model rate limits, when the file turns them on.
     pub limits: Option<LimitsSettings>,
+    /// The store of the Responses API's state, when the file names one.
+    pub responses: Option<ResponsesSettings>,
     /// The balance check's mode.
     pub budget_mode: BudgetMode,
     /// Where the balance is read; `None` leaves `enforce` with no source (every call a 503).
@@ -1351,6 +1580,8 @@ pub struct Config {
     pub models: Vec<ModelEntry>,
     /// The answer of `/.well-known/api-catalog` (ADR-0070), built from `catalog`.
     pub catalog: Catalog,
+    /// The Responses WebSocket mode's limits (`responses.websocket`).
+    pub websocket: crate::responses_ws::WebsocketSettings,
 }
 
 fn strings(values: Option<&Vec<String>>) -> Vec<String> {
@@ -1397,8 +1628,8 @@ impl Config {
                         .unwrap_or_else(|| "openai".to_owned()),
                     read_timeout: Duration::from_secs(provider.read_timeout_secs.unwrap_or(900)),
                     transport: provider.transport.unwrap_or_default(),
-                    upstream_wire: provider.upstream_wire.unwrap_or_default(),
                     supports: provider.supports.clone(),
+                    upstream_wire: provider.upstream_wire.unwrap_or_default(),
                     gemini: GeminiSettings {
                         thinking: provider
                             .gemini
@@ -1559,6 +1790,43 @@ impl Config {
                 models: section.models.clone(),
             })
         });
+        let responses = Some(&file.responses).and_then(|section| {
+            let key = "responses.store.redis";
+            let retention = section
+                .retention
+                .as_deref()
+                .map_or(Ok(crate::store::DEFAULT_RETENTION), parse_retention)
+                .ok()?;
+            let store = section.store.as_ref()?;
+            let store = match (&store.memory, &store.redis) {
+                (Some(_), None) => ResponseStoreSettings::Memory,
+                (None, Some(redis)) => {
+                    let url = resolve(format!("{key}.url"), &redis.url);
+                    let ca = match &redis.ca_file {
+                        None => Some(None),
+                        Some(path) => match std::fs::read(path) {
+                            Ok(pem) => Some(Some(pem)),
+                            Err(_) => {
+                                late_errors.push(FileError::rule(
+                                    format!("{key}.caFile"),
+                                    "cannot be read",
+                                ));
+                                None
+                            }
+                        },
+                    };
+                    ResponseStoreSettings::Redis {
+                        url: url?,
+                        cluster: redis.mode == RedisMode::Cluster,
+                        ca: ca?,
+                        prefix: redis.key_prefix.clone(),
+                        timeout: Duration::from_millis(redis.timeout_ms.unwrap_or(150)),
+                    }
+                }
+                _ => return None,
+            };
+            Some(ResponsesSettings { store, retention })
+        });
         errors.extend(late_errors);
         let base_path =
             BasePath::parse(file.listen.base_path.as_deref().unwrap_or("/")).unwrap_or_default();
@@ -1624,6 +1892,7 @@ impl Config {
             ),
             signed_agents,
             limits,
+            responses,
             budget_mode: match BudgetModeSetting::parse(file.budget.mode.as_deref())
                 .unwrap_or_default()
             {
@@ -1645,6 +1914,7 @@ impl Config {
                 otlp_headers: headers,
             },
             catalog,
+            websocket: file.responses.websocket.settings(),
             providers,
             models: file
                 .models
@@ -1695,6 +1965,7 @@ impl Config {
                             supported_efforts: r.supported_efforts.clone(),
                             default_effort: r.default_effort.clone(),
                         }),
+                        count_tokenizer: m.count_tokenizer,
                         expiration_date: m.expiration_date.clone(),
                         knowledge_cutoff: m.knowledge_cutoff.clone(),
                         is_open_weight: m.is_open_weight.unwrap_or(false),

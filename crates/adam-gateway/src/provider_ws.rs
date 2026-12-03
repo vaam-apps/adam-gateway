@@ -33,7 +33,7 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::event::{Chunk, Event, decode_responses, kind_of};
 use crate::provider::{
-    ModelProvider, OpenAiCompatible, ProviderError, ProviderTarget, ResponsesEndpoint,
+    CountAnswer, ModelProvider, OpenAiCompatible, ProviderError, ProviderTarget, ResponsesEndpoint,
     UpstreamBody, UpstreamRequest, UpstreamResponse, UpstreamTransport,
 };
 use crate::wire::Wire;
@@ -61,6 +61,12 @@ pub struct OpenAiWebSocket {
     /// `websocket_then_sse`: where a refused upgrade goes. Nothing was sent when it is refused, so the
     /// call is neither billed nor generated twice.
     fallback: Option<OpenAiCompatible>,
+    /// The HTTP adapter of the same provider for the calls that have no WebSocket form (the token count).
+    counter: Option<OpenAiCompatible>,
+    /// The base URL as the file gives it, for the best-effort `DELETE` of a stored response (an HTTP call, whatever the
+    /// transport of a create).
+    http_base: String,
+    http: reqwest::Client,
 }
 
 /// What can stop the adapter from being built.
@@ -88,6 +94,13 @@ impl OpenAiWebSocket {
         read_timeout: Duration,
         fallback: Option<OpenAiCompatible>,
     ) -> Result<Self, BuildError> {
+        let http_base = base_url.trim_end_matches('/').to_owned();
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(read_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| BuildError::Tls)?;
         let mut url = reqwest::Url::parse(base_url).map_err(|_| BuildError::Url)?;
         let tls = url.scheme() == "https";
         url.set_scheme(if tls { "wss" } else { "ws" })
@@ -110,7 +123,18 @@ impl OpenAiWebSocket {
             read_timeout,
             connector,
             fallback,
+            counter: None,
+            http_base,
+            http,
         })
+    }
+
+    /// The HTTP adapter of the same provider (with its `supports`), which answers the calls that have no
+    /// WebSocket form: `POST /responses/input_tokens`.
+    #[must_use]
+    pub fn with_counter(mut self, counter: OpenAiCompatible) -> Self {
+        self.counter = Some(counter);
+        self
     }
 
     async fn connect(&self, request: &UpstreamRequest) -> Result<Socket, ProviderError> {
@@ -356,6 +380,14 @@ impl ModelProvider for OpenAiWebSocket {
             .is_some_and(|fallback| fallback.supports(endpoint))
     }
 
+    fn keeps_responses(&self) -> bool {
+        self.wires.contains(&Wire::Responses)
+    }
+
+    async fn delete_response(&self, id: &str) -> Result<(), ProviderError> {
+        crate::provider::delete_upstream(&self.http, &self.http_base, self.key.as_deref(), id).await
+    }
+
     async fn send(
         &self,
         wire: Wire,
@@ -377,6 +409,16 @@ impl ModelProvider for OpenAiWebSocket {
                 fallback.send(wire, request).await
             }
             other => other,
+        }
+    }
+
+    async fn count_input_tokens(
+        &self,
+        request: UpstreamRequest,
+    ) -> Result<Option<CountAnswer>, ProviderError> {
+        match self.counter.as_ref().or(self.fallback.as_ref()) {
+            Some(http) => http.count_input_tokens(request).await,
+            None => Ok(None),
         }
     }
 }

@@ -18,9 +18,10 @@ use serde_json::Value;
 use crate::anthropic::{
     AnthropicSettings, Auth, MessagesDecoder, error_to_openai, to_messages_request,
 };
+use crate::provider::count_object;
 use crate::provider::{
-    ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest, UpstreamResponse,
-    UpstreamTransport, UpstreamWire, classify,
+    CountAnswer, ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest,
+    UpstreamResponse, UpstreamTransport, UpstreamWire, classify,
 };
 use crate::provider_chat::{collect_response, translated_chunks};
 use crate::wire::Wire;
@@ -171,5 +172,69 @@ impl ModelProvider for AnthropicMessages {
                 body: UpstreamBody::Full(Bytes::from(whole.to_string())),
             })
         }
+    }
+
+    /// Translates the request as a call is, keeps what `POST {baseUrl}/messages/count_tokens` takes (`model`,
+    /// `messages`, `system`, `tools`, `tool_choice`, `thinking`) and maps `{"input_tokens": N}` to OpenAI's count.
+    async fn count_input_tokens(
+        &self,
+        request: UpstreamRequest,
+    ) -> Result<Option<CountAnswer>, ProviderError> {
+        let Ok(Value::Object(body)) = serde_json::from_slice(&request.body) else {
+            return Err(ProviderError::Unsupported("the body is not a JSON object"));
+        };
+        let translated =
+            to_messages_request(&body, &self.settings).map_err(ProviderError::Unsupported)?;
+        let counted: serde_json::Map<String, Value> = translated
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| {
+                [
+                    "model",
+                    "messages",
+                    "system",
+                    "tools",
+                    "tool_choice",
+                    "thinking",
+                ]
+                .contains(&key.as_str())
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let mut call = self
+            .client
+            .post(format!("{}/messages/count_tokens", self.base_url))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header("anthropic-version", self.settings.version.as_str());
+        for (name, value) in request.headers {
+            call = call.header(name, value);
+        }
+        if let Some(key) = &self.key {
+            let (name, text) = match self.settings.auth {
+                Auth::XApiKey => ("x-api-key", key.clone()),
+                Auth::Bearer => ("authorization", format!("Bearer {key}")),
+            };
+            let mut value = HeaderValue::from_str(&text).map_err(|_| ProviderError::Unreachable)?;
+            value.set_sensitive(true);
+            call = call.header(name, value);
+        }
+        let response = call
+            .body(Value::Object(counted).to_string())
+            .send()
+            .await
+            .map_err(classify)?;
+        let status = response.status().as_u16();
+        let bytes = response.bytes().await.map_err(classify)?;
+        let body = if (200..300).contains(&status) {
+            let tokens = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| v.get("input_tokens").and_then(Value::as_u64))
+                .ok_or(ProviderError::Interrupted)?;
+            count_object(tokens)
+        } else {
+            error_to_openai(&bytes).map_or(bytes, |v| Bytes::from(v.to_string()))
+        };
+        Ok(Some(CountAnswer { status, body }))
     }
 }
