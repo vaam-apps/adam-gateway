@@ -16,7 +16,7 @@ Each provider-compatible surface has its own prefix, and no surface sits at the 
 
 | Surface | Key | Default | Routes |
 |---|---|---|---|
-| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/models`, `{prefix}/models/{id}` |
+| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/models`, `{prefix}/models/{id}` |
 | Anthropic Messages | `surfaces.anthropic.basePath` | `/anthropic/v1` | `{prefix}/messages`, `{prefix}/models`, `{prefix}/models/{id}` |
 
 The gateway serves no Gemini-compatible surface. It speaks that wire only to providers, and a `surfaces.gemini` key is refused. A prefix of `/` is refused, and so is the same prefix for two surfaces. The old `/v1/...` paths answer 404, with no alias.
@@ -32,6 +32,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | A cloud agent's signed call, checked here and billed to its run's account ([signed agents](#signed-agents), off by default) | |
 | Usage facts (tokens, model, provider, account, timings) as an OpenTelemetry log record, from a JSON body and from the final stream event | The collector's price table, so a record has no cost yet |
 | `llm_streams_active`, `llm_flush_delay_seconds`, `llm_flush_late_total`, the GenAI metrics and spans; `/healthz`, `/readyz` | The load test of the study; key reload |
+| Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items and `previous_response_id` on any upstream | Streaming a stored response (`stream=true`), background mode and cancel |
 | Per-model rate limits, per account and in total ([rate limits](#rate-limits), off when `limits` is absent) | |
 | The budget gate: `enforce` asks openbilling's `getAllowed` before every metered call: 402 when refused, 503 `budget_unavailable` when it cannot be read ([the balance check](#the-balance-check)) | mTLS to openbilling |
 
@@ -89,6 +90,33 @@ A deployment adds, in its own configuration repository:
 
 `limits` caps each model's calls per window, per person and in total, counted in Redis. **Absent, the gateway limits nothing.** Over a limit: `429` with `Retry-After`; counters unreadable: `503`. Details: rate limits.
 
+## Stored responses
+
+`responses.store` (off when absent) keeps each response the gateway answered, so a caller can read it again and continue from it
+(ADR-AG-0001). Without it, `GET`, `DELETE` and `GET …/input_items` of `{openai}/responses/{id}` answer `501`
+`response_store_disabled`, and a create keeps nothing.
+
+- **Where.** `redis: { url: { file }, mode, caFile, keyPrefix, timeoutMs }`, shaped like `limits.redis`, default prefix `gw:responses:`.
+  Or `memory: {}` for tests and one local process: nothing survives a restart and replicas do not share it.
+- **Whose.** Every key carries the account: `{prefix}{account_id}:{response_id}`, and the input items sit in `{…}#input`. The account is
+  the edge's `x-account-id`, or the payer on the signed-agent path. Another account's id is `404` `response_not_found`, never `403`.
+- **How long.** `responses.retention` (`30d` by default) is the TTL of every key. It is personal data: use Redis with TLS and ACLs.
+- **What is kept.** On `POST /responses`, when `store` is not `false`: the final `Response` object as the caller got it (from a JSON
+  answer, or the terminal event of the stream, SSE or compact), the input items (a string `input` is one user message; an item with no
+  `id` gets `msg_…`), `instructions`, the model id and the provider id. The write runs after the answer ends, from its own task. A
+  store that fails is a warning and a metric, never a failed call. No provider key and no request header is stored.
+- **Reads.** `GET {openai}/responses/{id}` (`include[]` is accepted and ignored; `stream=true` is `400` `stream_not_supported` for now).
+  `DELETE` answers `{"id", "object": "response", "deleted": true}`, then asks a provider that keeps Responses state to delete it too
+  (best effort, `llm_response_upstream_delete_failures_total`). `GET …/input_items` takes `after`, `limit` (1 to 100, default 20),
+  `order` (`asc` or `desc`, default `desc`) and `include[]`. A read is not metered, needs the identity a create needs (`401`), and
+  the limits and the balance do not apply to it. A store that does not answer is `503` `response_store_unavailable`.
+- **`previous_response_id`.** With a store, an id the account does not have is `404`. A Responses provider that answered the stored
+  response gets the id as it is. Any other upstream gets the stored input items, the stored output items and the new input in
+  `input`, with the id removed. The earlier `instructions` are not carried over, and reasoning items are dropped. `conversation` and
+  `background` are still refused on a translated upstream. Without a store, nothing changes.
+- **Purge an account.** `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key under the account's prefix (`SCAN`,
+  every primary on a cluster) and prints how many went. It needs a Redis store.
+
 ## Signed agents
 
 `identity.signedAgents` (off when absent) is the path of the in-cluster cloud agent: its calls come signed with its
@@ -107,6 +135,7 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `UsageSink` | `usage` | `OtelLogSink`, `JsonLinesSink` |
 | `BudgetSource` | `budget`, `budget_openbilling` | `OpenBillingBudget`: openbilling's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
+| `ResponseStore` | `store` | `RedisResponseStore` (the limits' Redis client) and `MemoryResponseStore`; `FailingResponseStore` in `testkit` |
 
 ## Telemetry
 
@@ -117,7 +146,7 @@ shared crate exports `http_requests_total`, `http_request_duration_seconds`, `rp
 
 GenAI follows `open-telemetry/semantic-conventions-genai` v0.1.0 (*verified 2026-11-30*): a `CLIENT` inference span per provider
 call, the metrics `gen_ai.client.inference.*` and `gen_ai.server.*`. The gateway's own are `llm_usage_missing_total`,
-`llm_usage_sink_failures_total`, `llm_budget_decisions_total`, `llm_rate_limited_total` (by `model` and `scope`), `llm_streams_active`, `llm_flush_delay_seconds` and
+`llm_usage_sink_failures_total`, `llm_response_store_failures_total` (by `operation`), `llm_response_upstream_delete_failures_total`, `llm_budget_decisions_total`, `llm_rate_limited_total` (by `model` and `scope`), `llm_streams_active`, `llm_flush_delay_seconds` and
 `llm_flush_late_total`, `llm_upstream_fallbacks_total`. **The gateway exports no prompt, completion, instruction, reasoning or key.** No metric label names an
 account. `traceparent` goes to the provider.
 
@@ -137,6 +166,8 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 `tests/signed_agents.rs` (a signed agent's call billed to the person who signed the prompt, an envelope reused until it
 expires, each refusal of the prompt steps, a key of another kind, a bad workload signature, the headers that stay out of
 the upstream call, the edge path beside it),
+`tests/responses_store.rs` (stored responses on the stubs: two accounts, `previous_response_id`, paging, 501, a store that is down),
+`tests/responses_redis.rs` (the Redis store: TTLs, isolation, `purge-account`; needs `ANOTHER_TEST_REDIS_URL`),
 `tests/telemetry.rs`, `tests/collector_formula.rs`, `tests/config_file.rs`, `tests/key_in_logs.rs`. The tests named
 `slice_N_*` stay ignored until their slice lands. None reaches the network.
 

@@ -616,3 +616,115 @@ fn limits_are_checked_key_by_key() {
     let missing = "limits:\n  default: { total: 1 }\n";
     assert!(errors_of(&with_limits(dir.path(), missing)).starts_with("limits"));
 }
+
+/// The example with `responses` turned on, its Redis file in `dir`.
+fn with_responses(dir: &std::path::Path, section: &str) -> String {
+    std::fs::write(dir.join("responses-redis-url"), "redis://127.0.0.1:6379/\n").unwrap();
+    let section = section.replace(
+        "REDIS",
+        &dir.join("responses-redis-url").display().to_string(),
+    );
+    format!("{}\n{section}", example(dir))
+}
+
+#[test]
+fn the_response_store_is_off_when_absent_and_read_with_its_defaults() {
+    use adam_gateway::config::ResponseStoreSettings;
+    let dir = tempfile::tempdir().unwrap();
+    assert!(load(&example(dir.path())).unwrap().responses.is_none());
+
+    let redis = "responses:\n  store: { redis: { url: { file: REDIS } } }\n";
+    let config = load(&with_responses(dir.path(), redis)).unwrap();
+    let responses = config.responses.as_ref().expect("responses");
+    assert_eq!(responses.retention.as_secs(), 30 * 86_400);
+    match &responses.store {
+        ResponseStoreSettings::Redis {
+            prefix,
+            cluster,
+            timeout,
+            ..
+        } => {
+            assert_eq!(prefix, "gw:responses:");
+            assert!(!cluster);
+            assert_eq!(timeout.as_millis(), 150);
+        }
+        other @ ResponseStoreSettings::Memory => panic!("{other:?}"),
+    }
+    let printed = format!("{config:?}");
+    assert!(!printed.contains("redis://127.0.0.1"), "{printed}");
+
+    let full = "responses:\n  retention: 12h\n  store:\n    redis: { url: { file: REDIS }, mode: cluster, keyPrefix: 'x:', timeoutMs: 300 }\n";
+    let config = load(&with_responses(dir.path(), full)).unwrap();
+    let responses = config.responses.unwrap();
+    assert_eq!(responses.retention.as_secs(), 12 * 3_600);
+    assert!(matches!(
+        responses.store,
+        ResponseStoreSettings::Redis { cluster: true, ref prefix, .. } if prefix == "x:"
+    ));
+
+    let memory = "responses:\n  store: { memory: {} }\n";
+    let config = load(&with_responses(dir.path(), memory)).unwrap();
+    assert!(matches!(
+        config.responses.unwrap().store,
+        ResponseStoreSettings::Memory
+    ));
+}
+
+#[test]
+fn the_response_store_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let redis = "responses:\n  retention: 30d\n  store: { redis: { url: { file: REDIS } } }\n";
+    for (from, to, key) in [
+        (
+            "url: { file: REDIS }",
+            "url: { env: RESPONSES_REDIS }",
+            "responses.store.redis.url",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { file: REDIS }, keyPrefix: '{x}'",
+            "responses.store.redis.keyPrefix",
+        ),
+        (
+            "url: { file: REDIS }",
+            "url: { file: REDIS }, timeoutMs: 0",
+            "responses.store.redis.timeoutMs",
+        ),
+        ("retention: 30d", "retention: 30", "responses"),
+        ("retention: 30d", "retention: 30w", "responses.retention"),
+        ("retention: 30d", "retention: 0d", "responses.retention"),
+        (
+            "retention: 30d",
+            "retention: 30 days",
+            "responses.retention",
+        ),
+        ("retention: 30d", "retention: 4000d", "responses.retention"),
+        (
+            "retention: 30d",
+            "retention: 30d\n  unknown: 1",
+            "responses",
+        ),
+        (
+            "store: { redis: { url: { file: REDIS } } }",
+            "store: { memory: {}, redis: { url: { file: REDIS } } }",
+            "responses.store",
+        ),
+        (
+            "store: { redis: { url: { file: REDIS } } }",
+            "store: {}",
+            "responses.store",
+        ),
+        (
+            "store: { redis: { url: { file: REDIS } } }",
+            "store: { memory: { size: 1 } }",
+            "responses",
+        ),
+    ] {
+        let text = with_responses(dir.path(), &redis.replace(from, to));
+        assert_ne!(redis, redis.replace(from, to));
+        assert!(errors_of(&text).contains(key), "{to}: {}", errors_of(&text));
+    }
+    // A retention with no store has nothing to apply to.
+    let lonely = with_responses(dir.path(), "responses:\n  retention: 30d\n");
+    assert!(errors_of(&lonely).contains("responses.retention"));
+}

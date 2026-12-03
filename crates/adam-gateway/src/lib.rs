@@ -17,6 +17,7 @@
 //! | `BudgetSource` | [`budget`] | `OpenBillingBudget` ([`budget_openbilling`], openbilling's `getAllowed`); `Unwired` when no source is named |
 //! | `CallerIdentity` | [`identity`] | `TrustedHeaders`, set by the edge verifier |
 //! | `RateStore` | [`limits`] | `RedisStore` of `adam-request-verify`, fixed windows in Redis (`limits`) |
+//! | `ResponseStore` | [`store`] | `RedisResponseStore` (`responses.store.redis`) and `MemoryResponseStore` (ADR-AG-0001) |
 //!
 //! Identity comes from the edge in front (`x-edge-*`), or, with `identity.signedAgents`, from a cloud agent's signed call
 //! that the gateway checks itself with the edge's verifier and bills to the person whose device signed the prompt the call carries
@@ -42,8 +43,10 @@ pub mod provider_anthropic;
 pub mod provider_chat;
 pub mod provider_gemini;
 pub mod provider_ws;
+pub mod responses;
 pub mod signed_agents;
 pub mod sse;
+pub mod store;
 pub mod telemetry;
 pub mod testkit;
 pub mod tokens;

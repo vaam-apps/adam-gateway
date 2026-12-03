@@ -147,6 +147,44 @@ pub trait ModelProvider: Send + Sync {
         wire: Wire,
         request: UpstreamRequest,
     ) -> Result<UpstreamResponse, ProviderError>;
+
+    /// Whether the provider is a Responses upstream that keeps the responses it answers (`previous_response_id` can go to
+    /// it as it is). A translated wire (Chat Completions, Anthropic, Gemini) does not. Default: no.
+    fn keeps_responses(&self) -> bool {
+        false
+    }
+
+    /// Ask the provider to delete the response `id` it holds (`DELETE {baseUrl}/responses/{id}`). Best effort: the gateway
+    /// logs and meters a failure and never fails its caller for it (ADR-AG-0001). Default: nothing to delete, a translated
+    /// wire holds no response.
+    ///
+    /// # Errors
+    /// A [`ProviderError`] when the provider could not be asked or refused.
+    async fn delete_response(&self, _id: &str) -> Result<(), ProviderError> {
+        Ok(())
+    }
+}
+
+/// `DELETE {base_url}/responses/{id}` with the provider's key. A `404` is a success: the response is gone either way.
+pub(crate) async fn delete_upstream(
+    client: &reqwest::Client,
+    base_url: &str,
+    key: Option<&str>,
+    id: &str,
+) -> Result<(), ProviderError> {
+    let mut call = client.delete(format!("{base_url}/responses/{id}"));
+    if let Some(key) = key {
+        let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| ProviderError::Unreachable)?;
+        value.set_sensitive(true);
+        call = call.header(axum::http::header::AUTHORIZATION, value);
+    }
+    let response = call.send().await.map_err(classify)?;
+    if response.status().is_success() || response.status() == reqwest::StatusCode::NOT_FOUND {
+        Ok(())
+    } else {
+        Err(ProviderError::Interrupted)
+    }
 }
 
 /// A provider that speaks OpenAI's wires at `base_url` (`https://api.deepinfra.com/v1/openai`) and
@@ -219,6 +257,14 @@ impl ModelProvider for OpenAiCompatible {
 
     fn target(&self) -> &ProviderTarget {
         &self.target
+    }
+
+    fn keeps_responses(&self) -> bool {
+        self.wires.contains(&Wire::Responses)
+    }
+
+    async fn delete_response(&self, id: &str) -> Result<(), ProviderError> {
+        delete_upstream(&self.client, &self.base_url, self.key.as_deref(), id).await
     }
 
     async fn send(

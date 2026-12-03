@@ -61,6 +61,10 @@ pub struct OpenAiWebSocket {
     /// `websocket_then_sse`: where a refused upgrade goes. Nothing was sent when it is refused, so the
     /// call is neither billed nor generated twice.
     fallback: Option<OpenAiCompatible>,
+    /// The base URL as the file gives it, for the best-effort `DELETE` of a stored response (an HTTP call, whatever the
+    /// transport of a create).
+    http_base: String,
+    http: reqwest::Client,
 }
 
 /// What can stop the adapter from being built.
@@ -88,6 +92,13 @@ impl OpenAiWebSocket {
         read_timeout: Duration,
         fallback: Option<OpenAiCompatible>,
     ) -> Result<Self, BuildError> {
+        let http_base = base_url.trim_end_matches('/').to_owned();
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(read_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| BuildError::Tls)?;
         let mut url = reqwest::Url::parse(base_url).map_err(|_| BuildError::Url)?;
         let tls = url.scheme() == "https";
         url.set_scheme(if tls { "wss" } else { "ws" })
@@ -110,6 +121,8 @@ impl OpenAiWebSocket {
             read_timeout,
             connector,
             fallback,
+            http_base,
+            http,
         })
     }
 
@@ -347,6 +360,14 @@ impl ModelProvider for OpenAiWebSocket {
 
     fn target(&self) -> &ProviderTarget {
         &self.target
+    }
+
+    fn keeps_responses(&self) -> bool {
+        self.wires.contains(&Wire::Responses)
+    }
+
+    async fn delete_response(&self, id: &str) -> Result<(), ProviderError> {
+        crate::provider::delete_upstream(&self.http, &self.http_base, self.key.as_deref(), id).await
     }
 
     async fn send(

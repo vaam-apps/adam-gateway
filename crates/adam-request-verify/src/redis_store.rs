@@ -192,6 +192,107 @@ impl RedisStore {
         format!("{}ws:sub:{{{sub}}}", self.prefix)
     }
 
+    /// `SET key value EX secs`: a value that expires (the model gateway's stored responses).
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn set_ex(&self, key: &str, value: &[u8], secs: u64) -> Result<(), StoreError> {
+        let mut set = redis::cmd("SET");
+        set.arg(key).arg(value).arg("EX").arg(secs.max(1));
+        self.command::<()>(&set).await
+    }
+
+    /// `GET key`: the bytes, or `None` when there is no such key.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn get_bytes(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let mut get = redis::cmd("GET");
+        get.arg(key);
+        self.command(&get).await
+    }
+
+    /// `DEL key`: whether the key existed.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn delete(&self, key: &str) -> Result<bool, StoreError> {
+        let mut del = redis::cmd("DEL");
+        del.arg(key);
+        let removed: u64 = self.command(&del).await?;
+        Ok(removed > 0)
+    }
+
+    /// `TTL key`: seconds left, `-1` for a key that never expires, `-2` for no such key.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn ttl(&self, key: &str) -> Result<i64, StoreError> {
+        let mut ttl = redis::cmd("TTL");
+        ttl.arg(key);
+        self.command(&ttl).await
+    }
+
+    /// Every key that matches the glob `pattern`, found with `SCAN` (never `KEYS`, which blocks the server). On a Redis
+    /// cluster every primary is scanned, one after the other. A key written while the scan runs may or may not be in it.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn scan_keys(&self, pattern: &str) -> Result<Vec<String>, StoreError> {
+        let mut keys = Vec::new();
+        match &self.conn {
+            Conn::Single(c) => {
+                let mut conn = c.clone();
+                let mut cursor = 0_u64;
+                loop {
+                    let (next, found) = scan_page(cursor, pattern)
+                        .query_async::<(u64, Vec<String>)>(&mut conn)
+                        .await
+                        .map_err(|_| StoreError)?;
+                    keys.extend(found);
+                    cursor = next;
+                    if cursor == 0 {
+                        break;
+                    }
+                }
+            }
+            Conn::Cluster(c) => {
+                let mut conn = c.clone();
+                let nodes: String = redis::cmd("CLUSTER")
+                    .arg("NODES")
+                    .query_async(&mut conn)
+                    .await
+                    .map_err(|_| StoreError)?;
+                for (host, port) in primaries(&nodes) {
+                    let mut cursor = 0_u64;
+                    loop {
+                        let routing = redis::cluster_routing::RoutingInfo::SingleNode(
+                            redis::cluster_routing::SingleNodeRoutingInfo::ByAddress {
+                                host: host.clone(),
+                                port,
+                            },
+                        );
+                        let value = conn
+                            .route_command(scan_page(cursor, pattern), routing)
+                            .await
+                            .map_err(|_| StoreError)?;
+                        let (next, found) =
+                            <(u64, Vec<String>) as redis::FromRedisValue>::from_redis_value(value)
+                                .map_err(|_| StoreError)?;
+                        keys.extend(found);
+                        cursor = next;
+                        if cursor == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        Ok(keys)
+    }
+
     /// Run one command, for a test or a provisioning tool that writes the records.
     ///
     /// # Errors
@@ -412,5 +513,57 @@ impl RateStore for RedisStore {
             .arg(window.secs.saturating_mul(2));
         let (hits, _): (u64, i64) = self.pipeline(&pipe).await?;
         Ok(hits)
+    }
+}
+
+/// One `SCAN` page of `pattern`.
+fn scan_page(cursor: u64, pattern: &str) -> redis::Cmd {
+    let mut scan = redis::cmd("SCAN");
+    scan.arg(cursor)
+        .arg("MATCH")
+        .arg(pattern)
+        .arg("COUNT")
+        .arg(500);
+    scan
+}
+
+/// The `(host, port)` of every primary that `CLUSTER NODES` lists and that is not failing.
+fn primaries(nodes: &str) -> Vec<(String, u16)> {
+    nodes
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let address = fields.nth(1)?;
+            let flags = fields.next()?;
+            if !flags.split(',').any(|f| f == "master") || flags.contains("fail") {
+                return None;
+            }
+            // `ip:port@cport[,hostname]`
+            let endpoint = address.split(['@', ',']).next()?;
+            let (host, port) = endpoint.rsplit_once(':')?;
+            Some((host.to_owned(), port.parse().ok()?))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::primaries;
+
+    #[test]
+    fn the_primaries_are_read_from_cluster_nodes_and_a_failing_one_is_left_out() {
+        let nodes = "\
+aaa 127.0.0.1:7101@17101 myself,master - 0 0 1 connected 0-5460
+bbb 127.0.0.1:7102@17102,node-b.example.invalid master - 0 1 2 connected 5461-10922
+ccc 127.0.0.1:7103@17103 master,fail - 0 1 3 disconnected 10923-16383
+ddd 127.0.0.1:7104@17104 slave aaa 0 1 1 connected
+";
+        assert_eq!(
+            primaries(nodes),
+            [
+                ("127.0.0.1".to_owned(), 7101),
+                ("127.0.0.1".to_owned(), 7102)
+            ]
+        );
     }
 }
