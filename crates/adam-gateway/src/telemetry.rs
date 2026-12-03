@@ -197,6 +197,8 @@ struct Instruments {
     // The gateway's own, named as the repository's other metrics are.
     usage_missing: Counter<u64>,
     usage_sink_failures: Counter<u64>,
+    response_store_failures: Counter<u64>,
+    response_upstream_delete_failures: Counter<u64>,
     upstream_fallbacks: Counter<u64>,
     budget_decisions: Counter<u64>,
     rate_limited: Counter<u64>,
@@ -348,6 +350,10 @@ impl Telemetry {
             ),
             usage_missing: m.u64_counter("llm_usage_missing_total").build(),
             usage_sink_failures: m.u64_counter("llm_usage_sink_failures_total").build(),
+            response_store_failures: m.u64_counter("llm_response_store_failures_total").build(),
+            response_upstream_delete_failures: m
+                .u64_counter("llm_response_upstream_delete_failures_total")
+                .build(),
             upstream_fallbacks: m.u64_counter("llm_upstream_fallbacks_total").build(),
             budget_decisions: m.u64_counter("llm_budget_decisions_total").build(),
             rate_limited: m
@@ -453,6 +459,20 @@ impl Telemetry {
     /// The queue of debits grew (`1`) or shrank (`-1`).
     pub fn debit_pending(&self, delta: i64) {
         self.0.i.debit_pending.add(delta, &[]);
+    }
+
+    /// The response store failed an `operation` (`put`, `get`, `delete`): a write is a warning and this count, never a
+    /// failed call (ADR-AG-0001).
+    pub fn response_store_failure(&self, operation: &'static str) {
+        self.0
+            .i
+            .response_store_failures
+            .add(1, &[KeyValue::new("operation", operation)]);
+    }
+
+    /// The best-effort `DELETE` of a stored response upstream failed (ADR-AG-0001).
+    pub fn response_upstream_delete_failure(&self) {
+        self.0.i.response_upstream_delete_failures.add(1, &[]);
     }
 
     /// A balance check, in `mode` (`enforce`), with its `decision` (`allowed`, `exhausted`, `unknown`).

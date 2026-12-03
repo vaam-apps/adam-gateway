@@ -20,6 +20,9 @@
 //!   redis: { url: { file: /secrets/limits-redis/url } }   # shared by every replica; fails closed
 //!   default: { perAccount: 30 }        # for a model that names none
 //!   models: { example-model: { perAccount: 60, total: 600 } }
+//! responses:                           # off when absent: the stateful endpoints answer 501 (ADR-AG-0001)
+//!   store: { redis: { url: { file: /secrets/responses-redis/url } } }   # or `memory: {}` for one local process
+//!   retention: 30d                     # the TTL of every key (default 30d)
 //! usage: { sink: otel }
 //! telemetry:
 //!   otlpEndpoint: http://otel-collector:4318
@@ -90,6 +93,8 @@ pub struct FileConfig {
     pub budget: BudgetSection,
     /// The rate limit of each model, per account and in total (off when absent).
     pub limits: Option<LimitsSection>,
+    /// Where the Responses API's state lives (off when absent).
+    pub responses: Option<ResponsesSection>,
     /// Where usage events go.
     #[serde(default)]
     pub usage: UsageSection,
@@ -288,6 +293,119 @@ pub struct LimitsSection {
     /// A model's own limit, by catalogue id. It replaces `default` for that model, whole.
     #[serde(default)]
     pub models: BTreeMap<String, ModelLimitSection>,
+}
+
+/// `responses`: the store of the Responses API's state (ADR-AG-0001). Absent, retrieve, delete and input items answer 501
+/// `response_store_disabled`, and a create behaves as it did before the store.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResponsesSection {
+    /// Where the responses are kept.
+    pub store: Option<ResponseStoreSection>,
+    /// How long a stored response lives, as a whole number and a unit (`s`, `m`, `h` or `d`): `30d`, the default. It is the
+    /// TTL of every key of a response.
+    pub retention: Option<String>,
+}
+
+/// `responses.store`: exactly one of `memory` and `redis`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResponseStoreSection {
+    /// Keep the responses in this process (`memory: {}`): tests and one local process. Nothing survives a restart, and
+    /// replicas do not share it.
+    pub memory: Option<MemoryStoreSection>,
+    /// Keep them in the gateway's own Redis, shared by every replica.
+    pub redis: Option<ResponsesRedisSection>,
+}
+
+/// `responses.store.memory`: no setting.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MemoryStoreSection {}
+
+/// `responses.store.redis`: as `limits.redis`, with a prefix of its own (default `gw:responses:`).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResponsesRedisSection {
+    /// The connection URL: a mounted file.
+    pub url: SecretRef,
+    /// `single` (default) or `cluster`.
+    #[serde(default)]
+    pub mode: RedisMode,
+    /// A PEM file of the CA that signs a `rediss://` server's certificate.
+    pub ca_file: Option<PathBuf>,
+    /// The prefix of every key (default `gw:responses:`).
+    #[serde(default = "default_responses_prefix")]
+    pub key_prefix: String,
+    /// The connection and answer timeout, milliseconds (default 150).
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_responses_prefix() -> String {
+    crate::store::DEFAULT_PREFIX.to_owned()
+}
+
+/// A retention such as `30d`: a whole number of at least 1 and a unit, `s`, `m`, `h` or `d`; at most 3650 days.
+fn parse_retention(text: &str) -> Result<Duration, &'static str> {
+    const RULE: &str =
+        "expected a whole number and a unit, `s`, `m`, `h` or `d` (30d), from 1m to 3650d";
+    let split = text.len().checked_sub(1).ok_or(RULE)?;
+    let (number, unit) = text.split_at_checked(split).ok_or(RULE)?;
+    let number: u64 = number.parse().map_err(|_| RULE)?;
+    let secs = number
+        .checked_mul(match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3_600,
+            "d" => 86_400,
+            _ => return Err(RULE),
+        })
+        .ok_or(RULE)?;
+    if !(60..=3650 * 86_400).contains(&secs) {
+        return Err(RULE);
+    }
+    Ok(Duration::from_secs(secs))
+}
+
+/// The rules of `responses`.
+fn responses_rules(section: &ResponsesSection, errors: &mut Vec<FileError>) {
+    if let Some(retention) = &section.retention
+        && let Err(rule) = parse_retention(retention)
+    {
+        errors.push(FileError::rule("responses.retention", rule));
+    }
+    let Some(store) = &section.store else {
+        if section.retention.is_some() {
+            errors.push(FileError::rule(
+                "responses.retention",
+                "has no effect without `responses.store`: add a store, or remove it",
+            ));
+        }
+        return;
+    };
+    match (&store.memory, &store.redis) {
+        (None, None) | (Some(_), Some(_)) => errors.push(FileError::rule(
+            "responses.store",
+            "name exactly one store: `memory: {}` or `redis: { url: ... }`",
+        )),
+        (_, Some(redis)) => {
+            let key = "responses.store.redis";
+            only_files(errors, format!("{key}.url"), &redis.url);
+            if !adam_service::edge_store::valid_key_prefix(&redis.key_prefix) {
+                errors.push(FileError::rule(
+                    format!("{key}.keyPrefix"),
+                    adam_service::edge_store::KEY_PREFIX_RULE,
+                ));
+            }
+            if redis.timeout_ms == Some(0) {
+                errors.push(FileError::rule(
+                    format!("{key}.timeoutMs"),
+                    "expected at least 1",
+                ));
+            }
+        }
+        (Some(_), None) => {}
+    }
 }
 
 /// One model's limits. A field left out is no limit of that kind.
@@ -968,6 +1086,9 @@ impl Rules for FileConfig {
         if let Some(section) = &self.limits {
             limits_rules(self, section, &mut errors);
         }
+        if let Some(section) = &self.responses {
+            responses_rules(section, &mut errors);
+        }
         match (self.usage.sink, &self.usage.file) {
             (UsageSinkSetting::File, None) => {
                 errors.push(FileError::rule("usage.file", "`sink: file` needs a file"))
@@ -1325,6 +1446,35 @@ pub struct LimitsSettings {
     pub models: BTreeMap<String, ModelLimitSection>,
 }
 
+/// Where the responses are kept, resolved.
+#[derive(Clone, Debug)]
+pub enum ResponseStoreSettings {
+    /// In this process.
+    Memory,
+    /// In Redis.
+    Redis {
+        /// The Redis URL (holds a password).
+        url: SecretString,
+        /// Whether it is a cluster.
+        cluster: bool,
+        /// The CA of a `rediss://` server, read.
+        ca: Option<Vec<u8>>,
+        /// The key prefix.
+        prefix: String,
+        /// The Redis timeout.
+        timeout: Duration,
+    },
+}
+
+/// `responses`, resolved.
+#[derive(Clone, Debug)]
+pub struct ResponsesSettings {
+    /// Where the responses are kept.
+    pub store: ResponseStoreSettings,
+    /// The TTL of every key of a response.
+    pub retention: Duration,
+}
+
 /// Everything `main` needs.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -1342,6 +1492,8 @@ pub struct Config {
     pub signed_agents: Option<SignedAgentsSettings>,
     /// The per-model rate limits, when the file turns them on.
     pub limits: Option<LimitsSettings>,
+    /// The store of the Responses API's state, when the file names one.
+    pub responses: Option<ResponsesSettings>,
     /// The balance check's mode.
     pub budget_mode: BudgetMode,
     /// Where the balance is read; `None` leaves `enforce` with no source (every call a 503).
@@ -1564,6 +1716,43 @@ impl Config {
                 models: section.models.clone(),
             })
         });
+        let responses = file.responses.as_ref().and_then(|section| {
+            let key = "responses.store.redis";
+            let retention = section
+                .retention
+                .as_deref()
+                .map_or(Ok(crate::store::DEFAULT_RETENTION), parse_retention)
+                .ok()?;
+            let store = section.store.as_ref()?;
+            let store = match (&store.memory, &store.redis) {
+                (Some(_), None) => ResponseStoreSettings::Memory,
+                (None, Some(redis)) => {
+                    let url = resolve(format!("{key}.url"), &redis.url);
+                    let ca = match &redis.ca_file {
+                        None => Some(None),
+                        Some(path) => match std::fs::read(path) {
+                            Ok(pem) => Some(Some(pem)),
+                            Err(_) => {
+                                late_errors.push(FileError::rule(
+                                    format!("{key}.caFile"),
+                                    "cannot be read",
+                                ));
+                                None
+                            }
+                        },
+                    };
+                    ResponseStoreSettings::Redis {
+                        url: url?,
+                        cluster: redis.mode == RedisMode::Cluster,
+                        ca: ca?,
+                        prefix: redis.key_prefix.clone(),
+                        timeout: Duration::from_millis(redis.timeout_ms.unwrap_or(150)),
+                    }
+                }
+                _ => return None,
+            };
+            Some(ResponsesSettings { store, retention })
+        });
         errors.extend(late_errors);
         let base_path =
             BasePath::parse(file.listen.base_path.as_deref().unwrap_or("/")).unwrap_or_default();
@@ -1629,6 +1818,7 @@ impl Config {
             ),
             signed_agents,
             limits,
+            responses,
             budget_mode: match BudgetModeSetting::parse(file.budget.mode.as_deref())
                 .unwrap_or_default()
             {

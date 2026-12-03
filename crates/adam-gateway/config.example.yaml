@@ -134,6 +134,26 @@ catalog:
 #     example-model: { perAccount: 60, total: 600 }
 #     example-local-model: {}           # neither: unlimited
 
+# The Responses API's state (ADR-AG-0001): where the gateway keeps each response it answered, under the account that made
+# it, so a caller can retrieve it (`GET /openai/v1/responses/{id}`), delete it, list its input items, and continue from it
+# with `previous_response_id` on any upstream. Off when absent: those endpoints answer 501 `response_store_disabled`, and a
+# create keeps nothing. A stored response holds what a person wrote and what the model answered: personal data. Production
+# uses a Redis with TLS and ACLs; `memory: {}` is for tests and one local process (nothing survives a restart, replicas do
+# not share it). `retention` is the TTL of every key (a whole number and `s`, `m`, `h` or `d`; default 30d). Left out of this
+# example's file so that it loads without a Redis; a deployment adds, for instance:
+#
+# responses:
+#   store:
+#     redis:
+#       url: { file: /secrets/responses-redis/url }
+#       mode: single                    # or `cluster`
+#       caFile: /secrets/responses-redis/ca.pem   # for a `rediss://` server under a private CA
+#       keyPrefix: "gw:responses:"      # the default
+#       timeoutMs: 150
+#   retention: 30d
+#
+# `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key of one account and prints how many went.
+
 providers:
   - id: deepinfra
     baseUrl: https://api.deepinfra.com/v1/openai

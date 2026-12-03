@@ -10,8 +10,8 @@ use adam_gateway::budget::{BudgetGate, BudgetMode, BudgetSource, Unwired};
 use adam_gateway::budget_openbilling::OpenBillingBudget;
 use adam_gateway::catalogue::ConfigCatalogue;
 use adam_gateway::config::{
-    Config, FileConfig, IdentityMode, LimitsSettings, OpenBillingSettings, SignedAgentsSettings,
-    UsageDestination,
+    Config, FileConfig, IdentityMode, LimitsSettings, OpenBillingSettings, ResponseStoreSettings,
+    ResponsesSettings, SignedAgentsSettings, UsageDestination,
 };
 use adam_gateway::debit::{DebitQueue, DebitingSink};
 use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
@@ -22,6 +22,7 @@ use adam_gateway::provider_chat::ChatCompletions;
 use adam_gateway::provider_gemini::GeminiGenerateContent;
 use adam_gateway::provider_ws::OpenAiWebSocket;
 use adam_gateway::signed_agents::SignedAgents;
+use adam_gateway::store::{MemoryResponseStore, RedisResponseStore, ResponseStore};
 use adam_gateway::telemetry::Telemetry;
 use adam_gateway::usage::{JsonLinesSink, OtelLogSink, UsageSink};
 use adam_request_verify::ports::SystemClock;
@@ -196,12 +197,17 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         Some(settings) => Some(model_limits(settings, telemetry.clone()).await?),
         None => None,
     };
+    let responses = match &config.responses {
+        Some(settings) => Some(response_store(settings).await?),
+        None => None,
+    };
     let gateway = Arc::new(Gateway {
         catalogue: Arc::new(ConfigCatalogue::new(config.models.clone())),
         providers,
         identity,
         signed_agents,
         limits,
+        responses,
         budget: BudgetGate::new(config.budget_mode, budget, telemetry.clone()),
         usage,
         telemetry,
@@ -248,6 +254,65 @@ async fn model_limits(settings: &LimitsSettings, telemetry: Telemetry) -> Result
         Arc::new(SystemClock),
         telemetry,
     ))
+}
+
+/// The store of the Responses API's state (`responses.store`, ADR-AG-0001): the gateway's own Redis, or this process's memory.
+async fn response_store(settings: &ResponsesSettings) -> Result<Arc<dyn ResponseStore>> {
+    match &settings.store {
+        ResponseStoreSettings::Memory => {
+            tracing::warn!(
+                "responses.store is memory: stored responses live in this process only, and a restart or another replica does not see them"
+            );
+            Ok(Arc::new(MemoryResponseStore::new(settings.retention)))
+        }
+        ResponseStoreSettings::Redis { .. } => redis_response_store(settings).await,
+    }
+}
+
+/// The Redis adapter of the response store.
+async fn redis_response_store(settings: &ResponsesSettings) -> Result<Arc<dyn ResponseStore>> {
+    let ResponseStoreSettings::Redis {
+        url,
+        cluster,
+        ca,
+        prefix,
+        timeout,
+    } = &settings.store
+    else {
+        return Err(anyhow!("responses.store is not a Redis"));
+    };
+    let redis = RedisStore::connect(url.expose(), prefix, *timeout, ca.clone(), *cluster)
+        .await
+        .map_err(|_| {
+            anyhow!("the response store's Redis did not answer at start (responses.store.redis)")
+        })?;
+    tracing::info!(
+        "responses.store is on: responses are kept in Redis, under the account that made them, for responses.retention"
+    );
+    Ok(Arc::new(RedisResponseStore::new(
+        redis,
+        prefix.clone(),
+        settings.retention,
+    )))
+}
+
+/// `adam-gateway purge-account <account_id>`: delete every key of one account from the response store, and print how many
+/// went. For the account deletion job (ADR-AG-0001, decision 6).
+async fn purge_account(config: &Config, account: &str) -> Result<u64> {
+    let settings = config
+        .responses
+        .as_ref()
+        .ok_or_else(|| anyhow!("the file has no responses.store: there is nothing to purge"))?;
+    if matches!(settings.store, ResponseStoreSettings::Memory) {
+        return Err(anyhow!(
+            "responses.store is memory: its keys live in the serving process, and no other process can purge them"
+        ));
+    }
+    let store = redis_response_store(settings).await?;
+    store
+        .purge_account(account)
+        .await
+        .map_err(|_| anyhow!("the response store did not answer"))
 }
 
 /// The signed-agent path (`identity.signedAgents`): the edge's verifier over the edge's Redis, for the gateway's audience,
@@ -317,6 +382,34 @@ fn openbilling(settings: &OpenBillingSettings) -> Result<OpenBillingBudget> {
     Ok(OpenBillingBudget::new(Arc::new(billing), settings.timeout))
 }
 
+/// A subcommand of the binary. The only one is `purge-account <account_id>`.
+async fn subcommand(config: &Config, command: &str, args: &[String]) -> std::process::ExitCode {
+    match (command, args) {
+        ("purge-account", [account]) if adam_gateway::identity::usable(account) => {
+            match purge_account(config, account).await {
+                Ok(count) => {
+                    println!("{count}");
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{SERVICE}: {error:#}");
+                    std::process::ExitCode::FAILURE
+                }
+            }
+        }
+        ("purge-account", _) => {
+            eprintln!(
+                "{SERVICE}: usage: purge-account <account_id> (an account id is at most 128 characters of letters, digits and `_ . : @ -`)"
+            );
+            std::process::ExitCode::from(2)
+        }
+        _ => {
+            eprintln!("{SERVICE}: unknown command `{command}`; the only one is purge-account");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let invocation = match Invocation::from_env() {
@@ -327,6 +420,9 @@ async fn main() -> std::process::ExitCode {
         }
     };
     let config = settings_or_exit::<FileConfig, Config>(SERVICE, &invocation, Config::from_file);
+    if let Some(command) = invocation.rest.first() {
+        return subcommand(&config, command, &invocation.rest[1..]).await;
+    }
     // The repository's one telemetry pipeline (logs, spans, metrics, the request span). The GenAI signals
     // are added beside it on the same providers.
     let guard = config.telemetry.init(SERVICE);

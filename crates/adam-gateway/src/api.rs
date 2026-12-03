@@ -58,6 +58,9 @@ pub struct Gateway {
     pub signed_agents: Option<Arc<crate::signed_agents::SignedAgents>>,
     /// The rate limit of each model (`limits`), when the file turns it on.
     pub limits: Option<crate::limits::ModelLimits>,
+    /// Where the Responses API's state lives (`responses.store`), when the file names one. Without it, retrieve, delete and
+    /// input items answer 501 and a create keeps nothing (ADR-AG-0001).
+    pub responses: Option<Arc<dyn crate::store::ResponseStore>>,
     /// The balance check.
     pub budget: BudgetGate,
     /// Where usage events go.
@@ -143,6 +146,14 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
             post(crate::input_tokens::count_input_tokens),
         )
         .route("/responses/compact", post(compact))
+        .route(
+            "/responses/{response_id}",
+            get(crate::responses::retrieve).delete(crate::responses::delete),
+        )
+        .route(
+            "/responses/{response_id}/input_items",
+            get(crate::responses::input_items),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(gateway)
 }
@@ -260,8 +271,8 @@ pub(crate) enum Answer {
     },
 }
 
-/// Who is calling. A signed agent's call was decided by the signed-agent path; any other is the edge's, read from its
-/// headers.
+/// Who is calling: a signed agent's call was decided by the signed-agent path; any other is the edge's, read from its
+/// headers. The account is the one that pays on the signed-agent path.
 pub(crate) async fn caller_of(
     gateway: &Gateway,
     headers: &HeaderMap,
@@ -284,6 +295,8 @@ pub(crate) struct Admitted {
     request: Value,
     entry: Arc<ModelEntry>,
     provider: Arc<dyn ModelProvider>,
+    /// What the response store keeps of the answer, when the create is stored (ADR-AG-0001).
+    keep: Option<crate::responses::Keep>,
 }
 
 /// The steps every front door shares (ADR-0058): caller, model, effort, provider, balance, the provider call, and
@@ -299,21 +312,25 @@ pub(crate) async fn forward(
     obs: &mut CallObs,
     build: impl FnOnce() -> Result<Value, GatewayError>,
 ) -> Result<(Answer, Arc<ModelEntry>), GatewayError> {
-    let admitted = admit(gateway, headers, signed, build).await?;
+    let admitted = admit(gateway, headers, signed, false, build).await?;
     dispatch(gateway, headers, admitted, operation, stream, None, obs).await
 }
 
 /// The front steps of [`forward`]: everything up to the provider call, so a caller may still choose what to send.
+/// For the Responses front door (`stateful`) they include the response store (ADR-AG-0001): `previous_response_id` is
+/// resolved against the account's stored responses before the limits and the balance are asked, and the answer is
+/// written to the store after it ends, when the create's `store` is not `false`.
 pub(crate) async fn admit(
     gateway: &Arc<Gateway>,
     headers: &HeaderMap,
     signed: Option<SignedCall>,
+    stateful: bool,
     build: impl FnOnce() -> Result<Value, GatewayError>,
 ) -> Result<Admitted, GatewayError> {
     let wire = Wire::Responses;
     let caller = caller_of(gateway, headers, signed).await?;
 
-    let request = build()?;
+    let mut request = build()?;
     let object = request.as_object().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
     ))?;
@@ -363,6 +380,46 @@ pub(crate) async fn admit(
         return Err(GatewayError::CompactionItemUnsupported);
     }
 
+    // The response store (ADR-AG-0001): what the create continues from, and what it will leave behind. The history is read
+    // before the limits and the balance, so a call to an unknown response costs neither.
+    let mut keep = None;
+    if stateful && let Some(store) = &gateway.responses {
+        let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
+            "the body is not a JSON object",
+        ))?;
+        let kept_input = crate::responses::input_items_of(object);
+        let instructions = object
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(previous) = object
+            .get("previous_response_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            crate::responses::continue_from(
+                store.as_ref(),
+                &gateway.telemetry,
+                &caller,
+                object,
+                &previous,
+                |stored| provider.keeps_responses() && stored.provider == entry.provider,
+            )
+            .await?;
+        }
+        if object.get("store").and_then(Value::as_bool) != Some(false) {
+            keep = Some(crate::responses::Keep {
+                store: Arc::clone(store),
+                telemetry: gateway.telemetry.clone(),
+                account: caller.account_id.clone(),
+                input_items: kept_input,
+                instructions,
+                model: entry.id.clone(),
+                provider: entry.provider.clone(),
+            });
+        }
+    }
+
     // Before the balance and the provider: a limited call costs neither.
     if let Some(limits) = &gateway.limits {
         limits.admit(&caller, &entry.id).await?;
@@ -374,6 +431,7 @@ pub(crate) async fn admit(
         request,
         entry,
         provider,
+        keep,
     })
 }
 
@@ -394,6 +452,7 @@ pub(crate) async fn dispatch(
         mut request,
         entry,
         provider,
+        keep,
     } = admitted;
     let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
@@ -449,6 +508,11 @@ pub(crate) async fn dispatch(
     let answer = match upstream.body {
         UpstreamBody::Full(body) => {
             recorder.finish(ResponseMeta::from_body(&body), None);
+            if let Some(keep) = keep
+                && status.is_success()
+            {
+                keep.persist_body(body.clone());
+            }
             Answer::Full {
                 status,
                 content_type: upstream.content_type,
@@ -462,6 +526,9 @@ pub(crate) async fn dispatch(
                 inner: stream,
                 tap: UsageTap::new(),
                 recorder: Some(recorder),
+                capture: keep
+                    .filter(|_| status.is_success())
+                    .map(crate::responses::Capture::new),
                 error: None,
                 done: false,
             }),
@@ -482,14 +549,15 @@ async fn proxy(
     // `Accept: application/cbor-seq` wins over the body (the owner, 2026-11-30): a caller that asks for
     // the compact stream gets it, so the call goes upstream streamed whatever `stream` says.
     let compact = wants_compact(headers);
-    let (answer, entry) = forward(
+    let admitted = admit(gateway, headers, signed, true, || parse_expanded(&body)).await?;
+    let (answer, entry) = dispatch(
         gateway,
         headers,
-        signed,
+        admitted,
         Wire::Responses.operation(),
         compact,
+        None,
         obs,
-        || parse_expanded(&body),
     )
     .await?;
     let (status, content_type, mut response) = match answer {
@@ -598,7 +666,7 @@ async fn compact_proxy(
     obs: &mut CallObs,
 ) -> Result<Response, GatewayError> {
     const OPERATION: &str = "compact";
-    let mut admitted = admit(gateway, headers, signed, || parse_expanded(body)).await?;
+    let mut admitted = admit(gateway, headers, signed, false, || parse_expanded(body)).await?;
     let (status, content_type, body) = if admitted.provider.supports(ResponsesEndpoint::Compact) {
         let (answer, _) = dispatch(
             gateway,
@@ -735,6 +803,8 @@ pub(crate) struct Tapped {
     inner: BoxStream<'static, Result<Chunk, ProviderError>>,
     tap: UsageTap,
     recorder: Option<Recorder>,
+    /// Reads the terminal event for the response store, when the create is kept.
+    capture: Option<crate::responses::Capture>,
     error: Option<String>,
     done: bool,
 }
@@ -749,6 +819,9 @@ impl Stream for Tapped {
                     recorder.obs.first_chunk();
                 }
                 self.tap.feed(&chunk.events);
+                if let Some(capture) = self.capture.as_mut() {
+                    capture.feed(&chunk.raw);
+                }
                 Poll::Ready(Some(Ok(chunk)))
             }
             Poll::Ready(Some(Err(error))) => {
@@ -766,6 +839,10 @@ impl Stream for Tapped {
 
 impl Drop for Tapped {
     fn drop(&mut self) {
+        // The answer's end, or the caller leaving after the terminal event: the response is written from a task of its own.
+        if let Some(mut capture) = self.capture.take() {
+            capture.finish();
+        }
         if let Some(recorder) = self.recorder.take() {
             // A stream dropped before its end is a caller that went away, unless the provider cut it.
             let caller_left = self.error.is_none() && !self.done;

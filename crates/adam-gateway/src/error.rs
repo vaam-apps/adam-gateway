@@ -72,6 +72,26 @@ pub enum GatewayError {
     /// A `compaction` item that is not the gateway's, sent to an upstream that is not a Responses one.
     #[error("compaction item unsupported by the provider")]
     CompactionItemUnsupported,
+    /// The file names no `responses.store`, so the stateful endpoints cannot answer (ADR-AG-0001).
+    #[error("response store disabled")]
+    ResponseStoreDisabled,
+    /// No stored response with this id for this account. Another account's id is the same answer, never a 403.
+    #[error("response not found")]
+    ResponseNotFound(String),
+    /// The response store did not answer.
+    #[error("response store unavailable")]
+    ResponseStoreUnavailable,
+    /// A query parameter that is not valid.
+    #[error("invalid query parameter")]
+    InvalidQuery {
+        /// The parameter's name.
+        param: &'static str,
+        /// What is expected.
+        expected: &'static str,
+    },
+    /// `stream=true` on a retrieve: the replay of a stored stream is a later story.
+    #[error("streaming a stored response is not supported")]
+    StreamNotSupported,
     /// The endpoint exists in the contract and is a later slice.
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
@@ -225,6 +245,45 @@ impl GatewayError {
                     .to_owned(),
             ),
             Self::Signed(refusal) => signed_parts(*refusal),
+            Self::ResponseStoreDisabled => (
+                StatusCode::NOT_IMPLEMENTED,
+                "not_implemented",
+                "response_store_disabled",
+                None,
+                "This gateway keeps no responses. Retrieve, delete and input items need a response store."
+                    .to_owned(),
+            ),
+            Self::ResponseNotFound(id) => (
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                "response_not_found",
+                None,
+                format!(
+                    "No response found with id '{}'.",
+                    id.chars().take(128).collect::<String>()
+                ),
+            ),
+            Self::ResponseStoreUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                "response_store_unavailable",
+                None,
+                "The stored responses could not be read right now. Retry shortly.".to_owned(),
+            ),
+            Self::InvalidQuery { param, expected } => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "invalid_query_parameter",
+                Some(param),
+                format!("The query parameter `{param}` is not valid: expected {expected}."),
+            ),
+            Self::StreamNotSupported => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "stream_not_supported",
+                Some("stream"),
+                "Streaming a stored response is not supported yet.".to_owned(),
+            ),
             Self::NotImplemented(what) => (
                 StatusCode::NOT_IMPLEMENTED,
                 "not_implemented",

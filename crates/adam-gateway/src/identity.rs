@@ -54,7 +54,8 @@ pub trait CallerIdentity: Send + Sync {
 
 /// An id is at most 128 characters of `A-Z a-z 0-9 _ . : @ -`, and not just `-`: it goes into a log
 /// line and a usage event.
-pub(crate) fn usable(value: &str) -> bool {
+#[must_use]
+pub fn usable(value: &str) -> bool {
     !value.is_empty()
         && value != "-"
         && value.len() <= 128

@@ -112,10 +112,17 @@ async fn responses(
     }
     let usage = json!({"input_tokens": 1000, "output_tokens": 500, "total_tokens": 1500,
         "input_tokens_details": {"cached_tokens": 400}, "output_tokens_details": {"reasoning_tokens": 120}});
-    let response = json!({"id": "resp_abc", "object": "response", "model": format!("{model}-0731"), "status": "completed",
+    // A test that stores several responses names each one's id: `metadata.stub_id`.
+    let id = request["metadata"]["stub_id"]
+        .as_str()
+        .unwrap_or("resp_abc")
+        .to_owned();
+    let response = json!({"id": id, "object": "response", "model": format!("{model}-0731"), "status": "completed",
         "output": [{"type": "message", "content": [{"type": "output_text", "text": "the answer"}]}], "usage": usage});
     if model.starts_with("stream") {
-        let first = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_abc\",\"model\":\"m-0731\",\"status\":\"in_progress\"}}\n\n".to_owned();
+        let first = format!(
+            "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"{id}\",\"model\":\"m-0731\",\"status\":\"in_progress\"}}}}\n\n"
+        );
         let last = format!(
             "event: response.completed\ndata: {}\n\n",
             json!({"type": "response.completed", "response": response})
@@ -145,6 +152,30 @@ async fn responses_input_tokens(
     json_response(
         StatusCode::OK,
         &json!({"object": "response.input_tokens", "input_tokens": 123}),
+    )
+}
+
+/// `DELETE /responses/{id}`: records the call; an id that starts with `resp_upfail` is a 500.
+async fn delete_response(
+    State(stub): State<Arc<Stub>>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    record(
+        &stub,
+        &format!("DELETE /responses/{id}"),
+        &headers,
+        &Bytes::new(),
+    );
+    if id.starts_with("resp_upfail") {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error": {"message": "no"}}),
+        );
+    }
+    json_response(
+        StatusCode::OK,
+        &json!({"id": id, "object": "response", "deleted": true}),
     )
 }
 
@@ -677,6 +708,10 @@ pub async fn start_stub() -> (Arc<Stub>, std::net::SocketAddr) {
             post(messages_count_tokens),
         )
         .route("/v1/openai/responses/compact", post(responses_compact))
+        .route(
+            "/v1/openai/responses/{id}",
+            axum::routing::delete(delete_response),
+        )
         .route("/v1/openai/chat/completions", post(chat_completions))
         .route("/v1/openai/messages", post(messages))
         .route("/v1/openai/models/{*rest}", post(generate_content))
@@ -748,6 +783,8 @@ pub struct Options {
     /// The per-model rate limits (`limits`): window, default, each model's own, and the counters' store and clock.
     pub limits: Option<LimitsSetup>,
     pub usage: Option<Arc<dyn UsageSink>>,
+    /// The response store (`responses.store`), as `main` builds it.
+    pub responses: Option<Arc<dyn adam_gateway::store::ResponseStore>>,
     pub pipelines: Option<Pipelines>,
     pub key_file: Option<std::path::PathBuf>,
     pub models: Option<Vec<ModelEntry>>,
@@ -774,6 +811,7 @@ impl Default for Options {
             signed_agents: None,
             limits: None,
             usage: None,
+            responses: None,
             pipelines: None,
             key_file: None,
             models: None,
@@ -896,6 +934,7 @@ pub async fn start(options: Options) -> Harness {
                 telemetry.clone(),
             )
         }),
+        responses: options.responses,
         budget: BudgetGate::new(mode, source, telemetry.clone()),
         usage: options
             .usage
