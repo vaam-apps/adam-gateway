@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use crate::BillingError;
 
 /// The person a call is for, as the edge stamps them (ADR-0071 decision 2): the two headers of openbilling's headers mode
-/// (`auth.mode: headers`, openbilling ADR 0016, *verified* 2026-12-02 in openbilling-rs v0.12.0). In that mode openbilling
+/// (`auth.mode: headers`, openbilling ADR 0016, *verified* 2026-12-02 in openbilling v0.12.0). In that mode openbilling
 /// verifies no token: a call that acts for a person sends these headers, and every argument that names the owner or the
 /// member must equal them, or openbilling refuses the call with a 403 (decision 457 of 2026-12-02).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +197,37 @@ pub enum Allowed {
     Refused(String),
 }
 
+/// One measured use of a meter, for openbilling to rate and charge (`recordRawUsage`): the meter (`tokens.input`), how
+/// much (`quantity`, in the meter's unit) and the dimensions that pick its price (`model`). It names no currency and no
+/// amount: openbilling rates it by the price book in force at `occurred_at` and charges the owner's account in the
+/// currency it chooses (openbilling ADR 0017; the owner's decision of 2026-12-02), never converting a float.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeteredUsage {
+    /// The caller's id for this event: openbilling takes it once by this id (and its UTC day), so a retry is a replay.
+    pub event_id: String,
+    /// The owner that pays (a person's account id).
+    pub owner: String,
+    /// The person the use is booked to (for a headers-mode openbilling, equal to the stamp's subject).
+    pub member: String,
+    /// The meter's name in the price book.
+    pub meter: String,
+    /// How much was used, in the meter's unit. Positive.
+    pub quantity: i64,
+    /// The dimensions of the price (`model`), as the price book names them.
+    pub dimensions: Vec<(String, String)>,
+    /// When the use happened: the price book version in force then rates it.
+    pub occurred_at: DateTime<Utc>,
+}
+
+/// What openbilling did with a batch of [`MeteredUsage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    /// Events taken in now.
+    pub accepted: u32,
+    /// Events it had taken in before (a retry).
+    pub replayed: u32,
+}
+
 /// What the Another services ask of openbilling.
 #[async_trait::async_trait]
 pub trait Billing: Send + Sync {
@@ -226,6 +257,17 @@ pub trait Billing: Send + Sync {
         currency: Option<&str>,
         member: &str,
     ) -> Result<Allowed, BillingError>;
+
+    /// Hands openbilling measured usage to rate and charge (`recordRawUsage`), all or nothing, once by each event's id: a
+    /// repeat of an event is a replay and charges nothing twice. An unpriced meter or model is refused whole (a
+    /// [`BillingError::Rejected`] that retrying does not change); an unreachable openbilling is `Unavailable`, and the
+    /// same batch may be sent again. (`Caller::Edge` with the stamp of the paying person against a headers-mode
+    /// openbilling, which holds `owner` and `member` to it.)
+    async fn record_usage(
+        &self,
+        who: &Caller,
+        events: &[MeteredUsage],
+    ) -> Result<Recorded, BillingError>;
 
     /// Every credit booked on the owner's accounts in `currency`, newest first.
     async fn credits(

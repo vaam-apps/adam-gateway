@@ -5,7 +5,7 @@
 //!
 //! A service writes a `catalog:` block in its YAML file ([`CatalogSection`]) and gets a [`Catalog`]
 //! from [`CatalogSection::build`]: the whole answer, built once at start. [`Catalog::router`] is the
-//! route for an axum service. A service that does not use axum (another-edge) calls
+//! route for an axum service. A service that does not use axum (the edge) calls
 //! [`Catalog::response`] with the method and the request's headers.
 //!
 //! What this module adds to the crate, and nothing more:

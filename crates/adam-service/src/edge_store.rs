@@ -1,7 +1,7 @@
-//! What another-edge and another-idp agree on about the edge's Redis: the prefix of every key.
+//! What the edge and the identity provider agree on about the edge's Redis: the prefix of every key.
 //!
-//! another-idp writes the sealed record of each device key (`<prefix>cert:{<kid>}`) and the denials
-//! (`<prefix>deny:...`); another-edge reads them under its own `redis.keyPrefix`. A record written under
+//! The identity provider writes the sealed record of each device key (`<prefix>cert:{<kid>}`) and the denials
+//! (`<prefix>deny:...`); the edge reads them under its own `redis.keyPrefix`. A record written under
 //! another prefix is never found, so no real device's request passes. Both sides take their default from
 //! [`KEY_PREFIX`] and check a configured prefix with [`valid_key_prefix`], so the two settings can only
 //! differ when a deployment sets one and not the other.

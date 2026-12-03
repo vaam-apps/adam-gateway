@@ -1,6 +1,6 @@
 //! The business base path of a service: `listen.basePath` in its file.
 //!
-//! Every Another service can live on one public host behind another-edge, each under its own path
+//! Every Another service can live on one public host behind the edge, each under its own path
 //! (`/core`, `/commerce`, `/llm`). The owner's decision of 2026-12-03: every backend service takes a
 //! configurable business base path. A service serves its business routes under it and nothing at
 //! the old root path (a hard cutover, no alias). The probes (`/healthz`, `/readyz`, `/healthz/ready`),

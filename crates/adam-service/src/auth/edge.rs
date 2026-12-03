@@ -1,6 +1,6 @@
-//! The person as another-edge stamped them (ADR-0075, ADR-0077 decision 6).
+//! The person as the edge stamped them (ADR-0075, ADR-0077 decision 6).
 //!
-//! The edge checks the app's credential (a request signature, or another-idp's access token with or without a DPoP
+//! The edge checks the app's credential (a request signature, or the identity provider's access token with or without a DPoP
 //! proof), strips every identity header a client sent and stamps its own:
 //!
 //! | Header | Value |
@@ -54,7 +54,7 @@ pub const AUTH_TIME: &str = "x-edge-auth-time";
 /// The token's `roles`, comma-separated, when the route stamps them.
 pub const ROLES: &str = "x-edge-roles";
 
-/// The longest subject taken: another-idp's `sub` is at most 255 bytes (OIDC Core 2).
+/// The longest subject taken: the identity provider's `sub` is at most 255 bytes (OIDC Core 2).
 const MAX_SUB_BYTES: usize = 255;
 /// The longest device id, key id or client id taken.
 const MAX_FIELD_BYTES: usize = 128;
@@ -119,7 +119,7 @@ impl EdgeKind {
 pub enum EdgeAuth {
     /// A request signature or a signed stream of a device key (ADR-0068).
     Signature,
-    /// another-idp's access token (ADR-0077 decision 4).
+    /// the identity provider's access token (ADR-0077 decision 4).
     Bearer,
     /// The same with its DPoP proof (ADR-0077 decision 5).
     Dpop,
@@ -247,7 +247,7 @@ impl Stamp {
         let kind = one(headers, KIND)?
             .and_then(EdgeKind::parse)
             .ok_or(StampError::UnknownKind)?;
-        // A person's id never starts like a service's (another-idp mints CUID2s), and a service names itself `svc:<name>`
+        // A person's id never starts like a service's (the identity provider mints CUID2s), and a service names itself `svc:<name>`
         // with the kind `svc` and nothing else: no account, device, key, client or sign-in.
         if kind == EdgeKind::Service {
             if !sub.strip_prefix("svc:").is_some_and(valid_service_name)

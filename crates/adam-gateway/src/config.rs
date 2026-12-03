@@ -9,7 +9,7 @@
 //!   accountHeader: x-account-id
 //!   signedAgents:                       # off when absent: a cloud agent's signed calls, checked here
 //!     audience: gateway                 # what another-signer signs for
-//!     seal: { publicKeysHex: ["c22b..."] }        # another-idp's seal keys, as the edge's file
+//!     seal: { publicKeysHex: ["c22b..."] }        # the identity provider's seal keys, as the edge's file
 //!     redis: { url: { file: /secrets/edge-redis/url }, keyPrefix: "edge:" }   # the edge's Redis
 //!     prompt: { audience: "https://api.example.invalid", maxAgeSecs: 86400 }   # the person's signed prompt pays
 //! budget:
@@ -215,9 +215,9 @@ pub struct IdentitySection {
 pub struct SignedAgentsSection {
     /// The audience a request signature must name: the one `another-signer` signs for (its `audience`).
     pub audience: String,
-    /// another-idp's keys that seal the records, as the edge's `seal`.
+    /// the identity provider's keys that seal the records, as the edge's `seal`.
     pub seal: SealSection,
-    /// The edge's Redis, where another-idp writes the records.
+    /// The edge's Redis, where the identity provider writes the records.
     pub redis: RedisSection,
     /// The person's signed prompt, which says who pays.
     pub prompt: PromptSection,
@@ -229,7 +229,7 @@ pub struct SignedAgentsSection {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SealSection {
-    /// another-idp's Ed25519 public keys (hex) that seal `cert:{<kid>}`: a list, so keys overlap in a rotation (ADR-0059).
+    /// the identity provider's Ed25519 public keys (hex) that seal `cert:{<kid>}`: a list, so keys overlap in a rotation (ADR-0059).
     pub public_keys_hex: Vec<String>,
     /// Public keys (hex) no record may carry, sealed or not: the published test keys of the vectors. Any hex: it is
     /// compared with a record's request key, which can be a 65-byte P-256 key, so the 32-byte rule of `publicKeysHex`
@@ -541,6 +541,52 @@ pub struct OpenBillingSection {
     /// The longest a model call waits for the check, in milliseconds (100 to 10000, default 2000). Past it the call is a
     /// 503 `budget_unavailable`.
     pub timeout_ms: Option<u64>,
+    /// The debit (ADR-0058, amended 2026-12-03: "Gateway debits"). Absent: the gateway only checks the balance and nothing
+    /// moves it down. Present: after each metered answer the gateway hands the same openbilling the call's tokens
+    /// (`recordRawUsage`), once by the call's event id.
+    pub debit: Option<DebitSection>,
+}
+
+/// `budget.openbilling.debit`: whether and how the gateway debits. Every key is optional.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DebitSection {
+    /// The switch: `false` turns the debit off while the section stays (default true).
+    pub enabled: Option<bool>,
+    /// Most debits waiting or being sent (1 to 1000000, default 10000). Past it a debit is dropped, counted and logged.
+    pub queue_capacity: Option<u64>,
+    /// Most calls to openbilling at once (1 to 64, default 4).
+    pub concurrency: Option<u64>,
+    /// The first wait before a debit is sent again, in milliseconds (50 to 60000, default 500).
+    pub initial_backoff_ms: Option<u64>,
+    /// The longest wait before a debit is sent again, in milliseconds (the first wait to 600000, default 60000).
+    pub max_backoff_ms: Option<u64>,
+    /// How long a stop waits for the queue to empty, in seconds (0 to 120, default 20).
+    pub flush_secs: Option<u64>,
+}
+
+/// The rules of `budget.openbilling.debit`.
+fn debit_rules(section: &DebitSection, errors: &mut Vec<FileError>) {
+    let mut range = |key: &str, value: Option<u64>, low: u64, high: u64| {
+        if value.is_some_and(|v| !(low..=high).contains(&v)) {
+            errors.push(FileError::rule(
+                format!("budget.openbilling.debit.{key}"),
+                format!("expected a whole number from {low} to {high}"),
+            ));
+        }
+    };
+    range("queueCapacity", section.queue_capacity, 1, 1_000_000);
+    range("concurrency", section.concurrency, 1, 64);
+    range("initialBackoffMs", section.initial_backoff_ms, 50, 60_000);
+    range("maxBackoffMs", section.max_backoff_ms, 50, 600_000);
+    range("flushSecs", section.flush_secs, 0, 120);
+    let first = section.initial_backoff_ms.unwrap_or(500);
+    if section.max_backoff_ms.is_some_and(|max| max < first) {
+        errors.push(FileError::rule(
+            "budget.openbilling.debit.maxBackoffMs",
+            "must not be below initialBackoffMs",
+        ));
+    }
 }
 
 /// An http(s) URL.
@@ -574,6 +620,9 @@ fn openbilling_rules(
             "budget.openbilling.timeoutMs",
             "expected a whole number of milliseconds from 100 to 10000",
         ));
+    }
+    if let Some(debit) = &section.debit {
+        debit_rules(debit, errors);
     }
 }
 
@@ -781,6 +830,12 @@ pub struct ModelSection {
     pub default_parameters: BTreeMap<String, Option<f64>>,
     /// The model's reasoning levels (default: none, listed as null).
     pub reasoning: Option<ReasoningSection>,
+    /// OpenRouter's `expiration_date`, `YYYY-MM-DD` (default null).
+    pub expiration_date: Option<String>,
+    /// OpenRouter's `knowledge_cutoff`, `YYYY-MM-DD` (default null).
+    pub knowledge_cutoff: Option<String>,
+    /// OpenRouter's `is_open_weight` (default false).
+    pub is_open_weight: Option<bool>,
 }
 
 /// A model's per-request limits.
@@ -1086,6 +1141,19 @@ fn model_extras_rules(model: &ModelSection, key: &str, errors: &mut Vec<FileErro
             ));
         }
     }
+    for (name, value) in [
+        ("expirationDate", &model.expiration_date),
+        ("knowledgeCutoff", &model.knowledge_cutoff),
+    ] {
+        if let Some(date) = value
+            && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err()
+        {
+            errors.push(FileError::rule(
+                format!("{key}.{name}"),
+                "must be a date as YYYY-MM-DD",
+            ));
+        }
+    }
     if let Some(limits) = model.per_request_limits
         && (limits.prompt_tokens == 0 || limits.completion_tokens == 0)
     {
@@ -1191,6 +1259,8 @@ pub struct OpenBillingSettings {
     pub url: String,
     /// The bound of one whole check.
     pub timeout: Duration,
+    /// The debit, when the file turns it on.
+    pub debit: Option<crate::debit::DebitSettings>,
 }
 
 /// `identity.signedAgents`, resolved.
@@ -1198,7 +1268,7 @@ pub struct OpenBillingSettings {
 pub struct SignedAgentsSettings {
     /// The audience a request signature must name.
     pub audience: String,
-    /// another-idp's seal keys, the first first.
+    /// the identity provider's seal keys, the first first.
     pub seal: Vec<adam_request_verify::cose::Key>,
     /// Public keys no record may carry.
     pub refused_keys: Vec<Vec<u8>>,
@@ -1378,6 +1448,30 @@ impl Config {
                     crate::budget_openbilling::DEFAULT_TIMEOUT,
                     Duration::from_millis,
                 ),
+                debit: section
+                    .debit
+                    .as_ref()
+                    .filter(|d| d.enabled.unwrap_or(true))
+                    .map(|d| {
+                        let defaults = crate::debit::DebitSettings::default();
+                        crate::debit::DebitSettings {
+                            queue_capacity: d.queue_capacity.map_or(defaults.queue_capacity, |v| {
+                                usize::try_from(v).unwrap_or(defaults.queue_capacity)
+                            }),
+                            concurrency: d.concurrency.map_or(defaults.concurrency, |v| {
+                                usize::try_from(v).unwrap_or(defaults.concurrency)
+                            }),
+                            initial_backoff: d
+                                .initial_backoff_ms
+                                .map_or(defaults.initial_backoff, Duration::from_millis),
+                            max_backoff: d
+                                .max_backoff_ms
+                                .map_or(defaults.max_backoff, Duration::from_millis),
+                            flush_timeout: d
+                                .flush_secs
+                                .map_or(defaults.flush_timeout, Duration::from_secs),
+                        }
+                    }),
             });
         let mut late_errors = Vec::new();
         let signed_agents = file.identity.signed_agents.as_ref().and_then(|section| {
@@ -1593,6 +1687,9 @@ impl Config {
                             supported_efforts: r.supported_efforts.clone(),
                             default_effort: r.default_effort.clone(),
                         }),
+                        expiration_date: m.expiration_date.clone(),
+                        knowledge_cutoff: m.knowledge_cutoff.clone(),
+                        is_open_weight: m.is_open_weight.unwrap_or(false),
                     },
                 })
                 .collect(),

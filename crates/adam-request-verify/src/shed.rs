@@ -8,7 +8,7 @@
 //! - an **address** over its rate limit, until the end of its window.
 //!
 //! The two limit entries are exact, not a guess: a window's counter only grows, so a bucket Redis found over its limit stays
-//! over it until the window ends. The unknown-key entry is a guess with a short life: a key another-idp seals within the
+//! over it until the window ends. The unknown-key entry is a guess with a short life: a key the identity provider seals within the
 //! period is refused until the entry ends (at most `limits.unknownKeyCacheSecs`).
 //!
 //! The set is bounded (`max` entries). At the bound a new entry is dropped, never an old one, so a flood of distinct keys cannot

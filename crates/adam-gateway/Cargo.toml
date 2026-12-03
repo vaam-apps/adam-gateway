@@ -55,7 +55,7 @@ tracing-opentelemetry.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# tests/signed_agents.rs: another-idp's seal key, made up for the test.
+# tests/signed_agents.rs: the identity provider's seal key, made up for the test.
 ring.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["rt-tokio", "testing"] }
 adam-service = { workspace = true, features = ["testing"] }

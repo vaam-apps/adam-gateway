@@ -8,7 +8,7 @@ Messages API at `POST /anthropic/v1/messages` and `GET /anthropic/v1/models`, in
 (the Anthropic Messages API). A streamed answer is SSE
 by default. With `Accept: application/cbor-seq` it is the compact stream of `adam-llm-stream`
 (`Another-Stream: llm/1`). That stream sends the header item at once, the first token at once, then a flush at least every 50 ms. `Accept: application/cbor-seq` wins over the body: a call with no `stream`, or with `stream: false`, gets the compact
-stream too, and goes upstream streamed. The gateway emits one usage record of facts per metered call and **prices nothing**: the OpenTelemetry Collector does.
+stream too, and goes upstream streamed. The gateway emits one usage record of facts per metered call. It prices nothing itself: the OpenTelemetry Collector prices the record for the usage pages, and openbilling prices the debit ([the debit](DEBIT.md)).
 
 ## Where the surfaces are
 
@@ -63,7 +63,7 @@ process warns at start.
 
 Before every metered call the gateway asks openbilling's `getAllowed` whether the caller may spend (ADR-0058 slice 3, amended 2026-12-02).
 It asks through the repository's openbilling port, [`adam-billing`](../adam-billing).
-openbilling runs in its headers mode (`auth.mode: headers`, openbilling-rs ADR 0016): the gateway holds no token, key or another-idp client for it.
+openbilling runs in its headers mode (`auth.mode: headers`, openbilling ADR 0016): the gateway holds no token, key or identity-provider client for it.
 
 | openbilling answers | The call |
 |---|---|
@@ -73,7 +73,7 @@ openbilling runs in its headers mode (`auth.mode: headers`, openbilling-rs ADR 0
 | Another 4xx, such as 401 or 403 (openbilling is not in its headers mode, or the headers and the arguments differ) | `503` `budget_unavailable`, and an error log line: a deployment fault |
 
 - **Who.** The owner and the member are the caller's account id (`x-account-id`), the id the usage record names. The gateway sends it as two headers, `x-account-id` (the owner) and `x-edge-sub` (the person acting), and as the `owner` and `member` arguments. The edge stamps `x-account-id` with the value of `x-edge-sub`, so both carry the same id. openbilling refuses a call whose arguments differ from its headers.
-- **Which currency.** None is sent. openbilling chooses it from the owner's accounts, by the order of its own `currencies` list (openbilling-rs ADR 0017).
+- **Which currency.** None is sent. openbilling chooses it from the owner's accounts, by the order of its own `currencies` list (openbilling ADR 0017).
 - **How long.** One timeout bounds the check: `budget.openbilling.timeoutMs`, default 2000, from 100 to 10000. Nothing is retried.
 - **No cache.** Every call asks again, so a refusal holds from the next call.
 
@@ -84,6 +84,10 @@ A deployment adds, in its own configuration repository:
 1. `budget.openbilling.url` in the gateway's file: openbilling's in-cluster URL.
 2. openbilling running `auth.mode: headers`, with its default header names `x-account-id` and `x-edge-sub`.
 3. A NetworkPolicy that admits the gateway's pods to openbilling (8080): the gateway's egress and openbilling's ingress.
+
+## The debit
+
+With `budget.openbilling.debit` the gateway takes the balance down: after each metered answer it hands openbilling the call's tokens (`recordRawUsage`), once, off the answer's path, retried while openbilling is down. ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy and the metrics: [DEBIT.md](DEBIT.md).
 
 ## Rate limits
 
@@ -105,6 +109,7 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `ModelProvider` | `provider`, `provider_ws`, `provider_chat`, `provider_anthropic`, `provider_gemini` | `OpenAiCompatible`: a bearer key from a file, `/responses` passed through over SSE. `OpenAiWebSocket`: the same over the Responses WebSocket mode. `ChatCompletions`: any Chat Completions provider, translated at the edge. `AnthropicMessages`: Anthropic's Messages API. `GeminiGenerateContent`: Gemini's native API |
 | `Catalogue` | `catalogue` | `ConfigCatalogue` |
 | `UsageSink` | `usage` | `OtelLogSink`, `JsonLinesSink` |
+| `Billing` (`record_usage`) | `debit` | `DebitQueue` and `DebitingSink` over `adam-billing`; `FakeBilling` in tests |
 | `BudgetSource` | `budget`, `budget_openbilling` | `OpenBillingBudget`: openbilling's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
 

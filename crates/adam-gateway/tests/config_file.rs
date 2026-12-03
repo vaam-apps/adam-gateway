@@ -319,6 +319,61 @@ fn openbilling_is_checked_key_by_key() {
 }
 
 #[test]
+fn the_debit_is_on_with_its_section_has_defaults_and_a_switch() {
+    use adam_gateway::debit::DebitSettings;
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let debit = load(&base).unwrap().openbilling.unwrap().debit;
+    assert_eq!(debit, Some(DebitSettings::default()));
+    // A bare section is on, with the defaults.
+    let bare = load(
+        &base
+            .replace("      enabled: true", "")
+            .replace("queueCapacity: 10000", "queueCapacity: 5"),
+    )
+    .unwrap();
+    assert_eq!(bare.openbilling.unwrap().debit.unwrap().queue_capacity, 5);
+    // The switch turns it off with the section kept, and no section is off.
+    let off = load(&base.replace("enabled: true", "enabled: false")).unwrap();
+    assert!(off.openbilling.unwrap().debit.is_none());
+    let start = base.find("    debit:\n").unwrap();
+    let end = start + base[start..].find("\n\n").unwrap();
+    let without = format!("{}{}", &base[..start], &base[end + 1..]);
+    assert!(load(&without).unwrap().openbilling.unwrap().debit.is_none());
+}
+
+#[test]
+fn the_debit_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    for (from, to, key) in [
+        (
+            "queueCapacity: 10000",
+            "queueCapacity: 0",
+            "debit.queueCapacity",
+        ),
+        ("concurrency: 4", "concurrency: 65", "debit.concurrency"),
+        (
+            "initialBackoffMs: 500",
+            "initialBackoffMs: 1",
+            "debit.initialBackoffMs",
+        ),
+        (
+            "maxBackoffMs: 60000",
+            "maxBackoffMs: 100",
+            "debit.maxBackoffMs",
+        ),
+        ("flushSecs: 20", "flushSecs: 500", "debit.flushSecs"),
+        ("enabled: true", "retries: 3", "budget.openbilling"),
+    ] {
+        let text = base.replace(from, to);
+        assert_ne!(text, base, "{from}");
+        let errors = errors_of(&text);
+        assert!(errors.contains(key), "{to}: {errors}");
+    }
+}
+
+#[test]
 fn openbilling_takes_no_currency_and_no_credential() {
     // openbilling chooses the currency and runs in its headers mode: the keys of either are refused, not ignored.
     let dir = tempfile::tempdir().unwrap();

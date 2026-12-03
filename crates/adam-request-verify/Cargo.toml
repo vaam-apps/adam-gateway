@@ -1,6 +1,6 @@
 [package]
 name = "adam-request-verify"
-description = "The check of a signed request (ADR-0068): the COSE Request-Signature and the signed stream against another-idp's sealed records in Redis, with the replay claim, the denylists and the rate limits. The edge and the model gateway share it."
+description = "The check of a signed request (ADR-0068): the COSE Request-Signature and the signed stream against the identity provider's sealed records in Redis, with the replay claim, the denylists and the rate limits. The edge and the model gateway share it."
 version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true

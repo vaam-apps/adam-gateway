@@ -24,7 +24,7 @@
 //!
 //! # DPoP, and who the OP is
 //!
-//! another-idp embeds Authkestra as the OpenID Provider (ADR-0009), but nothing here
+//! The identity provider embeds Authkestra as the OpenID Provider (ADR-0009), but nothing here
 //! depends on that: this module verifies the *access token* an OP issued, against that OP's JWKS,
 //! whoever the OP is. Two details are deliberately explicit:
 //!
@@ -110,12 +110,12 @@ pub struct Principal {
     pub kind: PrincipalKind,
     /// The OAuth client the token was issued to: its `client_id` claim (RFC 9068), else `azp`.
     /// Which app a person signed in with (web, desktop); `None` when the token names none.
-    /// It picks where a person is sent back to, and the device kind another-idp writes into a
+    /// It picks where a person is sent back to, and the device kind the identity provider writes into a
     /// device certificate (ADR-0038). It grants no access by itself.
     pub client_id: Option<String>,
     /// When the person last proved who they are: the token's `auth_time` (OIDC Core 2), in
     /// seconds since the epoch. A refreshed token keeps the sign-in's. `None` when the token has
-    /// none, or one that is not a whole number. another-idp asks for a recent one before it issues
+    /// none, or one that is not a whole number. The identity provider asks for a recent one before it issues
     /// a device's first certificate (ADR-0038).
     pub auth_time: Option<i64>,
     /// The token's `roles` claim: an array of strings. Absent, not an array, or an array with
@@ -134,7 +134,7 @@ impl Principal {
     /// How a token's `sub` becomes a principal. See the module docs.
     ///
     /// The `svc:` prefix is the whole distinction, so the OP must never mint a person's `sub`
-    /// that starts with it; person ids are CUID2s minted by another-idp, never user input.
+    /// that starts with it; person ids are CUID2s minted by the identity provider, never user input.
     pub fn from_subject(subject: &str) -> Result<Self, AuthError> {
         if subject.trim().is_empty() {
             return Err(AuthError::Invalid);
@@ -227,8 +227,7 @@ struct Shared {
 ///
 /// The set is fetched at the first token and then refreshed in the background at half its TTL, so
 /// a request almost never waits for the issuer. When the refresh fails, the keys keep being served
-/// for a grace of half the TTL (at most a minute) and the service answers `503` only after that
-/// (ANR-1666).
+/// for a grace of half the TTL (at most a minute) and the service answers `503` only after that.
 pub struct JwksVerifier {
     config: AuthConfig,
     http: reqwest::Client,

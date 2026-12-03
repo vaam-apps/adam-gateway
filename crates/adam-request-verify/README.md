@@ -8,7 +8,7 @@ the in-cluster signer sends a cloud agent's calls straight to the gateway.
 |---|---|
 | `verify::Verifier` | the decision: `admit` for a request (`Request-Signature`, or a signed stream in `mode=single` or `mode=sig`), `admit_ws` for a WebSocket ticket, `prompt_record` for the key that signed a prompt envelope (purpose `prompt`, issuer class devices, an allowed kind, not denylisted; nothing claimed, since an envelope is reused until it expires) |
 | `cose::Binding`, `cose::USE_PROMPT` | the strict read of a prompt's binding `[agent, content_sha256, msg, props_sha256, thread]` and the envelope's use number |
-| `record::open` | another-idp's sealed record (`[record, seal]`), opened under one of its seal keys |
+| `record::open` | the identity provider's sealed record (`[record, seal]`), opened under one of its seal keys |
 | `redis_store::RedisStore` | the Redis adapter of the three ports, one node or a cluster, every key under one prefix |
 | `ports` | `CredentialStore`, `ReplayStore` (its `denied` is a read of the two denylists, with no claim), `RateStore`, `Clock` |
 | `record_cache`, `shed` | the short in-process memories: opened records, and refusals Redis gave |
