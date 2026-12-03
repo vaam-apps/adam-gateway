@@ -20,12 +20,10 @@ dependencies = [
 [[package]]
 name = "adam-cose-stream"
 version = "1.0.3"
+source = "git+https://github.com/vaam-apps/adam-stream?rev=1576bafe42b5f61f0dca4f25e030aaa0948b814c#1576bafe42b5f61f0dca4f25e030aaa0948b814c"
 dependencies = [
- "base64 0.23.1",
  "ciborium",
- "hex",
  "ring",
- "serde_json",
  "thiserror",
 ]
 
@@ -88,9 +86,7 @@ dependencies = [
 [[package]]
 name = "adam-llm-stream"
 version = "0.3.3"
-dependencies = [
- "serde_json",
-]
+source = "git+https://github.com/vaam-apps/adam-stream?rev=1576bafe42b5f61f0dca4f25e030aaa0948b814c#1576bafe42b5f61f0dca4f25e030aaa0948b814c"
 
 [[package]]
 name = "adam-request-verify"

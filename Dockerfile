@@ -27,10 +27,13 @@ ARG RUST_VERSION
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 
 # reqwest uses rustls (no OpenSSL to link), but rustls' default provider, aws-lc, compiles C
-# and assembly, which needs a C toolchain and cmake.
+# and assembly, which needs a C toolchain and cmake. `git` is for the adam-stream git dependency (Cargo.toml pins it to an
+# exact rev).
 # hadolint ignore=DL3018
 RUN --mount=type=cache,target=/var/cache/apk \
-    apk add musl-dev build-base cmake py3-pip curl xz
+    apk add musl-dev git build-base cmake py3-pip curl xz
+# Fetch git dependencies with that `git`, not cargo's built-in libgit2, which gives up on a slow link.
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
 # `cargo auditable` embeds the dependency list in the binary. Without it Trivy scans the base
 # image and ZERO Rust crates, and a green scan means nothing. cargo-chef splits the dependency

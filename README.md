@@ -4,7 +4,8 @@ A model gateway. It serves OpenAI's Responses API and Anthropic's Messages API i
 lists the models with their prices, meters every call (exact token usage as OpenTelemetry records), and checks a balance
 before a call is let through. It does not price a call: the OpenTelemetry Collector does.
 
-The repository holds the gateway and the crates it shares:
+The repository holds the gateway and the crates it shares. The two stream codecs (`adam-llm-stream`, `adam-cose-stream`) live in
+[vaam-apps/adam-stream](https://github.com/vaam-apps/adam-stream) and are pinned by commit in `Cargo.toml`:
 
 | Path | What it is |
 |---|---|
@@ -12,11 +13,9 @@ The repository holds the gateway and the crates it shares:
 | `crates/adam-service` | Config file loading, telemetry, the edge's identity stamp, graceful serve |
 | `crates/adam-billing` | The port to the billing service and a fake for tests |
 | `crates/adam-request-verify` | The check of a COSE-signed request against the sealed records in Redis |
-| `crates/adam-cose-stream` | The codec of the signed request stream |
-| `crates/adam-llm-stream` | The compact answer stream (`application/cbor-seq`) |
 | `crates/adam-llm-load` | The load test of the compact stream |
 | `charts/adam-gateway` | The Helm chart |
-| `docs/adr/vectors` | The test vectors the codecs and verifiers are checked against |
+| `docs/adr/vectors` | The test vectors the verifiers are checked against |
 
 ## Endpoints
 

@@ -6,7 +6,7 @@ tests**: one wire, one kind of provider, no token check of its own (it checks a 
 It serves `POST /openai/v1/responses` (OpenAI's Responses API, streaming or not) and `GET /openai/v1/models`. It also serves Anthropic's
 Messages API at `POST /anthropic/v1/messages` and `GET /anthropic/v1/models`, in front of the same providers
 (the Anthropic Messages API). A streamed answer is SSE
-by default. With `Accept: application/cbor-seq` it is the compact stream of [`adam-llm-stream`](../adam-llm-stream)
+by default. With `Accept: application/cbor-seq` it is the compact stream of `adam-llm-stream`
 (`Another-Stream: llm/1`). That stream sends the header item at once, the first token at once, then a flush at least every 50 ms. `Accept: application/cbor-seq` wins over the body: a call with no `stream`, or with `stream: false`, gets the compact
 stream too, and goes upstream streamed. The gateway emits one usage record of facts per metered call and **prices nothing**: the OpenTelemetry Collector does.
 
