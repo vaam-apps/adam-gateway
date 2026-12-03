@@ -129,6 +129,41 @@ async fn responses(
     json_response(StatusCode::OK, &response)
 }
 
+/// `POST /responses/input_tokens`: OpenAI's count object; a `fail-*` model is a 429.
+async fn responses_input_tokens(
+    State(stub): State<Arc<Stub>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    let request = record(&stub, "/responses/input_tokens", &headers, &body);
+    if request["model"].as_str().unwrap_or("").starts_with("fail") {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"error": {"message": "slow down", "type": "rate_limit"}}),
+        );
+    }
+    json_response(
+        StatusCode::OK,
+        &json!({"object": "response.input_tokens", "input_tokens": 123}),
+    )
+}
+
+/// `POST /messages/count_tokens`: Anthropic's `{"input_tokens": N}`; a `fail-*` model is a 429 in Anthropic's shape.
+async fn messages_count_tokens(
+    State(stub): State<Arc<Stub>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    let request = record(&stub, "/messages/count_tokens", &headers, &body);
+    if request["model"].as_str().unwrap_or("").starts_with("fail") {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &json!({"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}}),
+        );
+    }
+    json_response(StatusCode::OK, &json!({"input_tokens": 77}))
+}
+
 /// `POST /chat/completions`: Chat Completions chunks, scripted by the provider's model name. `stream-*` waits for
 /// the test's gate after its first chunk; `think-*` has reasoning; `tools-*` a tool call in pieces; `cut-*` stops
 /// with no finish reason; `error-*` sends an error chunk; `or-*` is OpenRouter-shaped; `fail-*` is a 429.
@@ -428,6 +463,16 @@ async fn generate_content(
     let mut request = record(&stub, &path, &headers, &body);
     let model = rest.split(':').next().unwrap_or("").to_owned();
     request["model"] = json!(model);
+    if rest.ends_with(":countTokens") {
+        return if model.starts_with("fail") {
+            json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                &json!({"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}}),
+            )
+        } else {
+            json_response(StatusCode::OK, &json!({"totalTokens": 55}))
+        };
+    }
     if model.starts_with("fail") {
         return json_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -600,6 +645,14 @@ pub async fn start_stub() -> (Arc<Stub>, std::net::SocketAddr) {
     let stub = Arc::new(Stub::default());
     let app = Router::new()
         .route("/v1/openai/responses", post(responses).get(ws_responses))
+        .route(
+            "/v1/openai/responses/input_tokens",
+            post(responses_input_tokens),
+        )
+        .route(
+            "/v1/openai/messages/count_tokens",
+            post(messages_count_tokens),
+        )
         .route("/v1/openai/chat/completions", post(chat_completions))
         .route("/v1/openai/messages", post(messages))
         .route("/v1/openai/models/{*rest}", post(generate_content))
@@ -664,6 +717,8 @@ pub struct Options {
     pub anthropic: Option<AnthropicSettings>,
     /// A Gemini provider with these settings.
     pub gemini: Option<GeminiSettings>,
+    /// The optional endpoints the Responses provider declares (`providers[].supports`).
+    pub supports: Vec<adam_gateway::provider::OptionalEndpoint>,
     pub budget: Option<(BudgetMode, Arc<dyn BudgetSource>)>,
     pub identity: Option<Arc<dyn CallerIdentity>>,
     /// The signed-agent path (`identity.signedAgents`), as `main` builds it.
@@ -690,6 +745,7 @@ impl Default for Options {
             chat: None,
             anthropic: None,
             gemini: None,
+            supports: Vec::new(),
             budget: None,
             identity: None,
             signed_agents: None,
@@ -727,6 +783,7 @@ pub async fn start(options: Options) -> Harness {
             Duration::from_secs(10),
         )
         .unwrap()
+        .with_supports(options.supports.clone())
     };
     let provider: Arc<dyn ModelProvider> = if let Some(settings) = options.gemini {
         Arc::new(

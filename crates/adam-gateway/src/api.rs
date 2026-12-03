@@ -42,7 +42,7 @@ pub const MAX_BODY: usize = 32 << 20;
 /// The request headers worth passing to a provider. Nothing else goes: not `Authorization` (the
 /// provider's key replaces it), not an identity header, not a cookie, not `Accept` (the gateway always
 /// reads SSE from the provider and makes the caller's form itself).
-const FORWARDED: [HeaderName; 1] = [HeaderName::from_static("openai-beta")];
+pub(crate) const FORWARDED: [HeaderName; 1] = [HeaderName::from_static("openai-beta")];
 
 /// Everything a request needs, each part behind its port.
 pub struct Gateway {
@@ -136,6 +136,10 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
         .route("/models", get(list_models))
         .route("/models/{id}", get(get_model))
         .route("/responses", post(call))
+        .route(
+            "/responses/input_tokens",
+            post(crate::input_tokens::count_input_tokens),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(gateway)
 }
@@ -253,6 +257,23 @@ pub(crate) enum Answer {
     },
 }
 
+/// Who is calling. A signed agent's call was decided by the signed-agent path; any other is the edge's, read from its
+/// headers.
+pub(crate) async fn caller_of(
+    gateway: &Gateway,
+    headers: &HeaderMap,
+    signed: Option<SignedCall>,
+) -> Result<Caller, GatewayError> {
+    match signed {
+        Some(SignedCall(outcome)) => outcome.map_err(GatewayError::Signed),
+        None => gateway
+            .identity
+            .caller(headers)
+            .await
+            .map_err(|_| GatewayError::MissingIdentity),
+    }
+}
+
 /// The steps every front door shares (ADR-0058): caller, model, effort, provider, balance, the provider call, and
 /// the recorder that writes the usage event. `build` turns the caller's body into a Responses request, the
 /// gateway's one internal request; it runs after the caller is known, so a call without identity is a 401
@@ -267,15 +288,7 @@ pub(crate) async fn forward(
     build: impl FnOnce() -> Result<Value, GatewayError>,
 ) -> Result<(Answer, Arc<ModelEntry>), GatewayError> {
     let wire = Wire::Responses;
-    // A signed agent's call was decided by the signed-agent path; any other is the edge's, read from its headers.
-    let caller = match signed {
-        Some(SignedCall(outcome)) => outcome.map_err(GatewayError::Signed)?,
-        None => gateway
-            .identity
-            .caller(headers)
-            .await
-            .map_err(|_| GatewayError::MissingIdentity)?,
-    };
+    let caller = caller_of(gateway, headers, signed).await?;
 
     let mut request = build()?;
     let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(

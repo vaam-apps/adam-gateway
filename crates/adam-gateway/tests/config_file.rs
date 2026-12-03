@@ -616,3 +616,32 @@ fn limits_are_checked_key_by_key() {
     let missing = "limits:\n  default: { total: 1 }\n";
     assert!(errors_of(&with_limits(dir.path(), missing)).starts_with("limits"));
 }
+
+#[test]
+fn supports_and_the_count_tokenizer_are_read_and_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let config = load(&text).expect("the example is valid");
+    assert_eq!(
+        config.models[0].extras.count_tokenizer,
+        Some(adam_gateway::catalogue::CountTokenizer::O200kBase)
+    );
+    assert!(config.providers[0].supports.is_empty());
+    let declared = text.replace(
+        "    # supports: [input_tokens]",
+        "    supports: [input_tokens, compact]",
+    );
+    let config = load(&declared).expect("valid");
+    assert_eq!(
+        config.providers[0].supports,
+        vec![
+            adam_gateway::provider::OptionalEndpoint::InputTokens,
+            adam_gateway::provider::OptionalEndpoint::Compact
+        ]
+    );
+    // A name that is neither is refused, as is a tokenizer the gateway does not carry.
+    assert!(load(&declared.replace("[input_tokens, compact]", "[batches]")).is_err());
+    assert!(
+        load(&text.replace("countTokenizer: o200k_base", "countTokenizer: p50k_base")).is_err()
+    );
+}

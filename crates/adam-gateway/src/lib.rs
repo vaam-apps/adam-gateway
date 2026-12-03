@@ -35,6 +35,7 @@ pub mod error;
 pub mod event;
 pub mod gemini;
 pub mod identity;
+pub mod input_tokens;
 pub mod limits;
 pub mod messages;
 pub mod provider;

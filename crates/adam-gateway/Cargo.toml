@@ -50,6 +50,7 @@ tokio.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-webpki-roots"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
 webpki-roots.workspace = true
+tiktoken-rs.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
 uuid.workspace = true

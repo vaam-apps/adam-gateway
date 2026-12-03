@@ -16,9 +16,10 @@ use futures_util::stream::BoxStream;
 use serde_json::Value;
 
 use crate::gemini::{GeminiDecoder, GeminiSettings, error_to_openai, to_gemini_request};
+use crate::provider::count_object;
 use crate::provider::{
-    ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest, UpstreamResponse,
-    UpstreamTransport, classify,
+    CountAnswer, ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest,
+    UpstreamResponse, UpstreamTransport, classify,
 };
 use crate::provider_chat::{collect_response, translated_chunks};
 use crate::wire::Wire;
@@ -169,5 +170,63 @@ impl ModelProvider for GeminiGenerateContent {
                 body: UpstreamBody::Full(Bytes::from(whole.to_string())),
             })
         }
+    }
+
+    /// Translates the request as a call is and asks `POST {baseUrl}/models/{model}:countTokens` with it as a
+    /// `generateContentRequest` (the form that counts the system instruction and the tools too); maps `totalTokens`
+    /// to OpenAI's count.
+    async fn count_input_tokens(
+        &self,
+        request: UpstreamRequest,
+    ) -> Result<Option<CountAnswer>, ProviderError> {
+        let Ok(Value::Object(body)) = serde_json::from_slice(&request.body) else {
+            return Err(ProviderError::Unsupported("the body is not a JSON object"));
+        };
+        let model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if model.is_empty() || model.contains(['/', '?', '#', ':']) {
+            return Err(ProviderError::Unsupported(
+                "the provider model name is not a path segment",
+            ));
+        }
+        let mut translated =
+            to_gemini_request(&body, self.settings).map_err(ProviderError::Unsupported)?;
+        // The count takes no output limit or sampling, and the request names its model.
+        if let Some(object) = translated.as_object_mut() {
+            object.remove("generationConfig");
+            object.insert("model".to_owned(), Value::String(format!("models/{model}")));
+        }
+        let mut call = self
+            .client
+            .post(format!("{}/models/{model}:countTokens", self.base_url))
+            .header(axum::http::header::CONTENT_TYPE, "application/json");
+        for (name, value) in request.headers {
+            call = call.header(name, value);
+        }
+        if let Some(key) = &self.key {
+            let mut value = HeaderValue::from_str(key).map_err(|_| ProviderError::Unreachable)?;
+            value.set_sensitive(true);
+            call = call.header("x-goog-api-key", value);
+        }
+        let response = call
+            .body(serde_json::json!({"generateContentRequest": translated}).to_string())
+            .send()
+            .await
+            .map_err(classify)?;
+        let status = response.status().as_u16();
+        let bytes = response.bytes().await.map_err(classify)?;
+        let body = if (200..300).contains(&status) {
+            let tokens = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| v.get("totalTokens").and_then(Value::as_u64))
+                .ok_or(ProviderError::Interrupted)?;
+            count_object(tokens)
+        } else {
+            error_to_openai(&bytes).map_or(bytes, |v| Bytes::from(v.to_string()))
+        };
+        Ok(Some(CountAnswer { status, body }))
     }
 }

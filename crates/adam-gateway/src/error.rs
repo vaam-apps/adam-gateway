@@ -59,6 +59,10 @@ pub enum GatewayError {
         /// The efforts the model lists.
         supported: Vec<String>,
     },
+    /// The model's upstream cannot count input tokens and the catalogue names no tokenizer to count them locally
+    /// (`POST {openai}/responses/input_tokens`).
+    #[error("input tokens cannot be counted for the model")]
+    InputTokensUnsupported(String),
     /// The signed-agent path refused the call ([`crate::signed_agents`]).
     #[error("signed call refused")]
     Signed(SignedRefusal),
@@ -100,6 +104,15 @@ impl GatewayError {
                 Some("model"),
                 "This model is not served on this endpoint. Use the endpoint listed for it in the model list."
                     .to_owned(),
+            ),
+            Self::InputTokensUnsupported(model) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "input_tokens_unsupported",
+                Some("model"),
+                format!(
+                    "Input tokens cannot be counted for the model `{model}`: its provider does not count them and no tokenizer is set for it."
+                ),
             ),
             Self::UnsupportedReasoningEffort {
                 model,

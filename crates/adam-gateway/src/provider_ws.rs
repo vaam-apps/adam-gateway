@@ -33,8 +33,8 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::event::{Chunk, Event, decode_responses, kind_of};
 use crate::provider::{
-    ModelProvider, OpenAiCompatible, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest,
-    UpstreamResponse, UpstreamTransport,
+    CountAnswer, ModelProvider, OpenAiCompatible, ProviderError, ProviderTarget, UpstreamBody,
+    UpstreamRequest, UpstreamResponse, UpstreamTransport,
 };
 use crate::wire::Wire;
 
@@ -61,6 +61,8 @@ pub struct OpenAiWebSocket {
     /// `websocket_then_sse`: where a refused upgrade goes. Nothing was sent when it is refused, so the
     /// call is neither billed nor generated twice.
     fallback: Option<OpenAiCompatible>,
+    /// The HTTP adapter of the same provider for the calls that have no WebSocket form (the token count).
+    counter: Option<OpenAiCompatible>,
 }
 
 /// What can stop the adapter from being built.
@@ -110,7 +112,16 @@ impl OpenAiWebSocket {
             read_timeout,
             connector,
             fallback,
+            counter: None,
         })
+    }
+
+    /// The HTTP adapter of the same provider (with its `supports`), which answers the calls that have no
+    /// WebSocket form: `POST /responses/input_tokens`.
+    #[must_use]
+    pub fn with_counter(mut self, counter: OpenAiCompatible) -> Self {
+        self.counter = Some(counter);
+        self
     }
 
     async fn connect(&self, request: &UpstreamRequest) -> Result<Socket, ProviderError> {
@@ -362,6 +373,16 @@ impl ModelProvider for OpenAiWebSocket {
                 fallback.send(wire, request).await
             }
             other => other,
+        }
+    }
+
+    async fn count_input_tokens(
+        &self,
+        request: UpstreamRequest,
+    ) -> Result<Option<CountAnswer>, ProviderError> {
+        match self.counter.as_ref().or(self.fallback.as_ref()) {
+            Some(http) => http.count_input_tokens(request).await,
+            None => Ok(None),
         }
     }
 }

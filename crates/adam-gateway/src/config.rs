@@ -61,11 +61,12 @@ use crate::anthropic::{AnthropicSettings, Auth, Thinking};
 use crate::api::Surfaces;
 use crate::budget::BudgetMode;
 use crate::catalogue::{
-    DisplayPrice, ModelEntry, ModelExtras, REASONING_EFFORTS, Reasoning, RequestLimits,
+    CountTokenizer, DisplayPrice, ModelEntry, ModelExtras, REASONING_EFFORTS, Reasoning,
+    RequestLimits,
 };
 use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
 use crate::gemini::{GeminiSettings, GeminiThinking};
-use crate::provider::{TransportMode, UpstreamWire};
+use crate::provider::{OptionalEndpoint, TransportMode, UpstreamWire};
 use crate::wire::Wire;
 
 /// The default port.
@@ -690,6 +691,10 @@ pub struct ProviderSection {
     pub anthropic: Option<AnthropicSection>,
     /// What differs per Gemini provider. Only with `upstreamWire: gemini_generate_content`.
     pub gemini: Option<GeminiSection>,
+    /// The optional Responses endpoints its upstream implements (`input_tokens`, `compact`). Default none: the
+    /// gateway calls only an endpoint a provider declares, and counts input tokens itself otherwise.
+    #[serde(default)]
+    pub supports: Vec<OptionalEndpoint>,
 }
 
 /// What a Gemini provider needs that the others do not (ADR-0058, amended 2026-12-02).
@@ -781,6 +786,10 @@ pub struct ModelSection {
     pub default_parameters: BTreeMap<String, Option<f64>>,
     /// The model's reasoning levels (default: none, listed as null).
     pub reasoning: Option<ReasoningSection>,
+    /// The tokenizer for `POST {openai}/responses/input_tokens` when the upstream cannot count: `o200k_base` or
+    /// `cl100k_base`. Absent: such a count is refused (400 `input_tokens_unsupported`). Not listed in the model list
+    /// (`tokenizer` above is OpenRouter's display field and is unrelated).
+    pub count_tokenizer: Option<CountTokenizer>,
 }
 
 /// A model's per-request limits.
@@ -1173,6 +1182,8 @@ pub struct ProviderSettings {
     pub anthropic: AnthropicSettings,
     /// The Gemini differences.
     pub gemini: GeminiSettings,
+    /// The optional Responses endpoints its upstream implements.
+    pub supports: Vec<OptionalEndpoint>,
 }
 
 /// Where usage events go, resolved.
@@ -1320,6 +1331,7 @@ impl Config {
                         .unwrap_or_else(|| "openai".to_owned()),
                     read_timeout: Duration::from_secs(provider.read_timeout_secs.unwrap_or(900)),
                     transport: provider.transport.unwrap_or_default(),
+                    supports: provider.supports.clone(),
                     upstream_wire: provider.upstream_wire.unwrap_or_default(),
                     gemini: GeminiSettings {
                         thinking: provider
@@ -1593,6 +1605,7 @@ impl Config {
                             supported_efforts: r.supported_efforts.clone(),
                             default_effort: r.default_effort.clone(),
                         }),
+                        count_tokenizer: m.count_tokenizer,
                     },
                 })
                 .collect(),
