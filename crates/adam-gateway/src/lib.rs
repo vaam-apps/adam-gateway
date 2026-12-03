@@ -30,6 +30,7 @@ pub mod budget_openbilling;
 pub mod catalogue;
 pub mod chat;
 pub mod compact;
+pub mod compaction;
 pub mod config;
 pub mod error;
 pub mod event;

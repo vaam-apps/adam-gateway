@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::gemini::{GeminiDecoder, GeminiSettings, error_to_openai, to_gemini_request};
 use crate::provider::{
     ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest, UpstreamResponse,
-    UpstreamTransport, classify,
+    UpstreamTransport, UpstreamWire, classify,
 };
 use crate::provider_chat::{collect_response, translated_chunks};
 use crate::wire::Wire;
@@ -91,6 +91,10 @@ impl ModelProvider for GeminiGenerateContent {
 
     fn target(&self) -> &ProviderTarget {
         &self.target
+    }
+
+    fn upstream_wire(&self) -> UpstreamWire {
+        UpstreamWire::GeminiGenerateContent
     }
 
     async fn send(

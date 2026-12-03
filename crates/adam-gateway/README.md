@@ -26,6 +26,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | Works now | Not in this version |
 |---|---|
 | `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Chat Completions and Completions as front doors; files and batches |
+| `POST /openai/v1/responses/compact`, passed through to a provider that declares `compact`, else emulated ([compact](#compact)) | The stored-state endpoints, and `input_tokens` |
 | `POST /anthropic/v1/messages`, JSON and SSE, translated to the Responses request at the edge; Anthropic's error shape | Prompt caching, server tools, structured output and signed thinking on that front door |
 | `/openai/v1/models`, `/openai/v1/models/{id}`, `/anthropic/v1/models`, `/anthropic/v1/models/{id}` | |
 | Identity from the edge's headers: the verified mark and the account header; a request without them is a 401 | The verifier's realtime |
@@ -108,6 +109,19 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `BudgetSource` | `budget`, `budget_openbilling` | `OpenBillingBudget`: openbilling's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
 
+## Compact
+
+`POST {openai}/responses/compact` takes the body of OpenAI's `responses.compact` (`model`, `input`, `instructions`, `previous_response_id`) and answers OpenAI's `CompactedResponse` (`id`, `object: "response.compaction"`, `created_at`, `output`, `usage`). It goes through the same steps as a create: identity (401), model, the model's rate limit, the budget. It writes one usage event, with `operation` `compact`.
+
+Two ways to serve it:
+
+- **Pass through.** A provider with `upstreamWire: responses` and `supports: [compact]` is called at `{baseUrl}/responses/compact`. Its answer comes back as it is, and its usage is metered.
+- **Emulate.** Every other provider gets one non-streamed call to the same model. The call asks for a summary of the input, under a fixed instruction (`SUMMARY_INSTRUCTION` in `compaction.rs`). The `output` of the answer is the user messages of the input as they were, then one `compaction` item: `{"type": "compaction", "id": "cmp_…", "encrypted_content": "agc1.…"}`. The `usage` is the summarising call's.
+
+`encrypted_content` is `agc1.` and the base64url of `{"summary": …}`. It is opaque by contract and not secret: it holds only the caller's own conversation.
+
+On a later create (and a later compact), the gateway turns each of its own `compaction` items in `input` into a `developer` message, `Summary of the earlier conversation:` and the summary, before any provider sees the request. That includes a Responses provider, because no provider can read the gateway's blob. An `agc1.` blob that does not decode is a 400 `invalid_compaction_item`. A `compaction` item that is not the gateway's (OpenAI's own) goes only to a Responses provider. A Chat Completions, Anthropic or Gemini provider answers 400 `compaction_item_unsupported`.
+
 ## Telemetry
 
 The gateway starts `adam_service`'s telemetry as every other service (`telemetry:` in its file). The GenAI signals ride
@@ -129,6 +143,7 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 
 `tests/compact.rs` runs the compact stream on a paused clock and over a socket. The paused clock checks the first token at once, a flush 50 ms after a batch opened, the 16-delta early flush, keep-alive and error items. The socket checks SSE, the compact stream and negotiation. `tests/api.rs` (a local stub provider; streaming time to first byte, usage, errors, budget, identity),
 `tests/model_list.rs` (golden JSON for a rich and a minimal entry, the load rules, price formatting, the effort refusal),
+`tests/responses_compact.rs` (compact passed through and emulated on Responses, Chat Completions and Anthropic stubs, the summary a later create carries, a malformed blob, a foreign item, identity, budget, metering),
 `tests/websocket.rs` (a stub upstream over WebSocket with the documented events: the same SSE answer, compact stream and usage facts as the SSE adapter, a whole JSON answer, a provider error event, a refused upgrade, `websocket_then_sse`, a close in the middle, the transport label; and `measure_memory_and_first_token_per_stream`, ignored, run by hand),
 `tests/chat_completions.rs` (a Chat Completions stub: the same compact stream and usage facts as the Responses adapter, the Responses SSE and object, reasoning, tool calls in pieces, the request translation per flavour, refusals, cut and error streams, an OpenRouter-shaped stream),
 `tests/anthropic.rs` (an Anthropic stub: summed input counts, thinking, tool calls in pieces, the Responses SSE and object, the headers and the required `max_tokens`, the error reshaped, cut and error streams),

@@ -44,6 +44,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                 provider.genai_name.clone(),
                 provider.read_timeout,
             )
+            .map(|built| built.with_supports(provider.supports.clone()))
             .map_err(|_| {
                 anyhow!(
                     "the HTTP client of provider {} could not be built",

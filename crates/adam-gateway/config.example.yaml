@@ -128,6 +128,10 @@ providers:
     # Responses WebSocket mode; a refused upgrade fails the call) or `websocket_then_sse` (SSE only when the
     # upgrade is refused). Only OpenAI's own Responses API is verified to have the mode; DeepInfra's is *unverified*.
     # transport: sse
+    # The optional Responses endpoints this upstream implements (ADR-AG-0001): `compact` (`POST {baseUrl}/responses/compact`)
+    # and `input_tokens`. A listed one is passed through. Any other is served by the gateway: `compact` with a summarising
+    # call to the same model. Default none. Only a `responses` upstream reads it.
+    # supports: [compact]
   # A provider that speaks Chat Completions, not Responses (ADR-0058, amended 2026-12-02): the Responses front door
   # stays, the gateway translates at its edge. One adapter for DeepInfra, Fireworks, Together, OpenRouter, llama.cpp
   # and Mistral; the `chat` block holds what differs. Reasoning effort: `reasoning_effort` (default; Fireworks,

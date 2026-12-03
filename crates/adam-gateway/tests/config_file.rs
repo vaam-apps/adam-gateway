@@ -47,6 +47,7 @@ fn the_example_loads_and_the_keys_are_read_from_their_files() {
     let config = load(&example(dir.path())).expect("the example is valid");
     assert_eq!(config.models.len(), 3);
     assert_eq!(config.providers[0].key.as_ref().unwrap().expose(), KEY);
+    assert!(config.providers[0].supports.is_empty());
     // The Chat Completions provider of the example: its wire and its flavour are read.
     let fireworks = &config.providers[1];
     assert_eq!(fireworks.id, "fireworks");
@@ -615,4 +616,28 @@ fn limits_are_checked_key_by_key() {
     assert!(shown.starts_with("limits"), "{shown}");
     let missing = "limits:\n  default: { total: 1 }\n";
     assert!(errors_of(&with_limits(dir.path(), missing)).starts_with("limits"));
+}
+
+#[test]
+fn a_provider_declares_the_optional_endpoints_it_implements_and_an_unknown_one_is_refused() {
+    use adam_gateway::provider::ResponsesEndpoint;
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let declared = text.replacen(
+        "    # supports: [compact]\n",
+        "    supports: [compact, input_tokens]\n",
+        1,
+    );
+    assert_ne!(declared, text);
+    let config = load(&declared).expect("valid");
+    assert_eq!(
+        config.providers[0].supports,
+        [ResponsesEndpoint::Compact, ResponsesEndpoint::InputTokens]
+    );
+    let unknown = text.replacen(
+        "    # supports: [compact]\n",
+        "    supports: [retrieve]\n",
+        1,
+    );
+    assert!(load(&unknown).is_err());
 }

@@ -20,7 +20,7 @@ use crate::anthropic::{
 };
 use crate::provider::{
     ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest, UpstreamResponse,
-    UpstreamTransport, classify,
+    UpstreamTransport, UpstreamWire, classify,
 };
 use crate::provider_chat::{collect_response, translated_chunks};
 use crate::wire::Wire;
@@ -93,6 +93,10 @@ impl ModelProvider for AnthropicMessages {
 
     fn target(&self) -> &ProviderTarget {
         &self.target
+    }
+
+    fn upstream_wire(&self) -> UpstreamWire {
+        UpstreamWire::AnthropicMessages
     }
 
     async fn send(

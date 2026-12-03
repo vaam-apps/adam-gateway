@@ -29,7 +29,9 @@ use crate::catalogue::{Catalogue, ModelEntry};
 use crate::error::GatewayError;
 use crate::event::{Chunk, UsageTap};
 use crate::identity::{Caller, CallerIdentity};
-use crate::provider::{ModelProvider, ProviderError, UpstreamBody, UpstreamRequest};
+use crate::provider::{
+    ModelProvider, ProviderError, ResponsesEndpoint, UpstreamBody, UpstreamRequest, UpstreamWire,
+};
 use crate::signed_agents::SignedCall;
 use crate::telemetry::{CallObs, InferenceTarget, Outcome, Telemetry};
 use crate::tokens::ResponseMeta;
@@ -136,6 +138,7 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
         .route("/models", get(list_models))
         .route("/models/{id}", get(get_model))
         .route("/responses", post(call))
+        .route("/responses/compact", post(compact))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(gateway)
 }
@@ -253,6 +256,15 @@ pub(crate) enum Answer {
     },
 }
 
+/// A call that passed the front steps (caller, model, effort, provider, limits, balance) and is not yet sent.
+pub(crate) struct Admitted {
+    caller: Caller,
+    /// The Responses request, its `model` still the caller's.
+    request: Value,
+    entry: Arc<ModelEntry>,
+    provider: Arc<dyn ModelProvider>,
+}
+
 /// The steps every front door shares (ADR-0058): caller, model, effort, provider, balance, the provider call, and
 /// the recorder that writes the usage event. `build` turns the caller's body into a Responses request, the
 /// gateway's one internal request; it runs after the caller is known, so a call without identity is a 401
@@ -266,6 +278,17 @@ pub(crate) async fn forward(
     obs: &mut CallObs,
     build: impl FnOnce() -> Result<Value, GatewayError>,
 ) -> Result<(Answer, Arc<ModelEntry>), GatewayError> {
+    let admitted = admit(gateway, headers, signed, build).await?;
+    dispatch(gateway, headers, admitted, operation, stream, None, obs).await
+}
+
+/// The front steps of [`forward`]: everything up to the provider call, so a caller may still choose what to send.
+pub(crate) async fn admit(
+    gateway: &Arc<Gateway>,
+    headers: &HeaderMap,
+    signed: Option<SignedCall>,
+    build: impl FnOnce() -> Result<Value, GatewayError>,
+) -> Result<Admitted, GatewayError> {
     let wire = Wire::Responses;
     // A signed agent's call was decided by the signed-agent path; any other is the edge's, read from its headers.
     let caller = match signed {
@@ -277,8 +300,8 @@ pub(crate) async fn forward(
             .map_err(|_| GatewayError::MissingIdentity)?,
     };
 
-    let mut request = build()?;
-    let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
+    let request = build()?;
+    let object = request.as_object().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
     ))?;
     let asked = object
@@ -316,7 +339,16 @@ pub(crate) async fn forward(
         .providers
         .get(&entry.provider)
         .filter(|provider| provider.speaks(wire))
+        .cloned()
         .ok_or(GatewayError::UnsupportedWire)?;
+
+    // A `compaction` item left in the input is not the gateway's (the front door expanded its own): only a
+    // Responses upstream can read it (ADR-AG-0001, decision 9).
+    if provider.upstream_wire() != UpstreamWire::Responses
+        && crate::compaction::has_foreign(&request)
+    {
+        return Err(GatewayError::CompactionItemUnsupported);
+    }
 
     // Before the balance and the provider: a limited call costs neither.
     if let Some(limits) = &gateway.limits {
@@ -324,6 +356,35 @@ pub(crate) async fn forward(
     }
     gateway.budget.admit(&caller).await?;
 
+    Ok(Admitted {
+        caller,
+        request,
+        entry,
+        provider,
+    })
+}
+
+/// The provider call and the recorder of [`forward`], for a request that was admitted. `endpoint` is `None` for a
+/// create, or the optional endpoint the call is for.
+pub(crate) async fn dispatch(
+    gateway: &Arc<Gateway>,
+    headers: &HeaderMap,
+    admitted: Admitted,
+    operation: &'static str,
+    stream: bool,
+    endpoint: Option<ResponsesEndpoint>,
+    obs: &mut CallObs,
+) -> Result<(Answer, Arc<ModelEntry>), GatewayError> {
+    let wire = Wire::Responses;
+    let Admitted {
+        caller,
+        mut request,
+        entry,
+        provider,
+    } = admitted;
+    let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
+        "the body is not a JSON object",
+    ))?;
     // The provider knows the model by its own name.
     object.insert(
         "model".to_owned(),
@@ -353,6 +414,7 @@ pub(crate) async fn forward(
             UpstreamRequest {
                 body: Bytes::from(upstream_body),
                 headers: forwarded,
+                endpoint,
             },
         )
         .await?;
@@ -414,10 +476,7 @@ async fn proxy(
         Wire::Responses.operation(),
         compact,
         obs,
-        || {
-            serde_json::from_slice(&body)
-                .map_err(|_| GatewayError::InvalidRequest("the body is not JSON"))
-        },
+        || parse_expanded(&body),
     )
     .await?;
     let (status, content_type, mut response) = match answer {
@@ -464,6 +523,105 @@ async fn proxy(
             (status, content_type, response)
         }
     };
+    *response.status_mut() = status;
+    if let Some(content_type) = content_type.and_then(|ct| HeaderValue::from_str(&ct).ok()) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, content_type);
+    }
+    Ok(response)
+}
+
+/// The caller's body as JSON, with the gateway's own `compaction` items turned back into their summary (ADR-AG-0001,
+/// decision 9), before any upstream sees it.
+fn parse_expanded(body: &[u8]) -> Result<Value, GatewayError> {
+    let mut request: Value = serde_json::from_slice(body)
+        .map_err(|_| GatewayError::InvalidRequest("the body is not JSON"))?;
+    crate::compaction::expand(&mut request)?;
+    Ok(request)
+}
+
+async fn compact(
+    State(gateway): State<Arc<Gateway>>,
+    signed: Option<Extension<SignedCall>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut obs = gateway.telemetry.begin(&headers, Wire::Responses);
+    let signed = signed.map(|Extension(call)| call);
+    match compact_proxy(&gateway, &headers, signed, &body, &mut obs).await {
+        Ok(response) => response,
+        Err(error) => {
+            std::mem::take(&mut obs).finish(&Outcome {
+                status: error.status().as_u16(),
+                error_type: Some(error.code().to_owned()),
+                meta: ResponseMeta::default(),
+            });
+            error.into_response()
+        }
+    }
+}
+
+/// The whole body of an answer that is not a stream. A stream here is a provider that did not do what the call asked.
+fn whole(answer: Answer) -> Result<(StatusCode, Option<String>, Bytes), GatewayError> {
+    match answer {
+        Answer::Full {
+            status,
+            content_type,
+            body,
+        } => Ok((status, content_type, body)),
+        Answer::Stream { .. } => Err(GatewayError::Upstream(ProviderError::Interrupted)),
+    }
+}
+
+/// `POST {openai}/responses/compact` (ADR-AG-0001, decision 9). The same front steps as a create. A Responses
+/// provider that declares `compact` is called as it is. Any other is asked, non-streamed, for a summary of the input,
+/// and the answer is the user messages of the input and one `compaction` item. One usage event, `compact`.
+async fn compact_proxy(
+    gateway: &Arc<Gateway>,
+    headers: &HeaderMap,
+    signed: Option<SignedCall>,
+    body: &[u8],
+    obs: &mut CallObs,
+) -> Result<Response, GatewayError> {
+    const OPERATION: &str = "compact";
+    let mut admitted = admit(gateway, headers, signed, || parse_expanded(body)).await?;
+    let (status, content_type, body) = if admitted.provider.supports(ResponsesEndpoint::Compact) {
+        let (answer, _) = dispatch(
+            gateway,
+            headers,
+            admitted,
+            OPERATION,
+            false,
+            Some(ResponsesEndpoint::Compact),
+            obs,
+        )
+        .await?;
+        whole(answer)?
+    } else {
+        let original = admitted.request.clone();
+        admitted.request = crate::compaction::summarising_request(&original)?;
+        let (answer, _) = dispatch(gateway, headers, admitted, OPERATION, false, None, obs).await?;
+        let (status, content_type, body) = whole(answer)?;
+        if !status.is_success() {
+            // The provider's own refusal, as it came.
+            (status, content_type, body)
+        } else {
+            let summary: Value = serde_json::from_slice(&body)
+                .map_err(|_| GatewayError::Upstream(ProviderError::Interrupted))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let compacted = crate::compaction::compacted_response(&original, &summary, now)
+                .ok_or(GatewayError::Upstream(ProviderError::Interrupted))?;
+            (
+                status,
+                Some("application/json".to_owned()),
+                Bytes::from(compacted.to_string()),
+            )
+        }
+    };
+    let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
     if let Some(content_type) = content_type.and_then(|ct| HeaderValue::from_str(&ct).ok()) {
         response
