@@ -25,7 +25,7 @@
       "anchor": "http://localhost:3010/openai/v1/responses",
       "service-doc": [
         {
-          "href": "https://github.com/skyengpro/another-backend/blob/main/crates/bin/another-llm-gateway/README.md",
+          "href": "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md",
           "type": "text/html"
         }
       ],
@@ -46,7 +46,7 @@
       "anchor": "http://localhost:3010/openai/v1/models",
       "service-doc": [
         {
-          "href": "https://github.com/skyengpro/another-backend/blob/main/crates/bin/another-llm-gateway/README.md",
+          "href": "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md",
           "type": "text/html"
         }
       ],
@@ -60,7 +60,7 @@
       "anchor": "http://localhost:3010/anthropic/v1/messages",
       "service-doc": [
         {
-          "href": "https://github.com/skyengpro/another-backend/blob/main/docs/anthropic-messages.md",
+          "href": "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md",
           "type": "text/html"
         }
       ],
@@ -81,7 +81,7 @@
       "anchor": "http://localhost:3010/anthropic/v1/models",
       "service-doc": [
         {
-          "href": "https://github.com/skyengpro/another-backend/blob/main/docs/anthropic-messages.md",
+          "href": "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md",
           "type": "text/html"
         }
       ],

@@ -94,7 +94,7 @@ catalog:
     - anchor: /anthropic/v1/messages
       title: Anthropic Messages API
       serviceDoc:
-        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
+        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md", type: text/html }
       status:
         - { href: /readyz }
       serviceMeta:
@@ -102,7 +102,7 @@ catalog:
     - anchor: /anthropic/v1/models
       title: "Model list, Anthropic's shape"
       serviceDoc:
-        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
+        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md", type: text/html }
       status:
         - { href: /readyz }
 

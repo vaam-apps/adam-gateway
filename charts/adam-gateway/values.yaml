@@ -189,7 +189,7 @@ config:
       - anchor: /openai/v1/responses
         title: Responses API
         serviceDoc:
-          - { href: "https://github.com/skyengpro/another-backend/blob/main/crates/bin/another-llm-gateway/README.md", type: text/html }
+          - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
         status:
           - { href: /readyz }
         serviceMeta:
@@ -197,13 +197,13 @@ config:
       - anchor: /openai/v1/models
         title: Model list
         serviceDoc:
-          - { href: "https://github.com/skyengpro/another-backend/blob/main/crates/bin/another-llm-gateway/README.md", type: text/html }
+          - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
         status:
           - { href: /readyz }
       - anchor: /anthropic/v1/messages
         title: Anthropic Messages API
         serviceDoc:
-          - { href: "https://github.com/skyengpro/another-backend/blob/main/docs/anthropic-messages.md", type: text/html }
+          - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md", type: text/html }
         status:
           - { href: /readyz }
         serviceMeta:
@@ -211,7 +211,7 @@ config:
       - anchor: /anthropic/v1/models
         title: "Model list, Anthropic's shape"
         serviceDoc:
-          - { href: "https://github.com/skyengpro/another-backend/blob/main/docs/anthropic-messages.md", type: text/html }
+          - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/docs/anthropic-messages.md", type: text/html }
         status:
           - { href: /readyz }
 
