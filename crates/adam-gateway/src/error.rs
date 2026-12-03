@@ -89,7 +89,7 @@ pub enum GatewayError {
         /// What is expected.
         expected: &'static str,
     },
-    /// `stream=true` on a retrieve: the replay of a stored stream is a later story.
+    /// `stream=true` on a retrieve: the replay of a stored stream comes later.
     #[error("streaming a stored response is not supported")]
     StreamNotSupported,
     /// The endpoint exists in the contract and is a later slice.

@@ -1,4 +1,4 @@
-//! The response store (ADR-AG-0001, stories #515 to #518): a create writes the answer under the caller's account, and
+//! The response store (ADR-AG-0001): a create writes the answer under the caller's account, and
 //! retrieve, delete, input items and `previous_response_id` read it back. Two accounts never see each other's responses.
 //! The memory adapter and the stub providers stand in for Redis and the models; `responses_redis.rs` runs the Redis one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
