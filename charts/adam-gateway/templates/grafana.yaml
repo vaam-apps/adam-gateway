@@ -4,8 +4,10 @@ This service's Grafana dashboard, for a cluster that runs the Grafana operator.
 Off by default: `grafana.enabled` is false in `values.yaml`, because a cluster without the
 operator must not receive a custom resource it cannot serve. The deployment turns it on.
 
-`files/dashboard.json` is not in git, and this repository has no generator for it yet:
-rendering with `grafana.enabled` fails without it. The deployment supplies the file.
+The dashboard is `dashboards/adam-gateway.json`, in git and in the packaged chart, so a deployment
+that provisions Grafana from files can copy it too. Its data source is the input `${DS_PROMETHEUS}`;
+`grafana.datasource` names the Grafana data source that fills it.
+`crates/adam-gateway/tests/dashboard.rs` fails when a panel queries a metric no instrument creates.
 */}}
 {{- if .Values.grafana.enabled }}
 {{- $folder := required "grafana.folder is required when grafana.enabled" .Values.grafana.folder }}
@@ -35,6 +37,11 @@ spec:
   instanceSelector:
     {{- toYaml $selector | nindent 4 }}
   folderRef: {{ $folder | quote }}
+  {{- with .Values.grafana.datasource }}
+  datasources:
+    - inputName: DS_PROMETHEUS
+      datasourceName: {{ . | quote }}
+  {{- end }}
   json: |-
-{{ required "files/dashboard.json is missing: run cargo xtask dashboards" (.Files.Get "files/dashboard.json") | indent 4 }}
+{{ required "dashboards/adam-gateway.json is missing from the chart" (.Files.Get "dashboards/adam-gateway.json") | indent 4 }}
 {{- end }}
