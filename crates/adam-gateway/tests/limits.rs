@@ -1,6 +1,6 @@
 //! The rate limit of each model (`limits`, decisions of 2026-12-03): per person and in total, a default for a model that
 //! names none, 429 with `Retry-After` in each surface's own error shape, and 503 when the counters cannot be read. A limited
-//! call reaches neither openbilling nor the provider. The counters are the edge's `RateStore` port; here its in-memory
+//! call reaches neither adam-treasury nor the provider. The counters are the edge's `RateStore` port; here its in-memory
 //! testkit stands in for Redis, with a fixed clock so a window and its `Retry-After` are exact.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use adam_gateway::budget::BudgetMode;
 use adam_gateway::config::ModelLimitSection;
 use adam_gateway::telemetry::Pipelines;
-use adam_gateway::testkit::{AllowedScript, FakeOpenBilling};
+use adam_gateway::testkit::{AllowedScript, FakeTreasury};
 use adam_request_verify::testkit::{FixedClock, MemoryStore};
 use common::{Harness, LimitsSetup, Options, start};
 use opentelemetry_sdk::logs::InMemoryLogExporter;
@@ -238,13 +238,13 @@ async fn the_total_names_everybody_and_the_anthropic_surface_answers_in_its_own_
 }
 
 #[tokio::test]
-async fn a_limited_call_reaches_neither_openbilling_nor_the_provider() {
-    let billing = FakeOpenBilling::start(AllowedScript::Allowed).await;
+async fn a_limited_call_reaches_neither_treasury_nor_the_provider() {
+    let billing = FakeTreasury::start(AllowedScript::Allowed).await;
     let billing_source = {
-        use adam_billing::{OpenBilling, Settings};
+        use adam_billing::{Settings, Treasury};
         let timeout = std::time::Duration::from_millis(300);
-        let client = OpenBilling::new(Settings::new(&billing.url).timeout(timeout)).unwrap();
-        Arc::new(adam_gateway::budget_openbilling::OpenBillingBudget::new(
+        let client = Treasury::new(Settings::new(&billing.url).timeout(timeout)).unwrap();
+        Arc::new(adam_gateway::budget_treasury::TreasuryBudget::new(
             Arc::new(client),
             timeout,
         )) as Arc<dyn adam_gateway::budget::BudgetSource>

@@ -167,7 +167,7 @@ fn the_budget_enforces_by_default_and_shadow_is_refused() {
     let without = base.replace("budget:\n  mode: enforce\n", "budget:\n");
     assert_eq!(load(&without).unwrap().budget_mode, BudgetMode::Enforce);
     // `off` reads the edge's identity in a deployment, so it is refused there: no mode lets a caller skip payment.
-    let off = without_openbilling(&base).replace("mode: enforce", "mode: off");
+    let off = without_treasury(&base).replace("mode: enforce", "mode: off");
     let errors = errors_of(&off);
     assert!(
         errors.contains("budget.mode") && errors.contains("identity.mode: open"),
@@ -261,11 +261,11 @@ fn the_chat_block_and_a_websocket_need_the_right_wire() {
     );
 }
 
-/// The example without its `budget.openbilling` section.
-fn without_openbilling(text: &str) -> String {
+/// The example without its `budget.treasury` section.
+fn without_treasury(text: &str) -> String {
     let start = text
-        .find("  openbilling:\n")
-        .expect("the example names openbilling");
+        .find("  treasury:\n")
+        .expect("the example names budget.treasury");
     let end = start
         + text[start..]
             .find("\n\n")
@@ -274,52 +274,80 @@ fn without_openbilling(text: &str) -> String {
 }
 
 #[test]
-fn the_example_reads_the_balance_from_openbilling_with_no_credential_and_no_currency() {
+fn the_example_reads_the_balance_from_treasury_with_no_credential_and_no_currency() {
     let dir = tempfile::tempdir().unwrap();
     let config = load(&example(dir.path())).unwrap();
-    let billing = config.openbilling.as_ref().expect("budget.openbilling");
+    let billing = config.treasury.as_ref().expect("budget.treasury");
     assert_eq!(
         billing.url,
-        "http://openbilling.billing.svc.cluster.local:8080"
+        "http://adam-treasury.billing.svc.cluster.local:8080"
     );
     assert_eq!(billing.timeout, std::time::Duration::from_millis(2000));
 }
 
 #[test]
-fn openbilling_has_defaults_and_is_optional() {
+fn treasury_has_defaults_and_is_optional() {
     let dir = tempfile::tempdir().unwrap();
     let base = example(dir.path());
     let lean = base.replace("    timeoutMs: 2000\n", "");
     assert_ne!(lean, base);
-    let billing = load(&lean).unwrap().openbilling.unwrap();
+    let billing = load(&lean).unwrap().treasury.unwrap();
     assert_eq!(billing.timeout, std::time::Duration::from_millis(2000));
     // Without the section, enforce still loads, with no source: every call is a 503 (fail closed).
-    let none = load(&without_openbilling(&base)).unwrap();
-    assert!(none.openbilling.is_none());
+    let none = load(&without_treasury(&base)).unwrap();
+    assert!(none.treasury.is_none());
     assert_eq!(none.budget_mode, adam_gateway::budget::BudgetMode::Enforce);
 }
 
 #[test]
-fn openbilling_is_checked_key_by_key() {
+fn the_former_key_openbilling_still_loads_as_treasury() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let former = base.replace("\n  treasury:\n", "\n  openbilling:\n");
+    assert_ne!(former, base, "the example names budget.treasury");
+    let old = load(&former).unwrap().treasury.unwrap();
+    let new = load(&base).unwrap().treasury.unwrap();
+    assert_eq!(old.url, new.url);
+    assert_eq!(old.timeout, new.timeout);
+    // Both names at once: refused, naming the former one.
+    let section = &base[base.find("  treasury:\n").unwrap()..];
+    let section = &section[..section.find("\n\n").unwrap() + 1];
+    let both = base.replacen(
+        section,
+        &format!(
+            "{section}{}",
+            section.replacen("  treasury:", "  openbilling:", 1)
+        ),
+        1,
+    );
+    assert!(
+        errors_of(&both).contains("budget.openbilling"),
+        "{}",
+        errors_of(&both)
+    );
+}
+
+#[test]
+fn treasury_is_checked_key_by_key() {
     let dir = tempfile::tempdir().unwrap();
     let base = example(dir.path());
     for (from, to, key) in [
         (
-            "url: http://openbilling.billing",
-            "url: ftp://openbilling.billing",
-            "budget.openbilling.url",
+            "url: http://adam-treasury.billing",
+            "url: ftp://adam-treasury.billing",
+            "budget.treasury.url",
         ),
         (
             "timeoutMs: 2000",
             "timeoutMs: 60000",
-            "budget.openbilling.timeoutMs",
+            "budget.treasury.timeoutMs",
         ),
         (
             "timeoutMs: 2000",
             "timeoutMs: 10",
-            "budget.openbilling.timeoutMs",
+            "budget.treasury.timeoutMs",
         ),
-        ("mode: enforce", "mode: off", "budget.openbilling"),
+        ("mode: enforce", "mode: off", "budget.treasury"),
     ] {
         let text = base.replace(from, to);
         assert_ne!(text, base, "{from}");
@@ -333,7 +361,7 @@ fn the_debit_is_on_with_its_section_has_defaults_and_a_switch() {
     use adam_gateway::debit::DebitSettings;
     let dir = tempfile::tempdir().unwrap();
     let base = example(dir.path());
-    let debit = load(&base).unwrap().openbilling.unwrap().debit;
+    let debit = load(&base).unwrap().treasury.unwrap().debit;
     assert_eq!(debit, Some(DebitSettings::default()));
     // A bare section is on, with the defaults.
     let bare = load(
@@ -342,14 +370,14 @@ fn the_debit_is_on_with_its_section_has_defaults_and_a_switch() {
             .replace("queueCapacity: 10000", "queueCapacity: 5"),
     )
     .unwrap();
-    assert_eq!(bare.openbilling.unwrap().debit.unwrap().queue_capacity, 5);
+    assert_eq!(bare.treasury.unwrap().debit.unwrap().queue_capacity, 5);
     // The switch turns it off with the section kept, and no section is off.
     let off = load(&base.replace("enabled: true", "enabled: false")).unwrap();
-    assert!(off.openbilling.unwrap().debit.is_none());
+    assert!(off.treasury.unwrap().debit.is_none());
     let start = base.find("    debit:\n").unwrap();
     let end = start + base[start..].find("\n\n").unwrap();
     let without = format!("{}{}", &base[..start], &base[end + 1..]);
-    assert!(load(&without).unwrap().openbilling.unwrap().debit.is_none());
+    assert!(load(&without).unwrap().treasury.unwrap().debit.is_none());
 }
 
 #[test]
@@ -374,7 +402,7 @@ fn the_debit_is_checked_key_by_key() {
             "debit.maxBackoffMs",
         ),
         ("flushSecs: 20", "flushSecs: 500", "debit.flushSecs"),
-        ("enabled: true", "retries: 3", "budget.openbilling"),
+        ("enabled: true", "retries: 3", "budget.treasury"),
     ] {
         let text = base.replace(from, to);
         assert_ne!(text, base, "{from}");
@@ -384,13 +412,13 @@ fn the_debit_is_checked_key_by_key() {
 }
 
 #[test]
-fn openbilling_takes_no_currency_and_no_credential() {
-    // openbilling chooses the currency and runs in its headers mode: the keys of either are refused, not ignored.
+fn treasury_takes_no_currency_and_no_credential() {
+    // adam-treasury chooses the currency and runs in its headers mode: the keys of either are refused, not ignored.
     let dir = tempfile::tempdir().unwrap();
     let base = example(dir.path());
     for extra in [
         "    currency: EXA\n",
-        "    audience: openbilling\n",
+        "    audience: adam-treasury\n",
         "    idp:\n      baseUrl: http://idp.auth.svc.cluster.local:8100\n",
     ] {
         let text = base.replace(

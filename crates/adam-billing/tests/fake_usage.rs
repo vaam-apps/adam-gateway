@@ -1,4 +1,4 @@
-//! The fake takes usage once by event id, as openbilling does, and fails as a test says.
+//! The fake takes usage once by event id, as adam-treasury does, and fails as a test says.
 #![allow(clippy::unwrap_used)]
 
 use adam_billing::{Billing, Caller, ErrorClass, FakeBilling, MeteredUsage, Stamp};

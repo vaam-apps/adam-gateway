@@ -22,7 +22,7 @@ pub enum Call {
     SettlePayment(String),
     /// `settle_refund(refund id)`.
     SettleRefund(String),
-    /// `allowed(owner, currency, member)`; `None` when the caller left the currency to openbilling. Then the stamp the
+    /// `allowed(owner, currency, member)`; `None` when the caller left the currency to adam-treasury. Then the stamp the
     /// call sent, if any.
     Allowed(String, Option<String>, String, Option<Stamp>),
     /// `balance`, `credits` or `usage_days` for an owner in a currency, with the person's token (`Some`) or the
@@ -82,7 +82,7 @@ pub type TopUpFuture = std::pin::Pin<Box<dyn Future<Output = Result<TopUp, Billi
 /// What a test says a started top-up does, for a test that has a payment provider of its own to open the payment at.
 pub type TopUpHook = Box<dyn Fn(TopUpRequest) -> TopUpFuture + Send + Sync>;
 
-/// A billing service in memory. Booking is once-only by id, as openbilling's is; the numbers it reads are what a test
+/// A billing service in memory. Booking is once-only by id, as adam-treasury's is; the numbers it reads are what a test
 /// puts in. It applies no rule of money.
 #[derive(Default)]
 pub struct FakeBilling {
@@ -170,7 +170,7 @@ impl FakeBilling {
     }
 
     /// What `allowed` answers for `owner` asked in `currency`, or asked with no currency (`None`). An owner with no answer
-    /// set is refused on the balance, as openbilling refuses an owner it has never seen.
+    /// set is refused on the balance, as adam-treasury refuses an owner it has never seen.
     pub async fn set_allowed(&self, owner: &str, currency: Option<&str>, answer: Allowed) {
         self.state()
             .await
@@ -178,7 +178,7 @@ impl FakeBilling {
             .insert((owner.to_owned(), currency.map(str::to_owned)), answer);
     }
 
-    /// The usage events openbilling took in, once each by id, in the order of their ids.
+    /// The usage events adam-treasury took in, once each by id, in the order of their ids.
     #[must_use]
     pub async fn recorded(&self) -> Vec<MeteredUsage> {
         self.state().await.usage.values().cloned().collect()
@@ -398,7 +398,7 @@ impl Billing for FakeBilling {
             stamp.clone(),
         ));
         self.check().await?;
-        // openbilling checks the account first (`unknown_account`) and asks the provider for nothing.
+        // adam-treasury checks the account first (`unknown_account`) and asks the provider for nothing.
         if !self
             .state()
             .await

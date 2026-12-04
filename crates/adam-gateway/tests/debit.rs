@@ -1,5 +1,5 @@
-//! The debit (ADR-0058, amended 2026-12-03: "Gateway debits"): after each metered answer the gateway hands openbilling the
-//! call's tokens, once by the call's event id, off the answer's path, and keeps trying while openbilling is down.
+//! The debit (ADR-0058, amended 2026-12-03: "Gateway debits"): after each metered answer the gateway hands adam-treasury the
+//! call's tokens, once by the call's event id, off the answer's path, and keeps trying while adam-treasury is down.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "common.rs"]
@@ -159,7 +159,7 @@ async fn a_whole_answer_is_debited_once_with_the_callers_account_the_model_and_t
         );
     }
     let calls = w.billing.calls().await;
-    assert_eq!(calls.len(), 1, "one call to openbilling for the answer");
+    assert_eq!(calls.len(), 1, "one call to adam-treasury for the answer");
     assert!(matches!(&calls[0], Call::RecordUsage(events, Some(_)) if events.len() == 3));
     w.queue.flush().await;
     assert_eq!(w.debits("recorded"), 1);
@@ -211,7 +211,7 @@ async fn a_provider_error_is_not_debited() {
 }
 
 #[tokio::test]
-async fn openbilling_down_neither_slows_nor_fails_the_answer_and_the_debit_lands_when_it_is_back() {
+async fn treasury_down_neither_slows_nor_fails_the_answer_and_the_debit_lands_when_it_is_back() {
     let w = world(fast()).await;
     w.billing.down.store(true, Ordering::SeqCst);
     let started = Instant::now();

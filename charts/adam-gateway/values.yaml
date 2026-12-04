@@ -140,7 +140,7 @@ config:
     verifiedValue: "1"
     accountHeader: x-account-id
     clientHeader: x-edge-kind
-  # The balance check (ADR-0058, slice 3). A deployment adds `openbilling: { url: ... }` (openbilling in its
+  # The balance check (ADR-0058, slice 3). A deployment adds `treasury: { url: ... }` (adam-treasury in its
   # headers mode; no Secret, no idp client; see the service's config.example.yaml). Without it every metered
   # call is a 503 `budget_unavailable`.
   budget:

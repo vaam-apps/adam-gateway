@@ -1,12 +1,12 @@
-//! Why openbilling gave no answer. The class decides what a caller does; the text is never an audit field, because it can
+//! Why adam-treasury gave no answer. The class decides what a caller does; the text is never an audit field, because it can
 //! name a URL.
 
 /// What a caller does about a failure, never read from the variant's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorClass {
-    /// openbilling could not be reached, answered 5xx, or gave no token: the same call may be sent again.
+    /// adam-treasury could not be reached, answered 5xx, or gave no token: the same call may be sent again.
     Unavailable,
-    /// openbilling answered 401 or 403: this service's token is not accepted, or (headers mode) the headers are missing
+    /// adam-treasury answered 401 or 403: this service's token is not accepted, or (headers mode) the headers are missing
     /// or differ from the arguments. A deployment fault.
     Refused,
     /// The call is wrong (400 or 422): a contract drift between the two services.
@@ -16,15 +16,15 @@ pub enum ErrorClass {
     Conflict,
 }
 
-/// A failure of a call to openbilling.
+/// A failure of a call to adam-treasury.
 #[derive(Debug, thiserror::Error)]
 pub enum BillingError {
     /// The call failed; the class says how.
-    #[error("openbilling did not answer ({0:?})")]
+    #[error("adam-treasury did not answer ({0:?})")]
     Failed(ErrorClass),
-    /// openbilling answered with a refusal that names its rule (`unknown_currency`, `unknown_account`: the word its
+    /// adam-treasury answered with a refusal that names its rule (`unknown_currency`, `unknown_account`: the word its
     /// message starts with, `[a-z0-9_]` only). The text after the word is never kept: it can name a value.
-    #[error("openbilling refused: {rule} ({class:?})")]
+    #[error("adam-treasury refused: {rule} ({class:?})")]
     Rejected {
         /// How a caller treats it.
         class: ErrorClass,
@@ -33,13 +33,13 @@ pub enum BillingError {
     },
     /// The payment or the refund is not settled at the provider (pending, canceled, not ours): nothing was booked and a
     /// later call may book it.
-    #[error("openbilling booked nothing: {0}")]
+    #[error("adam-treasury booked nothing: {0}")]
     NotSettled(String),
     /// The adapter is not configured (no URL, or a service call with no token source).
-    #[error("openbilling is not configured: {0}")]
+    #[error("adam-treasury is not configured: {0}")]
     NotConfigured(&'static str),
     /// A value this crate cannot send or read (an amount outside i64, an id with a character the API refuses).
-    #[error("a value openbilling cannot take: {0}")]
+    #[error("a value adam-treasury cannot take: {0}")]
     BadValue(&'static str),
 }
 
@@ -68,7 +68,7 @@ impl BillingError {
 }
 
 impl BillingError {
-    /// The name of the rule openbilling refused the call by (`unknown_currency`), when it named one. A fixed word, safe
+    /// The name of the rule adam-treasury refused the call by (`unknown_currency`), when it named one. A fixed word, safe
     /// to log and to put in an audit row.
     #[must_use]
     pub fn rule(&self) -> Option<&str> {

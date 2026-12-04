@@ -1,4 +1,4 @@
-//! [`Billing`] over openbilling's API, through the published `openbilling-sdk`.
+//! [`Billing`] over adam-treasury's API, through the published `openbilling-sdk`.
 
 use std::future::Future;
 use std::time::Duration;
@@ -16,25 +16,25 @@ use crate::{
 /// How many lots one page asks for. An account holds a handful.
 const LOTS_PER_PAGE: &str = "200";
 
-/// The header that names the owner to a headers-mode openbilling ([`Stamp::owner`]): openbilling's default
-/// `auth.owner_header` (openbilling ADR 0016, *verified* 2026-12-02 in openbilling v0.12.0).
+/// The header that names the owner to a headers-mode adam-treasury ([`Stamp::owner`]): adam-treasury's default
+/// `auth.owner_header` (adam-treasury ADR 0016, *verified* 2026-12-02 in adam-treasury v0.12.0).
 pub const OWNER_HEADER: &str = "x-account-id";
 
-/// The header that names the person acting to a headers-mode openbilling ([`Stamp::subject`]): openbilling's default
-/// `auth.subject_header` (openbilling ADR 0016, *verified* 2026-12-02 in openbilling v0.12.0).
+/// The header that names the person acting to a headers-mode adam-treasury ([`Stamp::subject`]): adam-treasury's default
+/// `auth.subject_header` (adam-treasury ADR 0016, *verified* 2026-12-02 in adam-treasury v0.12.0).
 pub const SUBJECT_HEADER: &str = "x-edge-sub";
 
-/// Where openbilling is and what it counts in. The deployment's configuration; none of it is a rule.
+/// Where adam-treasury is and what it counts in. The deployment's configuration; none of it is a rule.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// openbilling's root URL, such as `https://openbilling.billing.svc`; `/v1` is added.
+    /// adam-treasury's root URL, such as `https://adam-treasury.billing.svc`; `/v1` is added.
     pub url: String,
     /// The currencies offered, in order (configuration, ADR-0052): an owner holds one account in each they use, a payment is
     /// credited to the account of its own currency, and nothing converts. The first is the one shown by default.
     pub currencies: Vec<String>,
     /// The label of the account an owner is credited into (`main` by default).
     pub label: String,
-    /// How long one call to openbilling may take before it is given up as unavailable (10 s by default). The SDK's HTTP
+    /// How long one call to adam-treasury may take before it is given up as unavailable (10 s by default). The SDK's HTTP
     /// client sets none of its own.
     pub timeout: Duration,
 }
@@ -86,20 +86,20 @@ impl Settings {
     }
 }
 
-/// openbilling, over its API.
-pub struct OpenBilling {
+/// treasury, over its API.
+pub struct Treasury {
     settings: Settings,
     service: Client,
 }
 
-impl std::fmt::Debug for OpenBilling {
+impl std::fmt::Debug for Treasury {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("OpenBilling(..)")
+        f.write_str("Treasury(..)")
     }
 }
 
-impl OpenBilling {
-    /// The adapter for `settings`. A service sends no token of its own: openbilling runs in its headers mode in Another's
+impl Treasury {
+    /// The adapter for `settings`. A service sends no token of its own: adam-treasury runs in its headers mode in Another's
     /// deployment, where an operator's procedure reads no header and the NetworkPolicy decides who reaches it (the owner,
     /// 2026-12-03: "Drop tokens, trust CNI").
     ///
@@ -107,7 +107,7 @@ impl OpenBilling {
     /// [`BillingError::NotConfigured`] when the URL is not an `http` or `https` URL.
     pub fn new(settings: Settings) -> Result<Self, BillingError> {
         let service = Client::new(&settings.url).map_err(|_| {
-            BillingError::NotConfigured("the openbilling URL is not an http(s) URL")
+            BillingError::NotConfigured("the adam-treasury URL is not an http(s) URL")
         })?;
         Ok(Self { settings, service })
     }
@@ -115,7 +115,7 @@ impl OpenBilling {
     /// A client of its own for one caller, so a person's token or headers never touch the shared client.
     fn own_client(&self) -> Result<Client, BillingError> {
         Client::new(&self.settings.url)
-            .map_err(|_| BillingError::NotConfigured("the openbilling URL is not an http(s) URL"))
+            .map_err(|_| BillingError::NotConfigured("the adam-treasury URL is not an http(s) URL"))
     }
 
     /// The client that carries `who`'s authority: nothing (the service itself), a person's token and stamp, or a stamp
@@ -154,7 +154,7 @@ impl OpenBilling {
     }
 }
 
-/// `client` with the two headers of openbilling's headers mode set from `stamp`. A token-mode openbilling reads neither.
+/// `client` with the two headers of adam-treasury's headers mode set from `stamp`. A token-mode adam-treasury reads neither.
 fn stamped(client: Client, stamp: &Stamp) -> Result<Client, BillingError> {
     for (name, value) in [
         (OWNER_HEADER, &stamp.owner),
@@ -176,13 +176,13 @@ async fn bounded<T>(
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(fail(&error)),
         Err(_elapsed) => {
-            tracing::warn!("openbilling did not answer in time");
+            tracing::warn!("adam-treasury did not answer in time");
             Err(BillingError::Failed(ErrorClass::Unavailable))
         }
     }
 }
 
-/// One fresh key per call. Every write of openbilling is once-only by the id it carries (the account, the payment, the
+/// One fresh key per call. Every write of adam-treasury is once-only by the id it carries (the account, the payment, the
 /// refund), so the header only guards a retry of the same bytes; a fresh key can never book twice, and a fixed one would
 /// make the API replay a first answer of "not settled yet" after the payment settled.
 fn fresh_key(kind: &str) -> Result<IdempotencyKey, BillingError> {
@@ -199,7 +199,7 @@ fn fail(error: &SdkError) -> BillingError {
         (_, SdkClass::Conflict) => ErrorClass::Conflict,
         (_, SdkClass::Invalid) => ErrorClass::Invalid,
     };
-    // A fixed word, never the SDK's text, which can name the URL. A refusal of openbilling's own (`422`, `409`) starts
+    // A fixed word, never the SDK's text, which can name the URL. A refusal of adam-treasury's own (`422`, `409`) starts
     // its message with the rule's name; that word is what the log carries.
     let rule = match error {
         SdkError::Remote {
@@ -213,7 +213,7 @@ fn fail(error: &SdkError) -> BillingError {
             tracing::warn!(
                 rule,
                 status = error.status(),
-                "openbilling refused a call ({class:?})"
+                "adam-treasury refused a call ({class:?})"
             );
             BillingError::Rejected {
                 class,
@@ -223,7 +223,7 @@ fn fail(error: &SdkError) -> BillingError {
         None => {
             tracing::warn!(
                 status = error.status(),
-                "openbilling did not answer a call ({class:?})"
+                "adam-treasury did not answer a call ({class:?})"
             );
             BillingError::Failed(class)
         }
@@ -253,7 +253,7 @@ fn source(source: &str) -> Option<CreditSource> {
 }
 
 #[async_trait::async_trait]
-impl Billing for OpenBilling {
+impl Billing for Treasury {
     fn currencies(&self) -> Vec<String> {
         self.settings.currencies.clone()
     }
@@ -349,8 +349,8 @@ impl Billing for OpenBilling {
         .await;
         match answer {
             Ok(row) => verdict(row.allowed, row.refused.as_deref()),
-            // With no currency, openbilling chooses one from the owner's accounts; an owner with none has nothing to
-            // spend, which is a refusal and not a fault (openbilling ADR 0017, point 3).
+            // With no currency, adam-treasury chooses one from the owner's accounts; an owner with none has nothing to
+            // spend, which is a refusal and not a fault (adam-treasury ADR 0017, point 3).
             Err(BillingError::Rejected { rule, .. })
                 if currency.is_none() && rule == "unknown_account" =>
             {
@@ -372,7 +372,7 @@ impl Billing for OpenBilling {
             });
         };
         let client = self.client(who).await?;
-        // The key of the batch is its first event's id: a retry of the same bytes is the same key, and openbilling's own
+        // The key of the batch is its first event's id: a retry of the same bytes is the same key, and adam-treasury's own
         // once-only by event id and day is what makes a retry of any batch safe.
         let key = IdempotencyKey::new(format!("adam-gateway:record-usage:{}", first.event_id))
             .map_err(|_| BillingError::BadValue("an event id that is not a valid key"))?;
@@ -515,7 +515,7 @@ impl Billing for OpenBilling {
     ) -> Result<TopUp, BillingError> {
         let currency = self.offered(currency)?;
         let client = self.service_for(stamp)?;
-        // The caller's key is the order: a retry of the same order asks openbilling for the same top-up.
+        // The caller's key is the order: a retry of the same order asks adam-treasury for the same top-up.
         let idempotency = IdempotencyKey::new(format!("adam-gateway:top-up:{key}"))
             .map_err(|_| BillingError::BadValue("an idempotency key"))?;
         let started = bounded(
@@ -594,8 +594,8 @@ fn verdict(allowed: bool, refused: Option<&str>) -> Result<Allowed, BillingError
     }
 }
 
-/// openbilling's answer as ours: only the outcome that moved credit is a success. Anything else (the payment is not paid
-/// yet, it is not one openbilling asked for) booked nothing and is told as such.
+/// adam-treasury's answer as ours: only the outcome that moved credit is a success. Anything else (the payment is not paid
+/// yet, it is not one adam-treasury asked for) booked nothing and is told as such.
 fn settled(settlement: types::Settlement, expected: &'static str) -> Result<Settled, BillingError> {
     if settlement.outcome != expected {
         return Err(BillingError::NotSettled(settlement.outcome));

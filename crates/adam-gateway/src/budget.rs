@@ -44,8 +44,8 @@ pub enum BudgetDecision {
 #[error("the balance could not be read")]
 pub struct BudgetUnavailable;
 
-/// The budget port. Its adapter for a deployment is [`crate::budget_openbilling::OpenBillingBudget`], openbilling's
-/// `getAllowed` (ADR-0058, slice 3); which of a person's accounts (whatever currencies it holds) it reads is openbilling's choice, not
+/// The budget port. Its adapter for a deployment is [`crate::budget_treasury::TreasuryBudget`], adam-treasury's
+/// `getAllowed` (ADR-0058, slice 3); which of a person's accounts (whatever currencies it holds) it reads is adam-treasury's choice, not
 /// this port's.
 #[async_trait]
 pub trait BudgetSource: Send + Sync {
@@ -56,7 +56,7 @@ pub trait BudgetSource: Send + Sync {
     async fn check(&self, caller: &Caller) -> Result<BudgetDecision, BudgetUnavailable>;
 }
 
-/// The source when the file names none (`budget.openbilling` absent): no balance can be read, so with `enforce` every
+/// The source when the file names none (`budget.treasury` absent): no balance can be read, so with `enforce` every
 /// metered call is a 503 `budget_unavailable` (fail closed, ADR-0004). That is the owner's choice, not a fault.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Unwired;

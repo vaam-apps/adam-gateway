@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use adam_gateway::api::{Gateway, MAX_BODY, router_under};
 use adam_gateway::budget::{BudgetGate, BudgetMode, BudgetSource, Unwired};
-use adam_gateway::budget_openbilling::OpenBillingBudget;
+use adam_gateway::budget_treasury::TreasuryBudget;
 use adam_gateway::catalogue::ConfigCatalogue;
 use adam_gateway::config::{
-    Config, FileConfig, IdentityMode, LimitsSettings, OpenBillingSettings, ResponseStoreSettings,
-    ResponsesSettings, SignedAgentsSettings, UsageDestination,
+    Config, FileConfig, IdentityMode, LimitsSettings, ResponseStoreSettings, ResponsesSettings,
+    SignedAgentsSettings, TreasurySettings, UsageDestination,
 };
 use adam_gateway::debit::{DebitQueue, DebitingSink};
 use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
@@ -147,20 +147,20 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                 .with_context(|| "opening the usage file".to_owned())?,
         ),
     };
-    // The debit sits beside the usage log: it needs the same openbilling the balance check asks, and a switch.
+    // The debit sits beside the usage log: it needs the same adam-treasury the balance check asks, and a switch.
     let debit = match config
-        .openbilling
+        .treasury
         .as_ref()
         .and_then(|o| o.debit.map(|d| (o, d)))
     {
         Some((settings, debit)) => Some(DebitQueue::spawn(
-            Arc::new(openbilling_client(settings)?),
+            Arc::new(treasury_client(settings)?),
             debit,
             telemetry.clone(),
         )),
         None => {
             tracing::warn!(
-                "budget.openbilling.debit is not on: model calls are metered in the usage log but no balance goes down"
+                "budget.treasury.debit is not on: model calls are metered in the usage log but no balance goes down"
             );
             None
         }
@@ -178,12 +178,12 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
             Arc::new(OpenForDevelopment::new(config.edge.clone()))
         }
     };
-    let budget: Arc<dyn BudgetSource> = match &config.openbilling {
-        Some(settings) => Arc::new(openbilling(settings)?),
+    let budget: Arc<dyn BudgetSource> = match &config.treasury {
+        Some(settings) => Arc::new(treasury(settings)?),
         None => {
             if config.budget_mode == BudgetMode::Enforce {
                 tracing::warn!(
-                    "budget.openbilling is not set: with budget.mode enforce, every model call is a 503 budget_unavailable"
+                    "budget.treasury is not set: with budget.mode enforce, every model call is a 503 budget_unavailable"
                 );
             }
             Arc::new(Unwired)
@@ -226,7 +226,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     )
     .await
     .context("serving");
-    // The server has stopped taking calls: give the debits still queued a bounded time to reach openbilling.
+    // The server has stopped taking calls: give the debits still queued a bounded time to reach adam-treasury.
     if let Some(queue) = debit {
         queue.flush().await;
     }
@@ -365,23 +365,23 @@ async fn signed_agents(settings: &SignedAgentsSettings) -> Result<SignedAgents> 
     ))
 }
 
-/// The client of openbilling, for the balance check and the debit. openbilling runs in its headers mode: the gateway holds
+/// The client of adam-treasury, for the balance check and the debit. adam-treasury runs in its headers mode: the gateway holds
 /// no token for it and forwards the caller's edge identity on each call.
-fn openbilling_client(settings: &OpenBillingSettings) -> Result<adam_billing::OpenBilling> {
-    adam_billing::OpenBilling::new(
+fn treasury_client(settings: &TreasurySettings) -> Result<adam_billing::Treasury> {
+    adam_billing::Treasury::new(
         adam_billing::Settings::new(settings.url.clone()).timeout(settings.timeout),
     )
-    .context("building the openbilling client")
+    .context("building the adam-treasury client")
 }
 
-/// The balance source over openbilling's `getAllowed` (ADR-0058, slice 3), as above.
-fn openbilling(settings: &OpenBillingSettings) -> Result<OpenBillingBudget> {
-    let billing = openbilling_client(settings)?;
+/// The balance source over adam-treasury's `getAllowed` (ADR-0058, slice 3), as above.
+fn treasury(settings: &TreasurySettings) -> Result<TreasuryBudget> {
+    let billing = treasury_client(settings)?;
     tracing::info!(
         timeout_ms = u64::try_from(settings.timeout.as_millis()).unwrap_or(u64::MAX),
-        "the balance is read from openbilling's getAllowed"
+        "the balance is read from adam-treasury's getAllowed"
     );
-    Ok(OpenBillingBudget::new(Arc::new(billing), settings.timeout))
+    Ok(TreasuryBudget::new(Arc::new(billing), settings.timeout))
 }
 
 /// A subcommand of the binary. The only one is `purge-account <account_id>`.

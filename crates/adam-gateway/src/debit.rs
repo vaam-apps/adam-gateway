@@ -1,5 +1,5 @@
 //! The debit (ADR-0058, amended 2026-12-03; the owner: "Gateway debits"): after each metered answer the gateway hands
-//! openbilling the call's tokens, once, and openbilling rates them by its price book, converts to the payer's currency
+//! adam-treasury the call's tokens, once, and adam-treasury rates them by its price book, converts to the payer's currency
 //! and takes them off the balance. Without this, `getAllowed` would pass for ever: nothing else moves a balance down.
 //!
 //! * **What is sent.** One `recordRawUsage` call per metered answer, from the same [`UsageEvent`] the usage log carries,
@@ -8,16 +8,16 @@
 //!   dimension `model` (the catalogue id). Cache writes are part of the prompt, priced as input: the collector's formula
 //!   (`tests/collector_formula.rs`). The event ids are the gateway's `event_id` and a meter suffix, so a retry is a
 //!   replay. The payer is `account_id`: the person for a call through the edge and, on the signed-agent path, the person
-//!   whose device signed the prompt, never the agent (ADR-0079). No currency: openbilling chooses it (decision of
+//!   whose device signed the prompt, never the agent (ADR-0079). No currency: adam-treasury chooses it (decision of
 //!   2026-12-02).
 //! * **Not on the answer's path.** [`DebitQueue::submit`] never waits: it puts the event on a bounded queue and returns.
 //!   Workers send it after the answer has gone.
-//! * **At least once, bounded.** A worker retries an unreachable openbilling (or a 5xx) with exponential backoff and
+//! * **At least once, bounded.** A worker retries an unreachable adam-treasury (or a 5xx) with exponential backoff and
 //!   jitter until it answers; the event id makes every repeat safe. A refusal that retrying does not change (an unpriced
-//!   model, a 4xx: a deployment or price-book fault) is logged with its rule, counted and dropped. When openbilling is
+//!   model, a 4xx: a deployment or price-book fault) is logged with its rule, counted and dropped. When adam-treasury is
 //!   down so long that the queue is full, new events are dropped, counted (`llm_debit_total{outcome="dropped"}`) and
 //!   logged with their `event_id`. Every dropped or refused event is still in the usage log (the collector's raw copy,
-//!   OpenObserve and S3), from where an operator can send it again: openbilling takes it once by its id.
+//!   OpenObserve and S3), from where an operator can send it again: adam-treasury takes it once by its id.
 //! * **Shutdown.** The queue lives in memory. On a stop, [`DebitQueue::flush`] waits up to a bound for what is queued; a
 //!   crash loses it. That is the residual loss, and the raw copy covers it.
 //! * **Not debited.** Only what the usage log meters is debited: a provider error or a stream the provider cut is not
@@ -49,7 +49,7 @@ pub const DIMENSION_MODEL: &str = "model";
 pub struct DebitSettings {
     /// Most events waiting or being sent. Past it an event is dropped and counted.
     pub queue_capacity: usize,
-    /// Most calls to openbilling at once.
+    /// Most calls to adam-treasury at once.
     pub concurrency: usize,
     /// The first wait before a retry.
     pub initial_backoff: Duration,
@@ -182,7 +182,7 @@ impl DebitQueue {
             tracing::error!(
                 event_id = %event.event_id,
                 reason,
-                "a debit was dropped; it is in the usage log and openbilling takes it once by its id"
+                "a debit was dropped; it is in the usage log and adam-treasury takes it once by its id"
             );
         }
     }
@@ -208,7 +208,7 @@ impl DebitQueue {
     }
 }
 
-/// Send one job until openbilling answers: retry what may succeed, drop what cannot.
+/// Send one job until adam-treasury answers: retry what may succeed, drop what cannot.
 async fn send(billing: &dyn Billing, telemetry: &Telemetry, settings: DebitSettings, job: Job) {
     let who = Caller::Edge(job.stamp.clone());
     let mut backoff = settings.initial_backoff;
@@ -227,7 +227,7 @@ async fn send(billing: &dyn Billing, telemetry: &Telemetry, settings: DebitSetti
                 tracing::warn!(
                     event_id = %job.event_id,
                     class = error.word(),
-                    "openbilling did not take a debit; it is sent again"
+                    "adam-treasury did not take a debit; it is sent again"
                 );
                 tokio::time::sleep(with_jitter(backoff, &job.event_id)).await;
                 backoff = (backoff * 2).min(settings.max_backoff);
@@ -238,7 +238,7 @@ async fn send(billing: &dyn Billing, telemetry: &Telemetry, settings: DebitSetti
                     event_id = %job.event_id,
                     class = error.word(),
                     rule = error.rule(),
-                    "openbilling refused a debit and it is not sent again: check the price book and openbilling's auth.mode; the usage log holds the event"
+                    "adam-treasury refused a debit and it is not sent again: check the price book and adam-treasury's auth.mode; the usage log holds the event"
                 );
                 return;
             }

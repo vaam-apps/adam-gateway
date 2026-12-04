@@ -4,10 +4,10 @@ use chrono::{DateTime, Utc};
 
 use crate::BillingError;
 
-/// The person a call is for, as the edge stamps them (ADR-0071 decision 2): the two headers of openbilling's headers mode
-/// (`auth.mode: headers`, openbilling ADR 0016, *verified* 2026-12-02 in openbilling v0.12.0). In that mode openbilling
+/// The person a call is for, as the edge stamps them (ADR-0071 decision 2): the two headers of adam-treasury's headers mode
+/// (`auth.mode: headers`, adam-treasury ADR 0016, *verified* 2026-12-02 in adam-treasury v0.12.0). In that mode adam-treasury
 /// verifies no token: a call that acts for a person sends these headers, and every argument that names the owner or the
-/// member must equal them, or openbilling refuses the call with a 403 (decision 457 of 2026-12-02).
+/// member must equal them, or adam-treasury refuses the call with a 403 (decision 457 of 2026-12-02).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
     /// The owner whose accounts pay, sent as [`OWNER_HEADER`](crate::OWNER_HEADER): the edge's `x-account-id`.
@@ -34,10 +34,10 @@ impl Stamp {
 #[derive(Clone, Debug)]
 pub enum Caller {
     /// This service itself, with no token and no [`Stamp`]: a call no person started (a reconciliation, a webhook, an
-    /// operator's procedure). A headers-mode openbilling reads no header for those; its NetworkPolicy names the callers.
+    /// operator's procedure). A headers-mode adam-treasury reads no header for those; its NetworkPolicy names the callers.
     Service,
     /// A person's own access token, passed through (ADR-0007), and the [`Stamp`] of the same person. A token-mode
-    /// openbilling reads the token and lets it read what it owns (`sub` is the owner) and nothing else; a headers-mode
+    /// adam-treasury reads the token and lets it read what it owns (`sub` is the owner) and nothing else; a headers-mode
     /// one ignores the token and holds the call to the stamp. Both are sent, so the call works against either mode.
     Person {
         /// The access token, without its scheme.
@@ -45,12 +45,12 @@ pub enum Caller {
         /// The person the token was issued to.
         stamp: Stamp,
     },
-    /// No token: only the [`Stamp`], for a headers-mode openbilling. openbilling verifies nothing in that mode; the
+    /// No token: only the [`Stamp`], for a headers-mode adam-treasury. adam-treasury verifies nothing in that mode; the
     /// network decides who reaches it (a NetworkPolicy).
     Edge(Stamp),
 }
 
-/// What kind of credit a lot holds (openbilling's `LotKind`).
+/// What kind of credit a lot holds (adam-treasury's `LotKind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LotKind {
     /// The monthly allowance.
@@ -68,7 +68,7 @@ pub enum LotKind {
 pub struct Lot {
     /// The lot's id.
     pub lot_id: String,
-    /// The openbilling account that holds it.
+    /// The adam-treasury account that holds it.
     pub account_id: String,
     /// The kind.
     pub kind: LotKind,
@@ -95,14 +95,14 @@ pub struct AccountBalance {
     pub available_micros: i64,
 }
 
-/// An owner's balance in one currency, as openbilling reads it now.
+/// An owner's balance in one currency, as adam-treasury reads it now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Balance {
     /// The owner (a person's account id, or an organisation's).
     pub owner: String,
     /// The currency.
     pub currency: String,
-    /// Each account, in draw order. Empty for an owner openbilling has never seen.
+    /// Each account, in draw order. Empty for an owner adam-treasury has never seen.
     pub accounts: Vec<AccountBalance>,
     /// What the owner can draw, all accounts together.
     pub available_micros: i64,
@@ -114,7 +114,7 @@ pub struct Balance {
     pub debt_limit_micros: Option<i64>,
     /// Whether the debt is above the limit.
     pub past_limit: bool,
-    /// Every lot of every account, open and spent, as openbilling lists them.
+    /// Every lot of every account, open and spent, as adam-treasury lists them.
     pub lots: Vec<Lot>,
 }
 
@@ -158,7 +158,7 @@ pub struct DayUsage {
 /// An account opened, or found open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
-    /// openbilling's account id.
+    /// adam-treasury's account id.
     pub account_id: String,
     /// True when it already existed.
     pub replayed: bool,
@@ -167,7 +167,7 @@ pub struct Opened {
 /// A payment credited or a refund reversed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settled {
-    /// openbilling's account id.
+    /// adam-treasury's account id.
     pub account_id: String,
     /// The ledger transaction: stored on the order as its entry id.
     pub transaction: String,
@@ -175,7 +175,7 @@ pub struct Settled {
     pub replayed: bool,
 }
 
-/// A top-up openbilling started at the payment provider.
+/// A top-up adam-treasury started at the payment provider.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopUp {
     /// The provider's payment id: the id the credit is booked under once it succeeds.
@@ -186,7 +186,7 @@ pub struct TopUp {
     pub checkout_url: Option<String>,
 }
 
-/// openbilling's verdict on whether a member may spend for an owner now (`getAllowed`). openbilling decides it by the
+/// adam-treasury's verdict on whether a member may spend for an owner now (`getAllowed`). adam-treasury decides it by the
 /// deployer's policy (its configuration file); this crate reads the verdict and applies no rule of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Allowed {
@@ -197,17 +197,17 @@ pub enum Allowed {
     Refused(String),
 }
 
-/// One measured use of a meter, for openbilling to rate and charge (`recordRawUsage`): the meter (`tokens.input`), how
+/// One measured use of a meter, for adam-treasury to rate and charge (`recordRawUsage`): the meter (`tokens.input`), how
 /// much (`quantity`, in the meter's unit) and the dimensions that pick its price (`model`). It names no currency and no
-/// amount: openbilling rates it by the price book in force at `occurred_at` and charges the owner's account in the
-/// currency it chooses (openbilling ADR 0017; the owner's decision of 2026-12-02), never converting a float.
+/// amount: adam-treasury rates it by the price book in force at `occurred_at` and charges the owner's account in the
+/// currency it chooses (adam-treasury ADR 0017; the owner's decision of 2026-12-02), never converting a float.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeteredUsage {
-    /// The caller's id for this event: openbilling takes it once by this id (and its UTC day), so a retry is a replay.
+    /// The caller's id for this event: adam-treasury takes it once by this id (and its UTC day), so a retry is a replay.
     pub event_id: String,
     /// The owner that pays (a person's account id).
     pub owner: String,
-    /// The person the use is booked to (for a headers-mode openbilling, equal to the stamp's subject).
+    /// The person the use is booked to (for a headers-mode adam-treasury, equal to the stamp's subject).
     pub member: String,
     /// The meter's name in the price book.
     pub meter: String,
@@ -219,7 +219,7 @@ pub struct MeteredUsage {
     pub occurred_at: DateTime<Utc>,
 }
 
-/// What openbilling did with a batch of [`MeteredUsage`].
+/// What adam-treasury did with a batch of [`MeteredUsage`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Recorded {
     /// Events taken in now.
@@ -228,14 +228,14 @@ pub struct Recorded {
     pub replayed: u32,
 }
 
-/// What the Another services ask of openbilling.
+/// What the Another services ask of adam-treasury.
 #[async_trait::async_trait]
 pub trait Billing: Send + Sync {
     /// The currencies this deployment offers (configuration), the first being the one shown when a caller has no
     /// other. An owner holds one account per currency and nothing ever converts between them (ADR-0052).
     fn currencies(&self) -> Vec<String>;
 
-    /// The owner's balance in `currency`, with its lots. An owner openbilling has never seen reads as zero, never as an
+    /// The owner's balance in `currency`, with its lots. An owner adam-treasury has never seen reads as zero, never as an
     /// error. A currency the deployment does not offer is a `BadValue`.
     async fn balance(
         &self,
@@ -245,11 +245,11 @@ pub trait Billing: Send + Sync {
     ) -> Result<Balance, BillingError>;
 
     /// Whether `member` may spend for `owner` now (`getAllowed`). With a `currency`, in that currency: an owner with no
-    /// account in it holds no credit, so openbilling refuses it on the balance. With none, openbilling chooses the
-    /// currency from the owner's accounts (openbilling ADR 0017), and an owner with no account at all is refused
+    /// account in it holds no credit, so adam-treasury refuses it on the balance. With none, adam-treasury chooses the
+    /// currency from the owner's accounts (adam-treasury ADR 0017), and an owner with no account at all is refused
     /// `unknown_account`. An answer that contradicts itself (allowed and refused, or neither) is a `BadValue`, never a
     /// verdict. (`Caller::Service` with role `producer` or `operator`, or a `Caller` with a [`Stamp`] against a
-    /// headers-mode openbilling.)
+    /// headers-mode adam-treasury.)
     async fn allowed(
         &self,
         who: &Caller,
@@ -258,11 +258,11 @@ pub trait Billing: Send + Sync {
         member: &str,
     ) -> Result<Allowed, BillingError>;
 
-    /// Hands openbilling measured usage to rate and charge (`recordRawUsage`), all or nothing, once by each event's id: a
+    /// Hands adam-treasury measured usage to rate and charge (`recordRawUsage`), all or nothing, once by each event's id: a
     /// repeat of an event is a replay and charges nothing twice. An unpriced meter or model is refused whole (a
-    /// [`BillingError::Rejected`] that retrying does not change); an unreachable openbilling is `Unavailable`, and the
+    /// [`BillingError::Rejected`] that retrying does not change); an unreachable adam-treasury is `Unavailable`, and the
     /// same batch may be sent again. (`Caller::Edge` with the stamp of the paying person against a headers-mode
-    /// openbilling, which holds `owner` and `member` to it.)
+    /// treasury, which holds `owner` and `member` to it.)
     async fn record_usage(
         &self,
         who: &Caller,
@@ -291,10 +291,10 @@ pub trait Billing: Send + Sync {
     /// Opens the owner's account in `currency`, once. A repeat is `replayed`. (`Caller::Service`, role `operator`.)
     async fn open_account(&self, owner: &str, currency: &str) -> Result<Opened, BillingError>;
 
-    /// Asks openbilling to start a payment in `currency` that credits `owner`'s account in that currency `amount_micros`
-    /// (micro-units of `currency`) once it succeeds. openbilling records the terms and asks the provider for the payment and its checkout, so a payment it
+    /// Asks adam-treasury to start a payment in `currency` that credits `owner`'s account in that currency `amount_micros`
+    /// (micro-units of `currency`) once it succeeds. adam-treasury records the terms and asks the provider for the payment and its checkout, so a payment it
     /// later reads back is compared with what was asked. `key` makes a repeat answer the first start. A top-up is always
-    /// a person's (their order), so it carries the service's token (role `operator`, for a token-mode openbilling) and
+    /// a person's (their order), so it carries the service's token (role `operator`, for a token-mode adam-treasury) and
     /// the `stamp` of the person who asked (for a headers-mode one, which refuses an `owner` that is not the stamp's).
     #[allow(clippy::too_many_arguments)] // the stamp, then the top-up's six terms
     async fn start_top_up(
@@ -308,12 +308,12 @@ pub trait Billing: Send + Sync {
         cancel_url: &str,
     ) -> Result<TopUp, BillingError>;
 
-    /// Has openbilling read the payment `payment_id` back from the provider and credit it, once by that id. A payment
-    /// that is not paid yet is [`BillingError::NotSettled`]; one that differs from what openbilling expects is a
+    /// Has adam-treasury read the payment `payment_id` back from the provider and credit it, once by that id. A payment
+    /// that is not paid yet is [`BillingError::NotSettled`]; one that differs from what adam-treasury expects is a
     /// `Conflict`. (`Caller::Service`, role `operator`.)
     async fn settle_payment(&self, payment_id: &str) -> Result<Settled, BillingError>;
 
-    /// Has openbilling read the refund `refund_id` back from the provider and reverse it, once by that id, capped at
+    /// Has adam-treasury read the refund `refund_id` back from the provider and reverse it, once by that id, capped at
     /// its payment. (`Caller::Service`, role `operator`.)
     async fn settle_refund(&self, refund_id: &str) -> Result<Settled, BillingError>;
 }

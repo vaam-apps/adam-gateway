@@ -1,12 +1,12 @@
-//! The adapter against a stand-in of openbilling's HTTP surface: what it sends (the token, the owner, the currency, a key
-//! on every write) and how it reads the answers. The stand-in returns canned JSON in the shapes of openbilling's schema
-//! (`crates/openbilling-sdk/schema/openbilling.cstack` at v0.12.0); it applies no rule.
+//! The adapter against a stand-in of adam-treasury's HTTP surface: what it sends (the token, the owner, the currency, a key
+//! on every write) and how it reads the answers. The stand-in returns canned JSON in the shapes of adam-treasury's schema
+//! (`crates/openbilling-sdk/schema/adam-treasury.cstack` at v0.12.0); it applies no rule.
 
 use std::sync::Arc;
 
 use adam_billing::{
     Allowed, Billing, BillingError, Caller, CreditSource, ErrorClass, LotKind, MeteredUsage,
-    OpenBilling, Settings, Stamp,
+    Settings, Stamp, Treasury,
 };
 use axum::{
     Router,
@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 /// Method, URI, authorization, idempotency key, body.
 type Seen = (String, String, Option<String>, Option<String>, Value);
 
-/// The two headers of openbilling's headers mode, as sent: `x-account-id`, `x-edge-sub`.
+/// The two headers of adam-treasury's headers mode, as sent: `x-account-id`, `x-edge-sub`.
 type Edge = (Option<String>, Option<String>);
 
 #[derive(Clone, Default)]
@@ -95,9 +95,9 @@ async fn serve(stand: &Stand) -> String {
     url
 }
 
-fn adapter(url: &str) -> OpenBilling {
+fn adapter(url: &str) -> Treasury {
     // The currencies are configuration: this deployment offers EXA and USD; an owner holds an account in each.
-    OpenBilling::new(Settings::new(url).account(["EXA", "USD"], "main")).unwrap()
+    Treasury::new(Settings::new(url).account(["EXA", "USD"], "main")).unwrap()
 }
 
 #[tokio::test]
@@ -168,7 +168,7 @@ async fn a_top_up_is_started_once_by_its_key_with_no_token_and_the_persons_stamp
     assert!(uri.ends_with("/v1/$procs/startTopUp"), "{uri}");
     assert_eq!(auth.as_deref(), None, "a service sends no token");
     assert_eq!(key.as_deref(), Some("adam-gateway:top-up:ord_1"));
-    // A headers-mode openbilling holds the owner argument to the stamp; a token-mode one reads the token.
+    // A headers-mode adam-treasury holds the owner argument to the stamp; a token-mode one reads the token.
     assert_eq!(
         stand.edge().await[0],
         (Some("u1".to_owned()), Some("u1".to_owned()))
@@ -409,8 +409,8 @@ async fn a_person_reads_with_their_own_token_and_never_the_services() {
     assert_eq!(balance.lots.len(), 1);
     assert_eq!(balance.lots[0].kind, LotKind::Payment);
     assert_eq!(balance.lots[0].credit_id.as_deref(), Some("pay_1"));
-    // Both ways openbilling may check the person, on every call of the read (the balance and the lots): the token for a
-    // token-mode openbilling, the stamp for a headers-mode one.
+    // Both ways adam-treasury may check the person, on every call of the read (the balance and the lots): the token for a
+    // token-mode adam-treasury, the stamp for a headers-mode one.
     for (_, _, auth, _, _) in stand.seen().await {
         assert_eq!(auth.as_deref(), Some("Bearer person-token"));
     }
@@ -422,7 +422,7 @@ async fn a_person_reads_with_their_own_token_and_never_the_services() {
 }
 
 #[tokio::test]
-async fn an_owner_openbilling_has_never_seen_reads_as_zero() {
+async fn an_owner_treasury_has_never_seen_reads_as_zero() {
     let stand = Stand::default();
     stand.answer("getBalance", 200, json!([])).await;
     let billing = adapter(&serve(&stand).await);
@@ -477,8 +477,8 @@ async fn credits_are_listed_with_their_source_and_an_unknown_source_is_refused_n
 
 #[test]
 fn a_bad_url_is_refused_at_construction() {
-    assert!(OpenBilling::new(Settings::new("not a url")).is_err());
-    assert!(OpenBilling::new(Settings::new("ftp://x")).is_err());
+    assert!(Treasury::new(Settings::new("not a url")).is_err());
+    assert!(Treasury::new(Settings::new("ftp://x")).is_err());
 }
 
 #[tokio::test]
@@ -490,7 +490,7 @@ async fn a_call_that_takes_too_long_is_unavailable_not_a_hang() {
         .store(2_000, std::sync::atomic::Ordering::SeqCst);
     let mut settings = Settings::new(serve(&stand).await).account(["EXA"], "main");
     settings.timeout = std::time::Duration::from_millis(200);
-    let billing = OpenBilling::new(settings).unwrap();
+    let billing = Treasury::new(settings).unwrap();
     let error = billing
         .balance(&Caller::Service, "u1", "EXA")
         .await
@@ -546,7 +546,7 @@ async fn one_owner_has_an_account_per_currency_and_a_currency_not_offered_is_ref
     assert_eq!(billing.currencies(), ["EXA", "USD"]);
 }
 
-/// `getAllowed`'s answer, in the shape of openbilling's `AllowedRow` (amounts are decimal strings).
+/// `getAllowed`'s answer, in the shape of adam-treasury's `AllowedRow` (amounts are decimal strings).
 fn allowed_row(allowed: bool, refused: Option<&str>) -> serde_json::Value {
     json!({
         "allowed": allowed, "refused": refused,
@@ -656,7 +656,7 @@ async fn allowed_for_the_edge_sends_its_headers_no_token_and_no_currency() {
     assert_eq!(args["member"], "u1");
     assert!(
         args.get("currency").is_none_or(Value::is_null),
-        "openbilling chooses the currency: {body}"
+        "adam-treasury chooses the currency: {body}"
     );
     assert_eq!(
         stand.edge().await[0],
@@ -674,7 +674,7 @@ async fn allowed_for_the_edge_sends_its_headers_no_token_and_no_currency() {
 }
 
 #[tokio::test]
-async fn an_owner_with_no_account_is_refused_when_openbilling_chooses_the_currency() {
+async fn an_owner_with_no_account_is_refused_when_treasury_chooses_the_currency() {
     let stand = Stand::default();
     stand
         .answer(
@@ -700,7 +700,7 @@ async fn an_owner_with_no_account_is_refused_when_openbilling_chooses_the_curren
 }
 
 #[tokio::test]
-async fn an_id_that_is_not_a_header_value_is_refused_before_openbilling_is_asked() {
+async fn an_id_that_is_not_a_header_value_is_refused_before_treasury_is_asked() {
     let stand = Stand::default();
     let billing = adapter(&serve(&stand).await);
     let error = billing
@@ -768,7 +768,7 @@ async fn usage_is_recorded_raw_with_the_persons_headers_no_token_no_currency_and
     );
     assert!(
         sent[0].get("currency").is_none_or(Value::is_null),
-        "openbilling chooses the currency: {body}"
+        "adam-treasury chooses the currency: {body}"
     );
     assert_eq!(
         stand.edge().await[0],

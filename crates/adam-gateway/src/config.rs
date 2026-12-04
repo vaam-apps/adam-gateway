@@ -14,7 +14,7 @@
 //!     prompt: { audience: "https://api.example.invalid", maxAgeSecs: 86400 }   # the person's signed prompt pays
 //! budget:
 //!   mode: enforce
-//!   openbilling: { url: http://openbilling.billing.svc.cluster.local:8080 }
+//!   treasury: { url: http://adam-treasury.billing.svc.cluster.local:8080 }
 //! limits:                              # off when absent: no model is limited
 //!   windowSecs: 60                     # a fixed window, default 60
 //!   redis: { url: { file: /secrets/limits-redis/url } }   # shared by every replica; fails closed
@@ -41,9 +41,9 @@
 //! ```
 //!
 //! There is no API key, no JWT and no JWKS setting here, on purpose: the gateway checks no token (ADR-0058). The one
-//! credential it checks itself is a cloud agent's request signature (`identity.signedAgents`). `deny_unknown_fields` refuses one if somebody adds it. openbilling needs no credential either: it runs in
-//! its headers mode and the gateway forwards the caller's edge identity (`budget.openbilling`). There is no price
-//! or currency setting, other than a model's *display* price: the gateway does not price calls, and openbilling chooses
+//! credential it checks itself is a cloud agent's request signature (`identity.signedAgents`). `deny_unknown_fields` refuses one if somebody adds it. adam-treasury needs no credential either: it runs in
+//! its headers mode and the gateway forwards the caller's edge identity (`budget.treasury`). There is no price
+//! or currency setting, other than a model's *display* price: the gateway does not price calls, and adam-treasury chooses
 //! the currency of a balance check.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -785,28 +785,38 @@ pub enum IdentityMode {
 pub struct BudgetSection {
     /// `enforce` (default) or `off`. Read as a word so that a removed one gets a clear error.
     pub mode: Option<String>,
-    /// Where the balance is read: openbilling's `getAllowed` (ADR-0058, slice 3). Without it, `enforce` has no source
+    /// Where the balance is read: adam-treasury's `getAllowed` (ADR-0058, slice 3). Without it, `enforce` has no source
     /// and every metered call is a 503 `budget_unavailable`.
-    pub openbilling: Option<OpenBillingSection>,
+    pub treasury: Option<TreasurySection>,
+    /// The former name of `treasury`, from before the service was renamed adam-treasury. Still read when `treasury`
+    /// is absent, so a deployment moves to the new key when it next changes its file. Both at once are refused.
+    pub openbilling: Option<TreasurySection>,
 }
 
-/// `budget.openbilling`: where openbilling is and how long a model call waits for it. Nothing else: openbilling runs in
-/// its headers mode (no token, openbilling ADR 0016) and chooses the currency (openbilling ADR 0017).
+impl BudgetSection {
+    /// The billing section, under its name or its former one.
+    pub fn treasury_section(&self) -> Option<&TreasurySection> {
+        self.treasury.as_ref().or(self.openbilling.as_ref())
+    }
+}
+
+/// `budget.treasury`: where adam-treasury is and how long a model call waits for it. Nothing else: adam-treasury runs in
+/// its headers mode (no token, adam-treasury ADR 0016) and chooses the currency (adam-treasury ADR 0017).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct OpenBillingSection {
-    /// openbilling's root URL (`/v1` is added), such as its in-cluster Service.
+pub struct TreasurySection {
+    /// adam-treasury's root URL (`/v1` is added), such as its in-cluster Service.
     pub url: String,
     /// The longest a model call waits for the check, in milliseconds (100 to 10000, default 2000). Past it the call is a
     /// 503 `budget_unavailable`.
     pub timeout_ms: Option<u64>,
     /// The debit (ADR-0058, amended 2026-12-03: "Gateway debits"). Absent: the gateway only checks the balance and nothing
-    /// moves it down. Present: after each metered answer the gateway hands the same openbilling the call's tokens
+    /// moves it down. Present: after each metered answer the gateway hands the same adam-treasury the call's tokens
     /// (`recordRawUsage`), once by the call's event id.
     pub debit: Option<DebitSection>,
 }
 
-/// `budget.openbilling.debit`: whether and how the gateway debits. Every key is optional.
+/// `budget.treasury.debit`: whether and how the gateway debits. Every key is optional.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DebitSection {
@@ -814,7 +824,7 @@ pub struct DebitSection {
     pub enabled: Option<bool>,
     /// Most debits waiting or being sent (1 to 1000000, default 10000). Past it a debit is dropped, counted and logged.
     pub queue_capacity: Option<u64>,
-    /// Most calls to openbilling at once (1 to 64, default 4).
+    /// Most calls to adam-treasury at once (1 to 64, default 4).
     pub concurrency: Option<u64>,
     /// The first wait before a debit is sent again, in milliseconds (50 to 60000, default 500).
     pub initial_backoff_ms: Option<u64>,
@@ -824,12 +834,12 @@ pub struct DebitSection {
     pub flush_secs: Option<u64>,
 }
 
-/// The rules of `budget.openbilling.debit`.
+/// The rules of `budget.treasury.debit`.
 fn debit_rules(section: &DebitSection, errors: &mut Vec<FileError>) {
     let mut range = |key: &str, value: Option<u64>, low: u64, high: u64| {
         if value.is_some_and(|v| !(low..=high).contains(&v)) {
             errors.push(FileError::rule(
-                format!("budget.openbilling.debit.{key}"),
+                format!("budget.treasury.debit.{key}"),
                 format!("expected a whole number from {low} to {high}"),
             ));
         }
@@ -842,7 +852,7 @@ fn debit_rules(section: &DebitSection, errors: &mut Vec<FileError>) {
     let first = section.initial_backoff_ms.unwrap_or(500);
     if section.max_backoff_ms.is_some_and(|max| max < first) {
         errors.push(FileError::rule(
-            "budget.openbilling.debit.maxBackoffMs",
+            "budget.treasury.debit.maxBackoffMs",
             "must not be below initialBackoffMs",
         ));
     }
@@ -853,21 +863,17 @@ fn http_url(value: &str) -> bool {
     value.starts_with("https://") || value.starts_with("http://")
 }
 
-/// The rules of `budget.openbilling`.
-fn openbilling_rules(
-    section: &OpenBillingSection,
-    mode: Option<&str>,
-    errors: &mut Vec<FileError>,
-) {
+/// The rules of `budget.treasury`.
+fn treasury_rules(section: &TreasurySection, mode: Option<&str>, errors: &mut Vec<FileError>) {
     if BudgetModeSetting::parse(mode) == Ok(BudgetModeSetting::Off) {
         errors.push(FileError::rule(
-            "budget.openbilling",
+            "budget.treasury",
             "`mode: off` asks nothing; remove the section or use `enforce`",
         ));
     }
     if !http_url(&section.url) {
         errors.push(FileError::rule(
-            "budget.openbilling.url",
+            "budget.treasury.url",
             "expected an http(s) URL",
         ));
     }
@@ -876,7 +882,7 @@ fn openbilling_rules(
         .is_some_and(|ms| !(100..=10_000).contains(&ms))
     {
         errors.push(FileError::rule(
-            "budget.openbilling.timeoutMs",
+            "budget.treasury.timeoutMs",
             "expected a whole number of milliseconds from 100 to 10000",
         ));
     }
@@ -1230,8 +1236,14 @@ impl Rules for FileConfig {
                 "`off` lets every call through unpaid; it is for a developer's machine, with `identity.mode: open`",
             ));
         }
-        if let Some(section) = &self.budget.openbilling {
-            openbilling_rules(section, self.budget.mode.as_deref(), &mut errors);
+        if self.budget.treasury.is_some() && self.budget.openbilling.is_some() {
+            errors.push(FileError::rule(
+                "budget.openbilling",
+                "the former name of budget.treasury; set one of them, not both",
+            ));
+        }
+        if let Some(section) = self.budget.treasury_section() {
+            treasury_rules(section, self.budget.mode.as_deref(), &mut errors);
         }
         if let Some(section) = &self.identity.signed_agents {
             signed_agents_rules(section, &mut errors);
@@ -1536,10 +1548,10 @@ pub enum UsageDestination {
     File(PathBuf),
 }
 
-/// `budget.openbilling`, resolved.
+/// `budget.treasury`, resolved.
 #[derive(Clone, Debug)]
-pub struct OpenBillingSettings {
-    /// openbilling's root URL.
+pub struct TreasurySettings {
+    /// adam-treasury's root URL.
     pub url: String,
     /// The bound of one whole check.
     pub timeout: Duration,
@@ -1648,7 +1660,7 @@ pub struct Config {
     /// The balance check's mode.
     pub budget_mode: BudgetMode,
     /// Where the balance is read; `None` leaves `enforce` with no source (every call a 503).
-    pub openbilling: Option<OpenBillingSettings>,
+    pub treasury: Option<TreasurySettings>,
     /// The usage destination.
     pub usage: UsageDestination,
     /// `adam_service`'s telemetry: logs, spans, metrics, the usage record.
@@ -1758,14 +1770,13 @@ impl Config {
                 .map(|value| (header.name.clone(), value))
             })
             .collect();
-        let openbilling = file
+        let treasury = file
             .budget
-            .openbilling
-            .as_ref()
-            .map(|section| OpenBillingSettings {
+            .treasury_section()
+            .map(|section| TreasurySettings {
                 url: section.url.clone(),
                 timeout: section.timeout_ms.map_or(
-                    crate::budget_openbilling::DEFAULT_TIMEOUT,
+                    crate::budget_treasury::DEFAULT_TIMEOUT,
                     Duration::from_millis,
                 ),
                 debit: section
@@ -1980,7 +1991,7 @@ impl Config {
                 BudgetModeSetting::Off => BudgetMode::Off,
                 BudgetModeSetting::Enforce => BudgetMode::Enforce,
             },
-            openbilling,
+            treasury,
             usage: match (&file.usage.sink, &file.usage.file) {
                 (UsageSinkSetting::File, Some(path)) => UsageDestination::File(path.clone()),
                 _ => UsageDestination::Otel,

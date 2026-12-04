@@ -202,7 +202,7 @@ struct Instruments {
     upstream_fallbacks: Counter<u64>,
     budget_decisions: Counter<u64>,
     rate_limited: Counter<u64>,
-    // The debit toward openbilling (`debit.rs`).
+    // The debit toward adam-treasury (`debit.rs`).
     debit_total: Counter<u64>,
     debit_retries: Counter<u64>,
     debit_pending: UpDownCounter<i64>,
@@ -366,11 +366,11 @@ impl Telemetry {
                 .build(),
             debit_total: m
                 .u64_counter("llm_debit_total")
-                .with_description("Debits of metered calls toward openbilling, by outcome: recorded, replayed, refused (not sent again) or dropped (queue full).")
+                .with_description("Debits of metered calls toward adam-treasury, by outcome: recorded, replayed, refused (not sent again) or dropped (queue full).")
                 .build(),
             debit_retries: m
                 .u64_counter("llm_debit_retries_total")
-                .with_description("Sends of a debit repeated because openbilling did not answer.")
+                .with_description("Sends of a debit repeated because adam-treasury did not answer.")
                 .build(),
             debit_pending: m
                 .i64_up_down_counter("llm_debit_pending")
