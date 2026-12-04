@@ -66,8 +66,9 @@ npx newman run adam-gateway.postman_collection.json -e production.postman_enviro
 | 6 Billing | yes | One call's `usage` is checked and written to the Console. An account with no balance gets 402 `budget_exhausted`; the request passes on 200 for a funded account |
 | 7 Response store | yes | Stores a response (`store: true`), continues it with `previous_response_id` (the answer must name the first turn's "Maya"), retrieves it and its input items, deletes it, and gets 404 `response_not_found` after. The first request saves `storedResponseId` for the others: run the folder in order. A gateway without `responses.store` answers 501 |
 | 8 Chat Completions (legacy) | yes | `POST /openai/v1/chat/completions` whole, streamed (chunks end with `data: [DONE]`, and the usage chunk has no choices) and with a tool call. `previous_response_id` and `n: 2` are refused with 400. Every answer, refusals included, carries `Deprecation` and `Link: </openai/v1/responses>; rel="successor-version"` |
+| 9 Continue a conversation | yes | On `qwen3-4b-thinking`: a first turn saves `previous_response_id`; a follow-up that sends it answers 42 and its `usage.input_tokens` is above the first turn's; the response and its input items read back; an unknown id gives 404 `response_not_found` on a read and on a follow-up; the first turn is deleted at the end. Run the folder in order. A gateway without `responses.store` answers 501 |
 
-Folders 2, 3, 4, 6, 7 and 8 call a model and are billed to the signed-in account. Folder 5 runs the two 404 requests and the `/core` request with the token.
+Folders 2, 3, 4, 6, 7, 8 and 9 call a model and are billed to the signed-in account. Folder 5 runs the two 404 requests and the `/core` request with the token.
 
 ## Check it
 
