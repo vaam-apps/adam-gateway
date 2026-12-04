@@ -15,8 +15,9 @@
 //! far, and writes `cancelled`.
 //!
 //! **The event log.** Event `k` (counting from 0) is the log's `sequence_number` for `starting_after`. The log keeps the first
-//! `responses.background.maxEvents` events and, whatever the cap, the terminal one, so a follower always sees the end; the
-//! final object carries the whole answer either way.
+//! `responses.background.maxEvents` events. Past them it drops only the deltas: it keeps the other events (an item's `added`
+//! and `done`, whose `done` carries the item's whole text) for [`EVENTS_PAST_THE_CAP`] more, and the terminal one whatever
+//! the cap. A follower always sees each item whole and the end; the final object carries the whole answer either way.
 
 use std::io;
 use std::sync::Arc;
@@ -50,6 +51,9 @@ pub const DEFAULT_STALE_AFTER: Duration = Duration::from_secs(30);
 
 /// The default of `responses.background.maxEvents`: events one response keeps in its log (plus the terminal one).
 pub const DEFAULT_MAX_EVENTS: usize = 5000;
+
+/// Past `maxEvents`, how many more events that are not deltas the log keeps (each output item has five or so).
+pub const EVENTS_PAST_THE_CAP: usize = 1000;
 
 /// How long a cancel waits for the task to write `cancelled` before it answers with what the store holds.
 const CANCEL_WAIT: Duration = Duration::from_secs(3);
@@ -588,7 +592,10 @@ impl Task {
             object["status"] = json!("in_progress");
             self.write(object).await;
         }
-        if *logged < max_events {
+        if *logged < max_events
+            || (!kind.ends_with(".delta")
+                && *logged < max_events.saturating_add(EVENTS_PAST_THE_CAP))
+        {
             self.log(&event).await;
             *logged += 1;
         }

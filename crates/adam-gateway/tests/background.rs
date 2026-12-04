@@ -364,6 +364,41 @@ async fn the_log_keeps_the_first_events_and_always_the_terminal_one() {
 }
 
 #[tokio::test]
+async fn past_the_cap_the_log_drops_only_deltas_so_each_item_replays_whole() {
+    // A translated upstream: the gateway renders every `added` and `done` event of the item.
+    let (harness, _) = gateway(Options {
+        chat: Some(ChatFlavour::default()),
+        background: BackgroundSettings {
+            max_events: 1,
+            ..BackgroundSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    harness.stub.gate.notify_one();
+    let queued = create_background(&harness, "acc_a", "m-stream").await;
+    let id = queued["id"].as_str().unwrap().to_owned();
+    let done = wait_for(&harness, "acc_a", &id, "completed").await;
+    let log = replay(&harness, "acc_a", &id, "").await;
+    let names: Vec<&str> = log.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.first(), Some(&"response.created"));
+    assert_eq!(names.last(), Some(&"response.completed"));
+    assert!(
+        !names.iter().any(|name| name.ends_with(".delta")),
+        "a delta past the cap was kept: {names:?}"
+    );
+    // The item's `done` events are kept, and carry its whole text.
+    let text_done = log
+        .iter()
+        .find(|(name, _)| name == "response.output_text.done")
+        .unwrap_or_else(|| panic!("no output_text.done in {names:?}"));
+    let text = done["output"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(!text.is_empty());
+    assert_eq!(text_done.1["text"], text);
+    assert!(names.contains(&"response.output_item.done"), "{names:?}");
+}
+
+#[tokio::test]
 async fn a_cancel_stops_the_call_writes_cancelled_and_meters_what_was_counted() {
     // An Anthropic upstream counts input tokens in its first event, so a cancel has something to meter.
     let (harness, _) = gateway(Options {
