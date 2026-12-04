@@ -151,6 +151,16 @@
       "key": "continuedResponseId",
       "value": "",
       "type": "string"
+    },
+    {
+      "key": "previous_response_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "firstInputTokens",
+      "value": "",
+      "type": "string"
     }
   ],
   "item": [
@@ -1968,6 +1978,314 @@
                   "language": "json"
                 }
               }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "9 Continue a conversation",
+      "description": "The Responses API remembers a conversation: a call sends `previous_response_id` and the gateway adds the stored history. First turn on qwen3-4b-thinking, a follow-up that needs the first turn, the response and its input items read back, 404 `response_not_found` on an unknown id, then a clean-up. Run the folder in order: the first request saves `previous_response_id` and its `input_tokens`. Needs a signed-in, funded account and a gateway whose `responses.store` is on (otherwise 501 `response_store_disabled`). Send `\"store\": false` to keep no response. The refusal of `previous_response_id` on Chat Completions is in folder 8; the Messages API has no such field and ignores it.",
+      "item": [
+        {
+          "name": "First turn",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"has a non-empty resp_ id\", () => pm.expect(r.id).to.be.a(\"string\").and.match(/^resp_./));",
+                  "pm.collectionVariables.set(\"previous_response_id\", r.id);",
+                  "pm.collectionVariables.set(\"firstInputTokens\", String(r.usage.input_tokens));",
+                  "console.log(\"first turn:\", r.id, \"input_tokens:\", r.usage.input_tokens);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{reasoningModel}}\",\n  \"input\": \"My favourite number is 42. Reply with OK only.\",\n  \"max_output_tokens\": 1024\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Follow-up with previous_response_id",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"previous_response_id\")) {",
+                  "  throw new Error(\"Run \\\"First turn\\\" first: it saves previous_response_id.\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "function outputText(r) {",
+                  "  return (r.output || []).filter(i => i.type === \"message\")",
+                  "    .flatMap(i => i.content || []).filter(c => c.type === \"output_text\").map(c => c.text).join(\"\");",
+                  "}",
+                  "const r = pm.response.json();",
+                  "pm.test(\"the answer contains 42\", () => pm.expect(outputText(r)).to.include(\"42\"));",
+                  "pm.test(\"input_tokens is larger than the first turn's: the history was sent\", () => pm.expect(r.usage.input_tokens).to.be.above(Number(pm.collectionVariables.get(\"firstInputTokens\"))));",
+                  "pm.test(\"the follow-up has its own id\", () => pm.expect(r.id).to.not.eql(pm.collectionVariables.get(\"previous_response_id\")));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{reasoningModel}}\",\n  \"previous_response_id\": \"{{previous_response_id}}\",\n  \"input\": \"What is my favourite number?\",\n  \"max_output_tokens\": 1024\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Read back the response",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"previous_response_id\")) {",
+                  "  throw new Error(\"Run \\\"First turn\\\" first: it saves previous_response_id.\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const r = pm.response.json();",
+                  "pm.test(\"is the first turn\", () => { pm.expect(r.object).to.eql(\"response\"); pm.expect(r.id).to.eql(pm.collectionVariables.get(\"previous_response_id\")); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses/{{previous_response_id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses",
+                "{{previous_response_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Read back its input items",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get(\"previous_response_id\")) {",
+                  "  throw new Error(\"Run \\\"First turn\\\" first: it saves previous_response_id.\");",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "const l = pm.response.json();",
+                  "pm.test(\"lists the first input\", () => { pm.expect(l.object).to.eql(\"list\"); pm.expect(JSON.stringify(l.data)).to.include(\"42\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses/{{previous_response_id}}/input_items",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses",
+                "{{previous_response_id}}",
+                "input_items"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Unknown id: 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"code is response_not_found\", () => pm.expect(pm.response.json().error.code).to.eql(\"response_not_found\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses/resp_does_not_exist",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses",
+                "resp_does_not_exist"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Follow-up from an unknown id: 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"code is response_not_found\", () => pm.expect(pm.response.json().error.code).to.eql(\"response_not_found\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"{{reasoningModel}}\",\n  \"previous_response_id\": \"resp_does_not_exist\",\n  \"input\": \"What is my favourite number?\",\n  \"max_output_tokens\": 1024\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Clean up",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200 (or 404 if already gone)\", () => pm.expect(pm.response.code).to.be.oneOf([200, 404]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses/{{previous_response_id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses",
+                "{{previous_response_id}}"
+              ]
             }
           }
         }
