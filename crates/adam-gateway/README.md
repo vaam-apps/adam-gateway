@@ -81,7 +81,7 @@ openbilling runs in its headers mode (`auth.mode: headers`, openbilling ADR 0016
 - **How long.** One timeout bounds the check: `budget.openbilling.timeoutMs`, default 2000, from 100 to 10000. Nothing is retried.
 - **No cache.** Every call asks again, so a refusal holds from the next call.
 
-Without `budget.openbilling`, `enforce` has no source and every metered call is a `503`. The process warns at start.
+Without `budget.openbilling`, `enforce` has no source and every metered call is a `503`. The process warns at start. `off` loads only with `identity.mode: open`.
 
 A deployment adds, in its own configuration repository:
 

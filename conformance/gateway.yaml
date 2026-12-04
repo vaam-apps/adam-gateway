@@ -1,11 +1,14 @@
 # The gateway's file for the conformance suite (docs/conformance.md): tools/ci/conformance.sh replaces the @NAME@ words.
-# Identity is the edge's headers, the store is in memory, nothing is billed, and the usage facts go to a file.
+# Identity is the edge's headers (in `open` mode), the store is in memory, nothing is billed, and the usage facts go to a
+# file.
 listen:
   host: 127.0.0.1
   port: @GATEWAY_PORT@
 
+# `open`, because nothing is billed here (`budget.mode: off` needs it). The SDKs still send the edge's headers, and the
+# gateway reads the account from them; only a request without them would be `local-dev`.
 identity:
-  mode: edge
+  mode: open
 
 budget:
   mode: "off"
