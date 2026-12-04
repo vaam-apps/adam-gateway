@@ -64,8 +64,10 @@ npx newman run adam-gateway.postman_collection.json -e production.postman_enviro
 | 4 Reasoning | yes | The same on `qwen3-4b-thinking`, which always thinks. The Messages call asks for thinking explicitly. The tests do not require a reasoning count, because that model's server does not report one |
 | 5 Refusals | mixed | No token gives 401 on both endpoints. Forged `x-edge-*` and `x-account-id` headers with no token give 401. A garbage bearer gives 401. A valid token sent to `/core/...` is refused (401 or 403), since that route takes signatures only. An unknown model gives 404 `model_not_found` on both endpoints |
 | 6 Billing | yes | One call's `usage` is checked and written to the Console. An account with no balance gets 402 `budget_exhausted`; the request passes on 200 for a funded account |
+| 7 Response store | yes | Stores a response (`store: true`), continues it with `previous_response_id` (the answer must name the first turn's "Maya"), retrieves it and its input items, deletes it, and gets 404 `response_not_found` after. The first request saves `storedResponseId` for the others: run the folder in order. A gateway without `responses.store` answers 501 |
+| 8 Chat Completions (legacy) | yes | `POST /openai/v1/chat/completions` whole, streamed (chunks end with `data: [DONE]`, and the usage chunk has no choices) and with a tool call. `previous_response_id` and `n: 2` are refused with 400. Every answer, refusals included, carries `Deprecation` and `Link: </openai/v1/responses>; rel="successor-version"` |
 
-Folders 2, 3, 4 and 6 call a model and are billed to the signed-in account. Folder 5 runs the two 404 requests and the `/core` request with the token.
+Folders 2, 3, 4, 6, 7 and 8 call a model and are billed to the signed-in account. Folder 5 runs the two 404 requests and the `/core` request with the token.
 
 ## Check it
 
@@ -78,4 +80,5 @@ npx newman run adam-gateway.postman_collection.json -e production.postman_enviro
 ## Notes
 
 - The tests for folders 2 to 4 and 6 were written from the gateway's behaviour and tests in this repository. They have not yet run against a signed-in account.
+- Folders 7 and 8 ran with newman 6.2.1 against the 4.3.0 release binary, with a fake provider and a Redis Cluster store: 13 and 26 assertions passed. They have not yet run against a signed-in account.
 - The `audience=gateway` query on the Auth URL is there so the token is for the gateway. The authorization endpoint accepts it; whether it is needed at all is *unverified*.
