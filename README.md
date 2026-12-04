@@ -24,6 +24,7 @@ The repository holds the gateway and the crates it shares. The two stream codecs
 |---|---|
 | `POST /openai/v1/responses` | The Responses API, streamed as SSE or as the compact stream (`Accept: application/cbor-seq`) |
 | `GET /openai/v1/models`, `GET /openai/v1/models/{id}` | The model list |
+| `POST /openai/v1/chat/completions` | **Legacy.** Chat Completions, for old clients. Use the Responses API ([docs](docs/chat-completions.md)) |
 | `POST /anthropic/v1/messages` | The Messages API |
 | `GET /anthropic/v1/models`, `GET /anthropic/v1/models/{id}` | The model list in Anthropic's shape |
 | `GET /.well-known/api-catalog` | The API catalogue (RFC 9727) |

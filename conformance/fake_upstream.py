@@ -8,7 +8,8 @@ It speaks two wires, on one port, with the standard library only:
   Chat Completions     POST /v1/chat/completions (SSE)
 
 The provider model name picks the script: "slow-model" streams for a few seconds (so a test can cancel it), anything else
-answers at once. It keeps nothing but a log of the calls it saw (GET /_log, POST /_reset), which a test reads to tell a call
+answers at once. On the Chat Completions wire, "tool-model" answers with a tool call in pieces and "think-model" sends reasoning
+text before its answer. It keeps nothing but a log of the calls it saw (GET /_log, POST /_reset), which a test reads to tell a call
 the gateway passed through from one it emulated.
 
 Usage: fake_upstream.py PORT_FILE   (binds a free loopback port and writes it to PORT_FILE)
@@ -229,10 +230,20 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             self.event(None, json.dumps(chunk({"role": "assistant", "content": ""})))
-            for piece in ANSWER * (3 if slow(model) else 1):
-                self.pause(model)
-                self.event(None, json.dumps(chunk({"content": piece})))
-            self.event(None, json.dumps(chunk({}, "stop")))
+            finish = "stop"
+            if model.startswith("tool"):
+                call = {"index": 0, "id": "call_fake_1", "type": "function", "function": {"name": "get_weather", "arguments": ""}}
+                self.event(None, json.dumps(chunk({"tool_calls": [call]})))
+                for piece in ('{"city":', '"Paris"}'):
+                    self.event(None, json.dumps(chunk({"tool_calls": [{"index": 0, "function": {"arguments": piece}}]})))
+                finish = "tool_calls"
+            else:
+                if model.startswith("think"):
+                    self.event(None, json.dumps(chunk({"reasoning_content": "Let me think."})))
+                for piece in ANSWER * (3 if slow(model) else 1):
+                    self.pause(model)
+                    self.event(None, json.dumps(chunk({"content": piece})))
+            self.event(None, json.dumps(chunk({}, finish)))
             usage = {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19}
             self.event(
                 None,

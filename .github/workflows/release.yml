@@ -6,6 +6,11 @@ name: Release
 #   ghcr.io/vaam-apps/adam-gateway:X.Y.Z and :X.Y    the image
 #   oci://ghcr.io/vaam-apps/charts/adam-gateway:X.Y.Z  the chart, whose values pin that tag AND the image's digest
 #
+# The image index is signed by digest with keyless cosign (the workflow's own OIDC identity, recorded in the public Rekor log)
+# and has a build provenance attestation. A consumer verifies the digest it pins with
+#   cosign verify ghcr.io/vaam-apps/adam-gateway@DIGEST --certificate-identity-regexp '^https://github.com/vaam-apps/adam-gateway/' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#
 # Never `latest`, and a published version is never overwritten: an existing X.Y.Z is reused as it is, not rebuilt.
 #
 # A pull request opened with GITHUB_TOKEN starts no CI run (GitHub raises no event for what that token does). Put a token that
@@ -56,9 +61,12 @@ jobs:
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    # `id-token` is the keyless signature's identity; `attestations` is the provenance. Only this job holds them.
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.release-please.outputs.version }}
       IMAGE: ghcr.io/vaam-apps/adam-gateway
@@ -109,6 +117,19 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ env.VERSION }}
           cache-from: type=gha
+      - uses: sigstore/cosign-installer@cad07c2e89fa2edd6e2d7bab4c1aa38e53f76003 # v4.1.1
+      - name: Sign the image index by digest (keyless)
+        env:
+          DIGEST: ${{ steps.version.outputs.published || steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          case "${DIGEST}" in sha256:????????????????????????????????????????????????????????????????) ;; *) echo "::error::no image digest"; exit 1 ;; esac
+          cosign sign --yes "${IMAGE}@${DIGEST}"
+      - uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.version.outputs.published || steps.build.outputs.digest }}
+          push-to-registry: true
       - name: Publish the chart, pinned to the image's digest
         env:
           DIGEST: ${{ steps.version.outputs.published || steps.build.outputs.digest }}

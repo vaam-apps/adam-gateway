@@ -30,8 +30,9 @@ pub struct UsageEvent {
     pub message_id: Option<String>,
     /// The gateway's own id for the call: the key a consumer makes the event once-only by.
     pub event_id: String,
-    /// The front door the caller used: `responses` (`/v1/responses`) or `messages` (`/anthropic/v1/messages`). The
-    /// provider call behind both is the same, so it changes no count.
+    /// The front door the caller used: `responses` (`/v1/responses`), `messages` (`/anthropic/v1/messages`) or
+    /// `chat_completions_legacy` (the legacy `/openai/v1/chat/completions`). The provider call behind each is the same,
+    /// so it changes no count.
     pub operation: &'static str,
     /// The provider that served it (`providers[].id`).
     pub provider: String,

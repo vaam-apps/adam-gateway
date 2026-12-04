@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# CI's `conformance` job: OpenAI's own Python and JavaScript SDKs call the gateway's Responses API (docs/conformance.md).
+# CI's `conformance` job: OpenAI's own Python and JavaScript SDKs call the gateway's Responses API and its legacy Chat Completions
+# front door (docs/conformance.md).
 #
 # It builds the gateway, starts it with conformance/gateway.yaml in front of a fake upstream (conformance/fake_upstream.py), and
 # runs conformance/python and conformance/js against it. Each SDK is installed at the exact version its requirements file pins.
@@ -75,13 +76,14 @@ if [ "$only" != python ]; then
   (cd "$work" && npm ci --silent --no-audit --no-fund && npm ls openai ws --depth=0)
   # The tests are run from the repository, the SDK is found beside them: link the installed modules.
   ln -s "$work/node_modules" conformance/js/node_modules
-  node --test --test-reporter=spec conformance/js/responses.test.mjs || status=1
+  node --test --test-reporter=spec conformance/js/responses.test.mjs conformance/js/chat_completions.test.mjs || status=1
   rm -f conformance/js/node_modules
   endstep
 fi
 
 step "usage facts"
-# Every model call was metered once, as `responses` or `compact`; a read, a cancel and a count were not.
+# Every model call was metered once, as `responses`, `compact` or `chat_completions_legacy`; a read, a cancel, a count and a refusal
+# were not.
 python3 - "$work/usage.jsonl" "$only" <<'PY' || status=1
 import collections, json, sys
 path, only = sys.argv[1], sys.argv[2]
@@ -89,9 +91,11 @@ events = [json.loads(line) for line in open(path) if line.strip()]
 count = collections.Counter(event["operation"] for event in events)
 print("usage events:", dict(count))
 sdks = 2 if only == "both" else 1
-assert set(count) <= {"responses", "compact"}, f"an unexpected operation: {set(count)}"
+assert set(count) <= {"responses", "compact", "chat_completions_legacy"}, f"an unexpected operation: {set(count)}"
 assert count["responses"] >= 6 * sdks, "model calls were not metered"
 assert count["compact"] == 2 * sdks, f"expected {2 * sdks} compact calls, saw {count['compact']}"
+# Per SDK: whole and streamed on two upstreams (4), a tool call whole and streamed and its round trip (3), reasoning (1) = 8.
+assert count["chat_completions_legacy"] == 8 * sdks, f"expected {8 * sdks} legacy chat calls, saw {count['chat_completions_legacy']}"
 PY
 endstep
 
