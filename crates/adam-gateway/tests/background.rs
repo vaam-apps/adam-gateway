@@ -435,6 +435,68 @@ async fn a_cancel_stops_the_call_writes_cancelled_and_meters_what_was_counted() 
 }
 
 #[tokio::test]
+async fn a_stop_writes_a_running_response_failed_at_once_and_meters_what_was_counted() {
+    // An Anthropic upstream counts input tokens in its first event, so a stop has something to meter.
+    let (harness, _) = gateway(Options {
+        anthropic: Some(AnthropicSettings::default()),
+        background: BackgroundSettings {
+            drain_on_stop: Duration::from_millis(200),
+            ..BackgroundSettings::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    let queued = create_background(&harness, "acc_a", "m-stream").await;
+    let id = queued["id"].as_str().unwrap().to_owned();
+    wait_for(&harness, "acc_a", &id, "in_progress").await;
+
+    // The upstream never ends (the gate stays shut): after the drain, the stop stops the task.
+    let started = std::time::Instant::now();
+    let stopped = tokio::time::timeout(Duration::from_secs(5), harness.gateway.background.stop())
+        .await
+        .expect("a stop ends in its drain and its wait");
+    assert_eq!(stopped, 1);
+    assert!(
+        started.elapsed() >= Duration::from_millis(200),
+        "the drain was not given"
+    );
+    assert_eq!(harness.gateway.background.running(), 0);
+
+    // Written `failed` by the stop, not 30 s later by a reader that finds the heartbeat stale.
+    let body = read(&harness, "acc_a", &id).await;
+    assert_eq!(body["status"], "failed");
+    assert_eq!(body["error"]["code"], "server_error");
+    let log = replay(&harness, "acc_a", &id, "").await;
+    assert_eq!(log.last().unwrap().1["response"]["status"], "failed");
+
+    // What the provider counted is metered, once, before `main` flushes the debits.
+    let usage = harness.usage.wait_for(1).await;
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].operation, "responses");
+    assert!(usage[0].prompt_tokens > 0);
+}
+
+#[tokio::test]
+async fn a_stop_lets_a_response_that_ends_in_the_drain_complete() {
+    let (harness, _) = gateway(Options::default()).await;
+    let queued = create_background(&harness, "acc_a", "m-stream").await;
+    let id = queued["id"].as_str().unwrap().to_owned();
+    wait_for(&harness, "acc_a", &id, "in_progress").await;
+    let stop = tokio::spawn({
+        let gateway = std::sync::Arc::clone(&harness.gateway);
+        async move { gateway.background.stop().await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    harness.stub.gate.notify_one();
+    assert_eq!(stop.await.unwrap(), 0, "nothing was left to stop");
+    assert_eq!(read(&harness, "acc_a", &id).await["status"], "completed");
+    // With nothing running, a stop returns at once.
+    let started = std::time::Instant::now();
+    assert_eq!(harness.gateway.background.stop().await, 0);
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test]
 async fn cancelling_a_completed_response_answers_it_unchanged() {
     let (harness, _) = gateway(Options::default()).await;
     let queued = create_background(&harness, "acc_a", "m-stream").await;

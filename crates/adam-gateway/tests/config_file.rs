@@ -922,9 +922,13 @@ fn the_background_settings_have_defaults_and_are_validated() {
         std::time::Duration::from_secs(30)
     );
     assert_eq!(config.background.max_events, 5000);
+    assert_eq!(
+        config.background.drain_on_stop,
+        std::time::Duration::from_secs(5)
+    );
 
     let set = format!(
-        "{text}\nresponses: {{ background: {{ maxRunning: 3, staleAfter: 90s, maxEvents: 200 }} }}\n"
+        "{text}\nresponses: {{ background: {{ maxRunning: 3, staleAfter: 90s, maxEvents: 200, drainOnStop: 0s }} }}\n"
     );
     let config = load(&set).unwrap();
     assert_eq!(config.background.max_running, 3);
@@ -933,6 +937,7 @@ fn the_background_settings_have_defaults_and_are_validated() {
         std::time::Duration::from_secs(90)
     );
     assert_eq!(config.background.max_events, 200);
+    assert_eq!(config.background.drain_on_stop, std::time::Duration::ZERO);
 
     for (bad, key) in [
         ("maxRunning: 0", "responses.background.maxRunning"),
@@ -942,6 +947,8 @@ fn the_background_settings_have_defaults_and_are_validated() {
         ("staleAfter: 30", "responses.background.staleAfter"),
         ("maxEvents: 3", "responses.background.maxEvents"),
         ("maxEvents: 99999999", "responses.background.maxEvents"),
+        ("drainOnStop: 11m", "responses.background.drainOnStop"),
+        ("drainOnStop: 5", "responses.background.drainOnStop"),
     ] {
         let refused = format!("{text}\nresponses: {{ background: {{ {bad} }} }}\n");
         assert!(errors_of(&refused).contains(key), "{bad}");

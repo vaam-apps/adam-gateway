@@ -14,6 +14,11 @@
 //! most twenty times a second) and every tick, drops the upstream stream, which meters the tokens the provider counted so
 //! far, and writes `cancelled`.
 //!
+//! **A stop.** When the server stops taking calls, [`Background::stop`] gives the running tasks
+//! `responses.background.drainOnStop` to end. It then stops the rest as a cancel does: each drops its upstream stream, which
+//! meters what the provider counted, and writes `failed` (`server_error`) at once, before `main` flushes the debits. Readers
+//! don't wait `staleAfter` for it. A crash still leaves that to `staleAfter`.
+//!
 //! **The event log.** Event `k` (counting from 0) is the log's `sequence_number` for `starting_after`. The log keeps the first
 //! `responses.background.maxEvents` events. Past them it drops only the deltas: it keeps the other events (an item's `added`
 //! and `done`, whose `done` carries the item's whole text) for [`EVENTS_PAST_THE_CAP`] more, and the terminal one whatever
@@ -32,6 +37,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::api::{Admitted, Answer, Gateway, dispatch};
 use crate::error::GatewayError;
@@ -51,6 +57,12 @@ pub const DEFAULT_STALE_AFTER: Duration = Duration::from_secs(30);
 
 /// The default of `responses.background.maxEvents`: events one response keeps in its log (plus the terminal one).
 pub const DEFAULT_MAX_EVENTS: usize = 5000;
+
+/// The default of `responses.background.drainOnStop`.
+pub const DEFAULT_DRAIN_ON_STOP: Duration = Duration::from_secs(5);
+
+/// After the drain, how long a stop waits for the stopped tasks to write `failed`.
+const STOP_WAIT: Duration = Duration::from_secs(3);
 
 /// Past `maxEvents`, how many more events that are not deltas the log keeps (each output item has five or so).
 pub const EVENTS_PAST_THE_CAP: usize = 1000;
@@ -76,6 +88,8 @@ pub struct BackgroundSettings {
     pub stale_after: Duration,
     /// The most events one response keeps in its log, the terminal event aside.
     pub max_events: usize,
+    /// On a stop, how long the running tasks get to end before they are stopped.
+    pub drain_on_stop: Duration,
 }
 
 impl Default for BackgroundSettings {
@@ -84,6 +98,7 @@ impl Default for BackgroundSettings {
             max_running: DEFAULT_MAX_RUNNING,
             stale_after: DEFAULT_STALE_AFTER,
             max_events: DEFAULT_MAX_EVENTS,
+            drain_on_stop: DEFAULT_DRAIN_ON_STOP,
         }
     }
 }
@@ -92,6 +107,7 @@ impl Default for BackgroundSettings {
 pub struct Background {
     settings: BackgroundSettings,
     running: Arc<AtomicUsize>,
+    stopping: watch::Sender<bool>,
 }
 
 impl Background {
@@ -101,6 +117,7 @@ impl Background {
         Self {
             settings,
             running: Arc::new(AtomicUsize::new(0)),
+            stopping: watch::channel(false).0,
         }
     }
 
@@ -114,6 +131,30 @@ impl Background {
     #[must_use]
     pub fn running(&self) -> usize {
         self.running.load(Ordering::Acquire)
+    }
+
+    /// The server has stopped taking calls: give the running tasks `drainOnStop` to end, then stop the rest. Each stopped
+    /// task drops its upstream stream (which meters what the provider counted) and writes `failed`. Returns how many were
+    /// stopped. Call it before the debits are flushed, so their debits are in the queue.
+    pub async fn stop(&self) -> usize {
+        let deadline = Instant::now() + self.settings.drain_on_stop;
+        while self.running() > 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let stopped = self.running();
+        if stopped == 0 {
+            return 0;
+        }
+        tracing::warn!(
+            current = stopped,
+            "the server is stopping: background responses still running are stopped and written as failed"
+        );
+        self.stopping.send_replace(true);
+        let deadline = Instant::now() + STOP_WAIT;
+        while self.running() > 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stopped
     }
 
     fn try_acquire(&self) -> Option<Permit> {
@@ -357,6 +398,8 @@ enum Ending {
     Terminal(Value),
     /// A cancel was asked for.
     Cancelled,
+    /// The server is stopping ([`Background::stop`]).
+    Stopped,
     /// The stream broke or stopped before a terminal event.
     Cut,
 }
@@ -498,8 +541,11 @@ impl Task {
         let mut logged = 0_usize;
         let mut running = false;
         let mut last_check = Instant::now();
+        let mut stopping = self.gateway.background.stopping.subscribe();
         let ending = loop {
             tokio::select! {
+                // The guard `wait_for` gives is dropped in the block: it never crosses an await.
+                () = async { drop(stopping.wait_for(|stop| *stop).await) } => break Ending::Stopped,
                 _ = ticker.tick() => {
                     self.beat().await;
                     if self.cancel_asked().await {
@@ -553,6 +599,15 @@ impl Task {
             Ending::Terminal(object) => self.finish(object, logged).await,
             Ending::Cancelled => {
                 let object = ended(self.base.clone(), "cancelled", None, "");
+                self.finish(object, logged).await;
+            }
+            Ending::Stopped => {
+                let object = ended(
+                    self.base.clone(),
+                    "failed",
+                    Some("server_error"),
+                    "The server running this background response stopped before it ended.",
+                );
                 self.finish(object, logged).await;
             }
             Ending::Cut => {
