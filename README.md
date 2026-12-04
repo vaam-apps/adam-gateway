@@ -16,6 +16,7 @@ The repository holds the gateway and the crates it shares. The two stream codecs
 | `crates/adam-llm-load` | The load test of the compact stream |
 | `charts/adam-gateway` | The Helm chart |
 | `docs/adr/vectors` | The test vectors the verifiers are checked against |
+| `tools/postman` | A Postman collection that exercises a deployed gateway, with its sign-in |
 
 ## Endpoints
 
