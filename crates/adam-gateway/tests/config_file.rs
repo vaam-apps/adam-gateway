@@ -166,8 +166,17 @@ fn the_budget_enforces_by_default_and_shadow_is_refused() {
     assert_eq!(load(&base).unwrap().budget_mode, BudgetMode::Enforce);
     let without = base.replace("budget:\n  mode: enforce\n", "budget:\n");
     assert_eq!(load(&without).unwrap().budget_mode, BudgetMode::Enforce);
+    // `off` reads the edge's identity in a deployment, so it is refused there: no mode lets a caller skip payment.
     let off = without_openbilling(&base).replace("mode: enforce", "mode: off");
-    assert_eq!(load(&off).unwrap().budget_mode, BudgetMode::Off);
+    let errors = errors_of(&off);
+    assert!(
+        errors.contains("budget.mode") && errors.contains("identity.mode: open"),
+        "{errors}"
+    );
+    // A developer's machine says so twice: `identity.mode: open` and `budget.mode: off`.
+    let local = off.replace("identity:\n  mode: edge", "identity:\n  mode: open");
+    assert_ne!(local, off, "the example sets identity.mode: edge");
+    assert_eq!(load(&local).unwrap().budget_mode, BudgetMode::Off);
     let shadow = base.replace("mode: enforce", "mode: shadow");
     let errors = errors_of(&shadow);
     assert!(

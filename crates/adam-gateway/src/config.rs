@@ -1219,6 +1219,17 @@ impl Rules for FileConfig {
         if let Err(reason) = BudgetModeSetting::parse(self.budget.mode.as_deref()) {
             errors.push(FileError::rule("budget.mode", reason));
         }
+        // `off` lets every call through unpaid, so it is for a developer's machine only: the file must say so with
+        // `identity.mode: open` too. A deployment, which reads the edge's identity, cannot turn the budget off (the
+        // owner, 2026-12-04: no mode may let a user bypass payment).
+        if BudgetModeSetting::parse(self.budget.mode.as_deref()) == Ok(BudgetModeSetting::Off)
+            && self.identity.mode != IdentityMode::Open
+        {
+            errors.push(FileError::rule(
+                "budget.mode",
+                "`off` lets every call through unpaid; it is for a developer's machine, with `identity.mode: open`",
+            ));
+        }
         if let Some(section) = &self.budget.openbilling {
             openbilling_rules(section, self.budget.mode.as_deref(), &mut errors);
         }
