@@ -10,7 +10,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use adam_gateway::store::{RedisResponseStore, ResponseStore, StoredResponse};
+use adam_gateway::store::{Marker, RedisResponseStore, ResponseStore, StoredResponse};
 use adam_request_verify::redis_store::RedisStore;
 use common::{Options, entry, start};
 use serde_json::{Value, json};
@@ -54,6 +54,7 @@ fn record(id: &str) -> StoredResponse {
         instructions: Some("be brief".to_owned()),
         model: "m".to_owned(),
         provider: "p".to_owned(),
+        background: false,
     }
 }
 
@@ -127,6 +128,135 @@ async fn suite(redis: RedisStore, prefix: String) {
     assert!(store.get("acc_a", "resp_1").await.unwrap().is_none());
     assert_eq!(store.purge_account("acc_a").await.unwrap(), 0);
     assert_eq!(store.purge_account("acc_r").await.unwrap(), 4);
+
+    // A background response's event log, heartbeat and cancel flag are keys of the account too, with the retention.
+    store
+        .put("acc_bg", "resp_bg", &record("resp_bg"), &items)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .events("acc_bg", "resp_bg", 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for n in 0..5 {
+        store
+            .append_event("acc_bg", "resp_bg", &format!("{{\"n\":{n}}}"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.events("acc_bg", "resp_bg", 1, 2).await.unwrap(),
+        ["{\"n\":1}", "{\"n\":2}"]
+    );
+    assert_eq!(
+        store
+            .events("acc_bg", "resp_bg", 4, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .events("acc_bg", "resp_bg", 9, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .events("acc_other", "resp_bg", 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .marker("acc_bg", "resp_bg", Marker::Heartbeat)
+            .await
+            .unwrap(),
+        None
+    );
+    store
+        .set_marker("acc_bg", "resp_bg", Marker::Heartbeat, 1_790_000_000_123)
+        .await
+        .unwrap();
+    store
+        .set_marker("acc_bg", "resp_bg", Marker::Cancel, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .marker("acc_bg", "resp_bg", Marker::Heartbeat)
+            .await
+            .unwrap(),
+        Some(1_790_000_000_123)
+    );
+    assert_eq!(
+        store
+            .marker("acc_other", "resp_bg", Marker::Cancel)
+            .await
+            .unwrap(),
+        None
+    );
+    for suffix in ["#events", "#beat", "#cancel"] {
+        let key = format!("{}{suffix}", store.key("acc_bg", "resp_bg"));
+        let ttl = store.ttl(&key).await.unwrap();
+        assert!(
+            (RETENTION.as_secs() - 60..=RETENTION.as_secs()).contains(&u64::try_from(ttl).unwrap()),
+            "{key} has TTL {ttl}"
+        );
+    }
+    // A purge of another account leaves them; a purge of this one takes all five keys.
+    assert_eq!(store.purge_account("acc_b").await.unwrap(), 0);
+    assert_eq!(
+        store
+            .events("acc_bg", "resp_bg", 0, 10)
+            .await
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(store.purge_account("acc_bg").await.unwrap(), 5);
+    assert!(
+        store
+            .events("acc_bg", "resp_bg", 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A delete takes them too.
+    store
+        .put("acc_bg", "resp_bg2", &record("resp_bg2"), &items)
+        .await
+        .unwrap();
+    store
+        .append_event("acc_bg", "resp_bg2", "{}")
+        .await
+        .unwrap();
+    store
+        .set_marker("acc_bg", "resp_bg2", Marker::Cancel, 1)
+        .await
+        .unwrap();
+    assert!(store.delete("acc_bg", "resp_bg2").await.unwrap());
+    assert!(
+        store
+            .events("acc_bg", "resp_bg2", 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .marker("acc_bg", "resp_bg2", Marker::Cancel)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.purge_account("acc_bg").await.unwrap(), 0);
 }
 
 #[tokio::test]

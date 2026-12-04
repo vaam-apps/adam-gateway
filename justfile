@@ -33,3 +33,7 @@ services-up:
 # Stop the test servers.
 services-down:
     tools/ci/services.sh down
+
+# OpenAI's Python and JavaScript SDKs against the gateway (needs python3 and node 22); `just conformance python` runs one.
+conformance *args:
+    tools/ci/conformance.sh {{args}}

@@ -695,6 +695,7 @@ async fn previous_response_id_passes_through_to_the_provider_that_holds_it_and_i
         instructions: Some("old".to_owned()),
         model: "m-json".to_owned(),
         provider: "another".to_owned(),
+        background: false,
     };
     store
         .put(
@@ -917,6 +918,7 @@ async fn limits_and_the_budget_do_not_apply_to_a_read() {
         instructions: None,
         model: "m-json".to_owned(),
         provider: "stub".to_owned(),
+        background: false,
     };
     store.put("acc_a", "resp_b", &record, &[]).await.unwrap();
     let harness = start(Options {
@@ -993,6 +995,7 @@ async fn the_memory_store_purges_only_one_accounts_keys() {
         instructions: None,
         model: "m".to_owned(),
         provider: "p".to_owned(),
+        background: false,
     };
     for account in ["acc_a", "acc_a:b", "acc_c"] {
         store.put(account, "resp_1", &record, &[]).await.unwrap();
@@ -1024,6 +1027,7 @@ async fn a_stored_response_ends_with_the_retention() {
         instructions: None,
         model: "m".to_owned(),
         provider: "p".to_owned(),
+        background: false,
     };
     store.put("acc_a", "resp_1", &record, &[]).await.unwrap();
     assert!(store.get("acc_a", "resp_1").await.unwrap().is_some());
@@ -1064,6 +1068,7 @@ async fn previous_response_id_is_emulated_on_an_anthropic_and_a_gemini_upstream(
             instructions: None,
             model: "m-json".to_owned(),
             provider: "stub".to_owned(),
+            background: false,
         };
         store
             .put(

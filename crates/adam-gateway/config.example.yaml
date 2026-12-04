@@ -151,6 +151,11 @@ catalog:
 #       keyPrefix: "gw:responses:"      # the default
 #       timeoutMs: 150
 #   retention: 30d
+#   # Background responses (`background: true`, needs the store). Every key is optional; these are the defaults.
+#   background:
+#     maxRunning: 64      # tasks at once on one replica; above it a create is 429 `background_capacity` (1 to 10000)
+#     staleAfter: 30s     # a heartbeat older than this reads as `failed`, `server_error` (3s to 1h)
+#     maxEvents: 5000     # first events kept per response, plus the final one (10 to 1000000)
 #
 # `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key of one account and prints how many went.
 

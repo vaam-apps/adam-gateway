@@ -61,6 +61,8 @@ pub struct Gateway {
     /// Where the Responses API's state lives (`responses.store`), when the file names one. Without it, retrieve, delete and
     /// input items answer 501 and a create keeps nothing (ADR-AG-0001).
     pub responses: Option<Arc<dyn crate::store::ResponseStore>>,
+    /// The background responses this replica runs (`responses.background`, ADR-AG-0001).
+    pub background: crate::background::Background,
     /// The balance check.
     pub budget: BudgetGate,
     /// Where usage events go.
@@ -151,6 +153,10 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
         .route(
             "/responses/{response_id}",
             get(crate::responses::retrieve).delete(crate::responses::delete),
+        )
+        .route(
+            "/responses/{response_id}/cancel",
+            post(crate::background::cancel),
         )
         .route(
             "/responses/{response_id}/input_items",
@@ -423,6 +429,8 @@ pub(crate) async fn admit(
                 |stored| {
                     stateful == Stateful::Yes
                         && provider.keeps_responses()
+                        // A background response has the gateway's own id: the upstream never saw it.
+                        && !stored.background
                         && stored.provider == entry.provider
                 },
             )
@@ -460,6 +468,16 @@ impl Admitted {
     /// The Responses request as it stands after the front steps (its `model` still the caller's).
     pub(crate) fn request(&self) -> &Value {
         &self.request
+    }
+
+    /// The same, to change before the provider call.
+    pub(crate) fn request_mut(&mut self) -> &mut Value {
+        &mut self.request
+    }
+
+    /// What the response store keeps of the answer; the caller of this takes over writing it.
+    pub(crate) fn take_keep(&mut self) -> Option<crate::responses::Keep> {
+        self.keep.take()
     }
 }
 
@@ -577,10 +595,21 @@ async fn proxy(
     // `Accept: application/cbor-seq` wins over the body (the owner, 2026-11-30): a caller that asks for
     // the compact stream gets it, so the call goes upstream streamed whatever `stream` says.
     let compact = wants_compact(headers);
+    // A background create (ADR-AG-0001, decision 7) takes its place on this replica before anything else is asked.
+    let background = crate::background::asks_for(&body);
+    let mut permit = None;
     let admitted = admit(gateway, headers, signed, Stateful::Yes, || {
-        parse_expanded(&body)
+        let request = parse_expanded(&body)?;
+        if background {
+            permit = Some(crate::background::admit(gateway, &request)?);
+        }
+        Ok(request)
     })
     .await?;
+    if let Some(permit) = permit {
+        let response = crate::background::start(gateway, headers, admitted, permit, obs).await?;
+        return Ok(response);
+    }
     let (answer, entry) = dispatch(
         gateway,
         headers,

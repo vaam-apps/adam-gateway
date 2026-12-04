@@ -89,10 +89,29 @@ jobs:
           version: ${{ env.HELM_VERSION }}
       - run: tools/ci/chart.sh
 
+  conformance:
+    name: OpenAI SDK conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+      - run: tools/ci/conformance.sh
+
   image:
     name: image
     # Nothing is pushed until every gate has passed.
-    needs: [rust, deny, chart]
+    needs: [rust, deny, chart, conformance]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

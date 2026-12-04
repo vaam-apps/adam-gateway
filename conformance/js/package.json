@@ -1,0 +1,11 @@
+{
+  "name": "adam-gateway-conformance-js",
+  "private": true,
+  "description": "OpenAI's JavaScript SDK against the gateway's Responses API (docs/conformance.md). Exact versions: a new SDK release is a pull request that changes these lines.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "openai": "7.68.0",
+    "ws": "8.21.0"
+  }
+}

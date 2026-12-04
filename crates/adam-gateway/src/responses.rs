@@ -76,6 +76,7 @@ impl Keep {
             instructions: self.instructions,
             model: self.model,
             provider: self.provider,
+            background: false,
         };
         if self
             .store
@@ -251,7 +252,7 @@ fn param<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 /// The caller and the store of a read: `401` without a caller, then `501` without a store.
-async fn reader(
+pub(crate) async fn reader(
     gateway: &Arc<Gateway>,
     headers: &HeaderMap,
     signed: Option<Extension<SignedCall>>,
@@ -270,7 +271,8 @@ fn unavailable(gateway: &Gateway, operation: &'static str) -> GatewayError {
 }
 
 /// `GET {openai}/responses/{response_id}`: the stored object. `include[]` and `include_obfuscation` are accepted and
-/// ignored. `stream=true` is a later story.
+/// ignored. `stream=true` replays and follows the event log of a background response, from `starting_after` (ADR-AG-0001,
+/// decision 7); any other response answers 400 `stream_not_supported`.
 pub(crate) async fn retrieve(
     State(gateway): State<Arc<Gateway>>,
     signed: Option<Extension<SignedCall>>,
@@ -279,7 +281,7 @@ pub(crate) async fn retrieve(
     RawQuery(query): RawQuery,
 ) -> Response {
     match retrieve_inner(&gateway, &headers, signed, &id, query.as_deref()).await {
-        Ok(response) => Json(response).into_response(),
+        Ok(response) => response,
         Err(error) => error.into_response(),
     }
 }
@@ -290,28 +292,55 @@ async fn retrieve_inner(
     signed: Option<Extension<SignedCall>>,
     id: &str,
     query: Option<&str>,
-) -> Result<Value, GatewayError> {
+) -> Result<Response, GatewayError> {
     let (caller, store) = reader(gateway, headers, signed).await?;
     let pairs = query_pairs(query);
-    match param(&pairs, "stream") {
-        None | Some("false") => {}
-        Some("true") => return Err(GatewayError::StreamNotSupported),
+    let stream = match param(&pairs, "stream") {
+        None | Some("false") => false,
+        Some("true") => true,
         Some(_) => {
             return Err(GatewayError::InvalidQuery {
                 param: "stream",
                 expected: "`true` or `false`",
             });
         }
-    }
+    };
+    let from = match param(&pairs, "starting_after") {
+        None => 0,
+        Some(text) => text
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or(GatewayError::InvalidQuery {
+                param: "starting_after",
+                expected: "a whole number, the sequence number of the last event already seen",
+            })?,
+    };
     if !valid_response_id(id) {
         return Err(GatewayError::ResponseNotFound(id.to_owned()));
     }
-    store
+    let stored = store
         .get(&caller.account_id, id)
         .await
         .map_err(|_| unavailable(gateway, "get"))?
-        .map(|stored| stored.response)
-        .ok_or_else(|| GatewayError::ResponseNotFound(id.to_owned()))
+        .ok_or_else(|| GatewayError::ResponseNotFound(id.to_owned()))?;
+    let settings = gateway.background.settings();
+    let stored =
+        crate::background::current(store.as_ref(), settings, &caller.account_id, id, stored).await;
+    if !stream {
+        return Ok(Json(stored.response).into_response());
+    }
+    if !stored.background {
+        return Err(GatewayError::StreamNotSupported);
+    }
+    Ok(crate::background::follow(
+        store,
+        gateway.telemetry.clone(),
+        settings,
+        caller.account_id,
+        id.to_owned(),
+        from,
+    ))
 }
 
 /// `DELETE {openai}/responses/{response_id}`: the stored response and its input items go, then (best effort, from a task of

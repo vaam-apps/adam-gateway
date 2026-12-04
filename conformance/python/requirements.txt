@@ -1,0 +1,4 @@
+# Exact versions: a new SDK release is a pull request that changes these lines (docs/conformance.md).
+# openai 3.62.2 was published to PyPI on 2026-12-02. websockets is what `client.responses.connect()` needs.
+openai==3.62.2
+websockets==17.4
