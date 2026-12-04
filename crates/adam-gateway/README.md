@@ -112,7 +112,7 @@ With `budget.treasury.debit` the gateway takes the balance down: after each mete
 
 ## Background responses
 
-`background: true` (needs `responses.store`) answers at once with a `queued` response. The gateway runs the call itself, on any upstream, and keeps its events. `GET /openai/v1/responses/{id}` returns the state. With `?stream=true&starting_after=N` it replays and follows the events as SSE. `POST /openai/v1/responses/{id}/cancel` stops the call. Settings: `responses.background` (`maxRunning` 64, `staleAfter` 30s, `maxEvents` 5000). Over `maxRunning`: `429` `background_capacity`. Details: [background responses](../../docs/background.md).
+`background: true` (needs `responses.store`) answers at once with a `queued` response. The gateway runs the call itself, on any upstream, and keeps its events. `GET /openai/v1/responses/{id}` returns the state. With `?stream=true&starting_after=N` it replays and follows the events as SSE. `POST /openai/v1/responses/{id}/cancel` stops the call. Settings: `responses.background` (`maxRunning` 64, `staleAfter` 30s, `maxEvents` 5000, `drainOnStop` 5s). Over `maxRunning`: `429` `background_capacity`. Details: [background responses](../../docs/background.md).
 
 ## The adapter matrix
 

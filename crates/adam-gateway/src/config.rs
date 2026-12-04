@@ -23,7 +23,7 @@
 //! responses:                           # off when absent: the stateful endpoints answer 501 (ADR-AG-0001)
 //!   store: { redis: { url: { file: /secrets/responses-redis/url } } }   # or `memory: {}` for one local process
 //!   retention: 30d                     # the TTL of every key (default 30d)
-//!   background: { maxRunning: 64, staleAfter: 30s, maxEvents: 5000 }   # the defaults
+//!   background: { maxRunning: 64, staleAfter: 30s, maxEvents: 5000, drainOnStop: 5s }   # the defaults
 //! usage: { sink: otel }
 //! telemetry:
 //!   otlpEndpoint: http://otel-collector:4318
@@ -127,6 +127,10 @@ pub struct BackgroundSection {
     /// The most events one response keeps in its event log, 10 to 1000000 (default 5000). The terminal event is always
     /// kept on top of them.
     pub max_events: Option<usize>,
+    /// On a stop, how long the running background responses get to end before they are stopped and written `failed`. A
+    /// whole number and a unit (`ms`, `s`, `m`, `h`), from 0s to 10m (default `5s`). With `budget.debit.flushSecs`, it
+    /// has to fit in the pod's termination grace period.
+    pub drain_on_stop: Option<String>,
 }
 
 impl BackgroundSection {
@@ -151,6 +155,14 @@ impl BackgroundSection {
                 ));
             }
         }
+        if let Some(text) = &self.drain_on_stop
+            && !parse_duration(text).is_some_and(|d| d <= Duration::from_secs(10 * 60))
+        {
+            errors.push(FileError::rule(
+                "responses.background.drainOnStop",
+                "expected a whole number and a unit (ms, s, m, h) from 0s to 10m, such as `5s`",
+            ));
+        }
         if let Some(n) = self.max_events
             && !(10..=1_000_000).contains(&n)
         {
@@ -173,6 +185,11 @@ impl BackgroundSection {
                 .and_then(parse_duration)
                 .unwrap_or(defaults.stale_after),
             max_events: self.max_events.unwrap_or(defaults.max_events),
+            drain_on_stop: self
+                .drain_on_stop
+                .as_deref()
+                .and_then(parse_duration)
+                .unwrap_or(defaults.drain_on_stop),
         }
     }
 }

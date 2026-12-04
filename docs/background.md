@@ -17,6 +17,10 @@ reads it, follows it as a stream, or cancels it. It needs `responses.store`. Wit
   - A response that already finished is returned unchanged.
   - A response that is not a background one is `400` `not_background`.
   - Another account's id is `404` `response_not_found`, as for every read.
+- **A stop.** When a replica stops (a rollout, a scale-down), it first stops taking calls. Then it gives the running tasks
+  `responses.background.drainOnStop` to end. It stops the ones still running as a cancel does: it drops the upstream stream, so the
+  tokens used so far are metered, and writes `failed` with `error.code` `server_error` at once. Then the debits are flushed. Keep
+  `drainOnStop` plus `budget.debit.flushSecs` under the pod's termination grace period (30 seconds unless the chart sets one).
 - **A task that died.** The task writes a heartbeat every second. A reader that finds a heartbeat older than
   `responses.background.staleAfter` sees the response as `failed` with `error.code` `server_error`, and writes that state, so the answer
   does not change after that.
@@ -39,8 +43,10 @@ final event.
 |---|---|---|---|
 | `maxRunning` | `64` | 1 to 10000 | Tasks at once on one replica. |
 | `staleAfter` | `30s` | 3s to 1h | The age of a heartbeat after which the response reads as `failed`. |
+| `drainOnStop` | `5s` | 0s to 10m | On a stop, how long running tasks get to end before they are stopped and written `failed`. |
 | `maxEvents` | `5000` | 10 to 1000000 | The first events kept per response, besides the final one. |
 
 ## Limits
 
-The task lives in one process. If that replica stops, its responses fail after `staleAfter` and are not resumed elsewhere.
+The task lives in one process and is not resumed elsewhere. If that replica stops, a response that does not end within `drainOnStop`
+fails at once. If it crashes, its responses fail after `staleAfter`.

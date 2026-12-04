@@ -752,6 +752,8 @@ pub fn entry(id: &str, provider_model: &str, input: &[&str]) -> ModelEntry {
 
 pub struct Harness {
     pub base: String,
+    /// The gateway the server runs, for what `main` does around it (a stop).
+    pub gateway: Arc<Gateway>,
     pub stub: Arc<Stub>,
     pub usage: Arc<MemoryUsageSink>,
     pub pipelines: Pipelines,
@@ -951,15 +953,17 @@ pub async fn start(options: Options) -> Harness {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let served = Arc::clone(&gateway);
     let app = match options.catalog {
         Some(catalog) => {
-            router_under(&options.base_path, &options.surfaces, gateway).merge(catalog.router())
+            router_under(&options.base_path, &options.surfaces, served).merge(catalog.router())
         }
-        None => router_under(&options.base_path, &options.surfaces, gateway),
+        None => router_under(&options.base_path, &options.surfaces, served),
     };
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Harness {
         base,
+        gateway,
         stub,
         usage,
         pipelines,

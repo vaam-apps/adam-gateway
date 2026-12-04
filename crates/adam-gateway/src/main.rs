@@ -214,6 +214,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         websocket: config.websocket,
         background: adam_gateway::background::Background::new(config.background),
     });
+    let stopping = Arc::clone(&gateway);
     let catalog = config.catalog.clone();
     let base_path = config.base_path.clone();
     let surfaces = config.surfaces.clone();
@@ -226,7 +227,9 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     )
     .await
     .context("serving");
-    // The server has stopped taking calls: give the debits still queued a bounded time to reach adam-treasury.
+    // The server has stopped taking calls. Background responses still running end or are stopped first, so their debits
+    // are queued; then the debits still queued get a bounded time to reach adam-treasury.
+    stopping.background.stop().await;
     if let Some(queue) = debit {
         queue.flush().await;
     }
