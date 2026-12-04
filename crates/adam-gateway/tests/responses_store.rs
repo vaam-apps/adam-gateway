@@ -187,14 +187,25 @@ async fn a_chat_completions_upstream_is_stored_for_a_json_and_a_streamed_answer(
     let answer: Value = create(
         &harness,
         "acc_a",
-        &json!({"model": "m-json", "input": "hi"}),
+        &json!({"model": "m-json", "input": "hi", "instructions": "be brief", "temperature": 0.2,
+            "metadata": {"k": "v"}}),
     )
     .await
     .json()
     .await
     .unwrap();
     let id = answer["id"].as_str().unwrap().to_owned();
-    // The adapter keeps the id the provider's answer carries.
+    // The adapter gives the answer an id of its own (ADR-AG-0001, decision 5), never the provider's `chatcmpl-…`.
+    assert_gateway_id(&id);
+    // The answer repeats the create's settings, and OpenAI's defaults for the rest, as a Responses upstream does.
+    assert_eq!(answer["instructions"], "be brief");
+    assert_eq!(answer["temperature"], 0.2);
+    assert_eq!(answer["metadata"], json!({"k": "v"}));
+    assert_eq!(answer["tools"], json!([]));
+    assert_eq!(answer["tool_choice"], "auto");
+    assert_eq!(answer["parallel_tool_calls"], true);
+    assert_eq!(answer["error"], Value::Null);
+    assert!(answer["created_at"].as_u64().unwrap() > 1_700_000_000);
     assert_eq!(stored(&harness, "acc_a", &id).await, answer);
 
     harness.stub.gate.notify_one();
@@ -216,8 +227,23 @@ async fn a_chat_completions_upstream_is_stored_for_a_json_and_a_streamed_answer(
         .find_map(|l| l.strip_prefix("data: "))
         .unwrap();
     let event: Value = serde_json::from_str(data).unwrap();
-    let id = event["response"]["id"].as_str().unwrap();
-    assert_eq!(stored(&harness, "acc_a", id).await, event["response"]);
+    let second = event["response"]["id"].as_str().unwrap();
+    assert_gateway_id(second);
+    // Two answers are two responses: neither overwrites the other in the store.
+    assert_ne!(second, id);
+    assert_eq!(stored(&harness, "acc_a", second).await, event["response"]);
+    assert_eq!(stored(&harness, "acc_a", &id).await, answer);
+}
+
+/// `resp_` and a simple UUID: the gateway's own id.
+fn assert_gateway_id(id: &str) {
+    let hex = id
+        .strip_prefix("resp_")
+        .unwrap_or_else(|| panic!("{id} is not a resp_ id"));
+    assert!(
+        hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{id} is not resp_ and a simple UUID"
+    );
 }
 
 #[tokio::test]

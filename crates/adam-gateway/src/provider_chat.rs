@@ -14,7 +14,7 @@ use axum::http::HeaderValue;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt as _};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::chat::{ChatDecoder, ChatFlavour, ResponsesRenderer, to_chat_request};
 use crate::event::{Chunk, WireDecoder};
@@ -89,11 +89,11 @@ struct Translation<D> {
 }
 
 impl<D: WireDecoder> Translation<D> {
-    fn new(decoder: D, model: &str) -> Self {
+    fn new(decoder: D, model: &str, request: &Map<String, Value>) -> Self {
         Self {
             reader: SseReader::new(),
             decoder,
-            renderer: ResponsesRenderer::new(model),
+            renderer: ResponsesRenderer::new(model).echoing(request),
         }
     }
 
@@ -116,10 +116,11 @@ impl<D: WireDecoder> Translation<D> {
 }
 
 /// A provider's SSE bytes as gateway chunks, through that wire's decoder. A stream that ends before its answer
-/// did was cut.
+/// did was cut. `request` is the create, whose settings the answer repeats.
 pub fn translated_chunks<D, S>(
     bytes: S,
     model: String,
+    request: Map<String, Value>,
     decoder: D,
 ) -> impl Stream<Item = Result<Chunk, ProviderError>> + Send
 where
@@ -128,7 +129,7 @@ where
 {
     let mut bytes = bytes;
     async_stream::stream! {
-        let mut translation = Translation::new(decoder, &model);
+        let mut translation = Translation::new(decoder, &model, &request);
         while let Some(item) = bytes.next().await {
             match item {
                 Ok(raw) => {
@@ -158,6 +159,7 @@ where
 pub async fn collect_response<D, S>(
     bytes: S,
     model: &str,
+    request: &Map<String, Value>,
     decoder: D,
 ) -> Result<Value, ProviderError>
 where
@@ -165,7 +167,7 @@ where
     S: Stream<Item = Result<Bytes, ProviderError>> + Send + Unpin + 'static,
 {
     let mut bytes = bytes;
-    let mut translation = Translation::new(decoder, model);
+    let mut translation = Translation::new(decoder, model, request);
     while let Some(item) = bytes.next().await {
         translation.feed(&item?);
     }
@@ -249,11 +251,11 @@ impl ModelProvider for ChatCompletions {
                 content_type: Some("text/event-stream".to_owned()),
                 transport: UpstreamTransport::Sse,
                 body: UpstreamBody::Stream(
-                    translated_chunks(bytes, model, ChatDecoder::new()).boxed(),
+                    translated_chunks(bytes, model, body, ChatDecoder::new()).boxed(),
                 ),
             })
         } else {
-            let whole = collect_response(bytes, &model, ChatDecoder::new()).await?;
+            let whole = collect_response(bytes, &model, &body, ChatDecoder::new()).await?;
             Ok(UpstreamResponse {
                 status,
                 content_type: Some("application/json".to_owned()),
