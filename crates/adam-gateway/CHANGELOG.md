@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.5.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.5.0...adam-gateway-v4.5.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **background:** on a stop, drain then fail and meter running background responses ([#46](https://github.com/vaam-apps/adam-gateway/issues/46)) ([7888264](https://github.com/vaam-apps/adam-gateway/commit/78882640fe0225b0bbc221877d7e2b163e5932b0))
+* **background:** past the event cap, drop only deltas ([#44](https://github.com/vaam-apps/adam-gateway/issues/44)) ([635f287](https://github.com/vaam-apps/adam-gateway/commit/635f287bf58f29be48266cdd443e686dbf1326cb))
+* **responses:** give translated answers a resp_ id and the create's settings ([#43](https://github.com/vaam-apps/adam-gateway/issues/43)) ([3ec0640](https://github.com/vaam-apps/adam-gateway/commit/3ec06408873fde72e2173b067232061a50cb521b))
+
 ## [4.5.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.4.0...adam-gateway-v4.5.0) (2026-12-04)
 
 
