@@ -113,13 +113,18 @@
       "type": "string"
     },
     {
+      "key": "issuer",
+      "value": "https://idp.another.camer.digital",
+      "type": "string"
+    },
+    {
       "key": "authUrl",
-      "value": "https://api.another.camer.digital/authorize",
+      "value": "https://idp.another.camer.digital/authorize",
       "type": "string"
     },
     {
       "key": "tokenUrl",
-      "value": "https://api.another.camer.digital/token",
+      "value": "https://idp.another.camer.digital/token",
       "type": "string"
     },
     {
@@ -141,7 +146,7 @@
   "item": [
     {
       "name": "1 Public (no token)",
-      "description": "Proves the sign-in endpoints are discoverable on the API host and the model lists are public. No request here sends a token.",
+      "description": "Proves the sign-in endpoints are discoverable on the identity provider's own host (`issuer`) and the model lists are public on the API host (`baseUrl`). No request here sends a token.",
       "item": [
         {
           "name": "OpenID discovery",
@@ -154,10 +159,10 @@
                   "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
                   "pm.test(\"body is JSON\", () => pm.response.to.be.json);",
                   "const d = pm.response.json();",
-                  "const base = pm.collectionVariables.get(\"baseUrl\") || pm.environment.get(\"baseUrl\");",
-                  "pm.test(\"issuer is the API host\", () => pm.expect(d.issuer).to.eql(base));",
-                  "pm.test(\"authorization_endpoint is on the API host\", () => pm.expect(d.authorization_endpoint).to.eql(base + \"/authorize\"));",
-                  "pm.test(\"token_endpoint is on the API host\", () => pm.expect(d.token_endpoint).to.eql(base + \"/token\"));",
+                  "const base = pm.collectionVariables.get(\"issuer\") || pm.environment.get(\"issuer\");",
+                  "pm.test(\"issuer is the identity provider's host\", () => pm.expect(d.issuer).to.eql(base));",
+                  "pm.test(\"authorization_endpoint is on the identity provider's host\", () => pm.expect(d.authorization_endpoint).to.eql(base + \"/authorize\"));",
+                  "pm.test(\"token_endpoint is on the identity provider's host\", () => pm.expect(d.token_endpoint).to.eql(base + \"/token\"));",
                   "pm.test(\"PKCE S256 is offered\", () => pm.expect(d.code_challenge_methods_supported).to.include(\"S256\"));",
                   "pm.test(\"authorization_code and refresh_token are offered\", () => pm.expect(d.grant_types_supported).to.include.members([\"authorization_code\", \"refresh_token\"]));",
                   "pm.test(\"offline_access is a supported scope\", () => pm.expect(d.scopes_supported).to.include(\"offline_access\"));",
@@ -170,9 +175,9 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/.well-known/openid-configuration",
+              "raw": "{{issuer}}/.well-known/openid-configuration",
               "host": [
-                "{{baseUrl}}"
+                "{{issuer}}"
               ],
               "path": [
                 ".well-known",
@@ -207,9 +212,9 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/.well-known/jwks.json",
+              "raw": "{{issuer}}/.well-known/jwks.json",
               "host": [
-                "{{baseUrl}}"
+                "{{issuer}}"
               ],
               "path": [
                 ".well-known",

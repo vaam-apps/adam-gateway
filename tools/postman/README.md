@@ -27,7 +27,8 @@ What is set, and what the server accepts:
 
 | Setting | Value |
 |---|---|
-| Auth URL | `{{authUrl}}`, the `authorization_endpoint` of `/.well-known/openid-configuration` on the API host, with `?audience=gateway` |
+| Issuer | `{{issuer}}`, `https://idp.another.camer.digital`: the identity provider's own host, not the API host |
+| Auth URL | `{{authUrl}}`, the `authorization_endpoint` of `/.well-known/openid-configuration` on the issuer, with `?audience=gateway` |
 | Access token URL | `{{tokenUrl}}`, the `token_endpoint` of the same document |
 | Client ID | `another-postman` (public; leave the client secret empty) |
 | Scope | `offline_access` |
@@ -57,7 +58,7 @@ npx newman run adam-gateway.postman_collection.json -e production.postman_enviro
 
 | Folder | Token | Proves |
 |---|---|---|
-| 1 Public | none | Discovery names the authorization and token endpoints on the API host and offers PKCE `S256`, `authorization_code`, `refresh_token` and `offline_access`. The JWKS has an Ed25519 key. Both model lists and a model by id answer without a token |
+| 1 Public | none | Discovery, read on the issuer's host, names the authorization and token endpoints there and offers PKCE `S256`, `authorization_code`, `refresh_token` and `offline_access`. The JWKS has an Ed25519 key. Both model lists and a model by id answer without a token |
 | 2 OpenAI Responses | yes | `POST /openai/v1/responses` as JSON, as SSE (starts with `response.created`, ends with `response.completed`, carries usage) and as the compact CBOR stream (`Accept: application/cbor-seq`, header `Another-Stream: llm/1`; the body is binary and only its size is checked) |
 | 3 Anthropic Messages | yes | `POST /anthropic/v1/messages`, whole and streamed, on the same bearer token and no `x-api-key` |
 | 4 Reasoning | yes | The same on `qwen3-4b-thinking`, which always thinks. The Messages call asks for thinking explicitly. The tests do not require a reasoning count, because that model's server does not report one |
