@@ -38,34 +38,34 @@ identity:
   #     maxAgeSecs: 86400                       # the oldest envelope accepted (default 24 h); older is 403 prompt_expired
   #     anyAgentWorkloads: [orchestrator]      # workloads that may carry any agent's envelope; any other must be the binding's agent
 
-# enforce (the default): before each model call the gateway asks openbilling's `getAllowed` whether the caller's
+# enforce (the default): before each model call the gateway asks adam-treasury's `getAllowed` whether the caller's
 # account may spend (ADR-0058, slice 3). Refused (no credit, past the debt limit, past a member cap) is a 402; no answer
 # within `timeoutMs`, an error, or an answer that is not a verdict is a 503 `budget_unavailable`: a call is never let
-# through unmetered, and no verdict is cached. Without `openbilling` there is no source and every call is that 503.
+# through unmetered, and no verdict is cached. Without `adam-treasury` there is no source and every call is that 503.
 # There is no shadow mode: a file that asks for it does not load. `off` does not ask; it is for a developer's machine
 # and is never set in a deployment.
 #
 # The owner and the member asked about are the caller's account id (`x-account-id`), the id the usage event names. It is
-# forwarded as openbilling's two headers, `x-account-id` and `x-edge-sub`; no currency is sent, openbilling chooses it.
-# openbilling runs in its headers mode (`auth.mode: headers`): the gateway holds no token or key for it, and the
+# forwarded as adam-treasury's two headers, `x-account-id` and `x-edge-sub`; no currency is sent, adam-treasury chooses it.
+# adam-treasury runs in its headers mode (`auth.mode: headers`): the gateway holds no token or key for it, and the
 # deployment's NetworkPolicy is what admits the gateway.
 budget:
   mode: enforce
-  openbilling:
-    url: http://openbilling.billing.svc.cluster.local:8080
+  treasury:
+    url: http://adam-treasury.billing.svc.cluster.local:8080
     timeoutMs: 2000
     # The debit (ADR-0058, amended on 2026-12-03). Absent: nothing moves a balance down. Present: after each metered
-    # answer, off the answer's path, the gateway hands the same openbilling the call's tokens (`recordRawUsage`:
+    # answer, off the answer's path, the gateway hands the same adam-treasury the call's tokens (`recordRawUsage`:
     # `tokens.input`, `tokens.cached`, `tokens.output`, dimension `model`), once by the call's event id, for the account
-    # that pays (on the signed-agent path the person who signed the prompt). openbilling rates them by its price book and
-    # charges the account in the currency it chooses. An unreachable openbilling is retried with backoff for as long as it
+    # that pays (on the signed-agent path the person who signed the prompt). adam-treasury rates them by its price book and
+    # charges the account in the currency it chooses. An unreachable adam-treasury is retried with backoff for as long as it
     # takes; a refusal that retrying does not change (an unpriced model) is logged, counted and dropped; a full queue
     # drops new debits, counted in `llm_debit_total{outcome="dropped"}`. Every key is optional; a dropped debit is still
     # in the usage log.
     debit:
       enabled: true              # false turns it off with the section kept
       queueCapacity: 10000       # debits waiting (1 to 1000000)
-      concurrency: 4             # calls to openbilling at once (1 to 64)
+      concurrency: 4             # calls to adam-treasury at once (1 to 64)
       initialBackoffMs: 500      # the first wait before a resend (50 to 60000)
       maxBackoffMs: 60000        # the longest wait (up to 600000)
       flushSecs: 20              # how long a stop waits for the queue to empty (0 to 120)

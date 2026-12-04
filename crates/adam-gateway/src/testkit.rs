@@ -64,16 +64,16 @@ impl BudgetSource for FixedBudget {
     }
 }
 
-/// What [`FakeOpenBilling`] answers to `getAllowed`.
+/// What [`FakeTreasury`] answers to `getAllowed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AllowedScript {
     /// `allowed: true`.
     Allowed,
     /// `allowed: false`, refused by this check (`balance`, `debt_limit`, `member_cap`).
     Refused(&'static str),
-    /// This HTTP status, with openbilling's error shape.
+    /// This HTTP status, with adam-treasury's error shape.
     Status(u16),
-    /// openbilling's refusal of an owner with no account to choose a currency from: a 422 `unknown_account`.
+    /// adam-treasury's refusal of an owner with no account to choose a currency from: a 422 `unknown_account`.
     NoAccount,
     /// This body, as it is, with a 200: an answer that does not read as a verdict.
     Raw(&'static str),
@@ -86,25 +86,25 @@ pub enum AllowedScript {
 pub struct AllowedRequest {
     /// The `Authorization` header.
     pub authorization: Option<String>,
-    /// The `x-account-id` header: the owner, to a headers-mode openbilling.
+    /// The `x-account-id` header: the owner, to a headers-mode adam-treasury.
     pub account_id: Option<String>,
-    /// The `x-edge-sub` header: the person acting, to a headers-mode openbilling.
+    /// The `x-edge-sub` header: the person acting, to a headers-mode adam-treasury.
     pub edge_sub: Option<String>,
     /// The JSON body.
     pub body: serde_json::Value,
 }
 
-/// A stand-in of openbilling's HTTP surface for the balance check: `POST /v1/$procs/getAllowed` answered as scripted, in the
-/// shape of openbilling's `AllowedRow` (openbilling-sdk 0.12.0's schema; amounts are decimal strings). It applies no rule
+/// A stand-in of adam-treasury's HTTP surface for the balance check: `POST /v1/$procs/getAllowed` answered as scripted, in the
+/// shape of adam-treasury's `AllowedRow` (openbilling-sdk 0.12.0's schema; amounts are decimal strings). It applies no rule
 /// and checks no header. Any other path is a 404.
-pub struct FakeOpenBilling {
+pub struct FakeTreasury {
     /// Its root URL, for `adam_billing::Settings::new`.
     pub url: String,
     script: std::sync::Arc<Mutex<AllowedScript>>,
     seen: std::sync::Arc<Mutex<Vec<AllowedRequest>>>,
 }
 
-impl FakeOpenBilling {
+impl FakeTreasury {
     /// Serve on a loopback port, answering `script`.
     ///
     /// # Panics

@@ -82,7 +82,7 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     // The model gateway's provider id (ADR-0058): the name a provider has in the gateway's configuration file (`deepinfra`,
     // `openai`), never a URL, a key or a model's answer.
     "provider",
-    // The gateway's balance check against openbilling (ADR-0058 slice 3): `check` is openbilling's fixed refusal word
+    // The gateway's balance check against adam-treasury (ADR-0058 slice 3): `check` is adam-treasury's fixed refusal word
     // (`balance`, `debt_limit`, `member_cap`, `unknown_account`), `class` the client's error class word, `timeout_ms`
     // the configured limit. None is an amount, an id or anything a caller sent.
     "check",
@@ -108,10 +108,10 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     // A signing key's `kid` and the active one (the identity provider, ADR-0059): public labels from the configuration file.
     "kid",
     "active",
-    // The name of the rule openbilling refused a call by (`unknown_currency`): a fixed word of `[a-z0-9_]`, at most 40
+    // The name of the rule adam-treasury refused a call by (`unknown_currency`): a fixed word of `[a-z0-9_]`, at most 40
     // characters, cut from the start of its message by `adam_billing::rule_of`; the rest of the text is never logged (ADR-0063).
     "rule",
-    // The model gateway's balance check against openbilling (ADR-0058 slice 3): `check` is the fixed word openbilling refused
+    // The model gateway's balance check against adam-treasury (ADR-0058 slice 3): `check` is the fixed word adam-treasury refused
     // a spend by (`balance`, `debt_limit`, `member_cap`, `unknown_account`), never an amount or an id; `class` is the word of
     // an error class (`adam_billing`'s `ErrorClass::word`); `timeout_ms` is the configured timeout, a number.
     "check",

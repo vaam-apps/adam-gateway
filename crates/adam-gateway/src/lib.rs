@@ -5,8 +5,8 @@
 //! SSE or WebSocket, [`provider`], [`provider_ws`]), Chat Completions for the OpenAI-compatible providers ([`provider_chat`]),
 //! Anthropic Messages ([`provider_anthropic`]) and Gemini ([`provider_gemini`]). It serves the rich model list, reads each
 //! call's token usage, cache writes included, and emits the usage facts; it prices nothing (the OpenTelemetry Collector
-//! does). The balance check asks openbilling's `getAllowed` ([`budget_openbilling`]) when the file names openbilling; without
-//! it an enforced budget answers 503 `budget_unavailable`. With `budget.openbilling.debit` it also hands openbilling each metered
+//! does). The balance check asks adam-treasury's `getAllowed` ([`budget_treasury`]) when the file names adam-treasury; without
+//! it an enforced budget answers 503 `budget_unavailable`. With `budget.treasury.debit` it also hands adam-treasury each metered
 //! call's tokens after the answer ([`debit`]), so the balance goes down.
 //!
 //! The ports, one module each, each with its first adapter and a fake in [`testkit`]:
@@ -16,21 +16,21 @@
 //! | `ModelProvider` | [`provider`] | `OpenAiCompatible`, a bearer key from a mounted file |
 //! | `Catalogue` | [`catalogue`] | `ConfigCatalogue`, from the configuration file |
 //! | `UsageSink` | [`usage`] | `JsonLinesSink`, a file a collector tails |
-//! | `BudgetSource` | [`budget`] | `OpenBillingBudget` ([`budget_openbilling`], openbilling's `getAllowed`); `Unwired` when no source is named |
+//! | `BudgetSource` | [`budget`] | `TreasuryBudget` ([`budget_treasury`], adam-treasury's `getAllowed`); `Unwired` when no source is named |
 //! | `CallerIdentity` | [`identity`] | `TrustedHeaders`, set by the edge verifier |
 //! | `RateStore` | [`limits`] | `RedisStore` of `adam-request-verify`, fixed windows in Redis (`limits`) |
 //! | `ResponseStore` | [`store`] | `RedisResponseStore` (`responses.store.redis`) and `MemoryResponseStore` (ADR-AG-0001) |
 //!
 //! Identity comes from the edge in front (`x-edge-*`), or, with `identity.signedAgents`, from a cloud agent's signed call
 //! that the gateway checks itself with the edge's verifier and bills to the person whose device signed the prompt the call carries
-//! ([`signed_agents`]). The gateway reads no environment variable: everything comes from one YAML file (ADR-0053). It holds no credential for openbilling either:
-//! openbilling runs in its headers mode, and the gateway forwards the caller's edge identity.
+//! ([`signed_agents`]). The gateway reads no environment variable: everything comes from one YAML file (ADR-0053). It holds no credential for adam-treasury either:
+//! adam-treasury runs in its headers mode, and the gateway forwards the caller's edge identity.
 
 pub mod anthropic;
 pub mod api;
 pub mod background;
 pub mod budget;
-pub mod budget_openbilling;
+pub mod budget_treasury;
 pub mod catalogue;
 pub mod chat;
 pub mod compact;

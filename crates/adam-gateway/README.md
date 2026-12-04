@@ -8,7 +8,7 @@ Messages API at `POST /anthropic/v1/messages` and `GET /anthropic/v1/models`, in
 (the Anthropic Messages API). A **legacy** `POST /openai/v1/chat/completions` serves old clients ([docs](../../docs/chat-completions.md)). A streamed answer is SSE
 by default. With `Accept: application/cbor-seq` it is the compact stream of `adam-llm-stream`
 (`Another-Stream: llm/1`). That stream sends the header item at once, the first token at once, then a flush at least every 50 ms. `Accept: application/cbor-seq` wins over the body: a call with no `stream`, or with `stream: false`, gets the compact
-stream too, and goes upstream streamed. The gateway emits one usage record of facts per metered call. It prices nothing itself: the OpenTelemetry Collector prices the record for the usage pages, and openbilling prices the debit ([the debit](DEBIT.md)).
+stream too, and goes upstream streamed. The gateway emits one usage record of facts per metered call. It prices nothing itself: the OpenTelemetry Collector prices the record for the usage pages, and adam-treasury prices the debit ([the debit](DEBIT.md)).
 
 ## Where the surfaces are
 
@@ -38,7 +38,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | `llm_streams_active`, `llm_flush_delay_seconds`, `llm_flush_late_total`, the GenAI metrics and spans; `/healthz`, `/readyz` | The load test of the study; key reload |
 | Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items and `previous_response_id` on any upstream | Conversations (`conversation`) |
 | Per-model rate limits, per account and in total ([rate limits](#rate-limits), off when `limits` is absent) | |
-| The budget gate: `enforce` asks openbilling's `getAllowed` before every metered call: 402 when refused, 503 `budget_unavailable` when it cannot be read ([the balance check](#the-balance-check)) | mTLS to openbilling |
+| The budget gate: `enforce` asks adam-treasury's `getAllowed` before every metered call: 402 when refused, 503 `budget_unavailable` when it cannot be read ([the balance check](#the-balance-check)) | mTLS to adam-treasury |
 
 ## Run it
 
@@ -66,33 +66,33 @@ process warns at start.
 
 ## The balance check
 
-Before every metered call the gateway asks openbilling's `getAllowed` whether the caller may spend (ADR-0058 slice 3, amended 2026-12-02).
-It asks through the repository's openbilling port, [`adam-billing`](../adam-billing).
-openbilling runs in its headers mode (`auth.mode: headers`, openbilling ADR 0016): the gateway holds no token, key or identity-provider client for it.
+Before every metered call the gateway asks adam-treasury's `getAllowed` whether the caller may spend (ADR-0058 slice 3, amended 2026-12-02).
+It asks through the repository's adam-treasury port, [`adam-billing`](../adam-billing).
+adam-treasury runs in its headers mode (`auth.mode: headers`, adam-treasury ADR 0016): the gateway holds no token, key or identity-provider client for it.
 
-| openbilling answers | The call |
+| adam-treasury answers | The call |
 |---|---|
 | `allowed: true` | Goes on to the provider |
 | `allowed: false`, refused by `balance`, `debt_limit` or `member_cap`; or `unknown_account` (the owner has no account) | `402`, `error.code` `budget_exhausted` |
 | A 5xx, no connection, no answer within the timeout, or an answer that is not a verdict | `503`, `error.code` `budget_unavailable` (fail closed, ADR-0004) |
-| Another 4xx, such as 401 or 403 (openbilling is not in its headers mode, or the headers and the arguments differ) | `503` `budget_unavailable`, and an error log line: a deployment fault |
+| Another 4xx, such as 401 or 403 (adam-treasury is not in its headers mode, or the headers and the arguments differ) | `503` `budget_unavailable`, and an error log line: a deployment fault |
 
-- **Who.** The owner and the member are the caller's account id (`x-account-id`), the id the usage record names. The gateway sends it as two headers, `x-account-id` (the owner) and `x-edge-sub` (the person acting), and as the `owner` and `member` arguments. The edge stamps `x-account-id` with the value of `x-edge-sub`, so both carry the same id. openbilling refuses a call whose arguments differ from its headers.
-- **Which currency.** None is sent. openbilling chooses it from the owner's accounts, by the order of its own `currencies` list (openbilling ADR 0017).
-- **How long.** One timeout bounds the check: `budget.openbilling.timeoutMs`, default 2000, from 100 to 10000. Nothing is retried.
+- **Who.** The owner and the member are the caller's account id (`x-account-id`), the id the usage record names. The gateway sends it as two headers, `x-account-id` (the owner) and `x-edge-sub` (the person acting), and as the `owner` and `member` arguments. The edge stamps `x-account-id` with the value of `x-edge-sub`, so both carry the same id. adam-treasury refuses a call whose arguments differ from its headers.
+- **Which currency.** None is sent. adam-treasury chooses it from the owner's accounts, by the order of its own `currencies` list (adam-treasury ADR 0017).
+- **How long.** One timeout bounds the check: `budget.treasury.timeoutMs`, default 2000, from 100 to 10000. Nothing is retried.
 - **No cache.** Every call asks again, so a refusal holds from the next call.
 
-Without `budget.openbilling`, `enforce` has no source and every metered call is a `503`. The process warns at start. `off` loads only with `identity.mode: open`.
+The section was called `budget.openbilling` before the service was renamed adam-treasury. The gateway still reads that key when `budget.treasury` is absent, and refuses a file that sets both. Without `budget.treasury`, `enforce` has no source and every metered call is a `503`. The process warns at start. `off` loads only with `identity.mode: open`.
 
 A deployment adds, in its own configuration repository:
 
-1. `budget.openbilling.url` in the gateway's file: openbilling's in-cluster URL.
-2. openbilling running `auth.mode: headers`, with its default header names `x-account-id` and `x-edge-sub`.
-3. A NetworkPolicy that admits the gateway's pods to openbilling (8080): the gateway's egress and openbilling's ingress.
+1. `budget.treasury.url` in the gateway's file: adam-treasury's in-cluster URL.
+2. adam-treasury running `auth.mode: headers`, with its default header names `x-account-id` and `x-edge-sub`.
+3. A NetworkPolicy that admits the gateway's pods to adam-treasury (8080): the gateway's egress and adam-treasury's ingress.
 
 ## The debit
 
-With `budget.openbilling.debit` the gateway takes the balance down: after each metered answer it hands openbilling the call's tokens (`recordRawUsage`), once, off the answer's path, retried while openbilling is down. ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy and the metrics: [DEBIT.md](DEBIT.md).
+With `budget.treasury.debit` the gateway takes the balance down: after each metered answer it hands adam-treasury the call's tokens (`recordRawUsage`), once, off the answer's path, retried while adam-treasury is down. ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy and the metrics: [DEBIT.md](DEBIT.md).
 
 ## The WebSocket mode
 
@@ -139,7 +139,7 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `Catalogue` | `catalogue` | `ConfigCatalogue` |
 | `UsageSink` | `usage` | `OtelLogSink`, `JsonLinesSink` |
 | `Billing` (`record_usage`) | `debit` | `DebitQueue` and `DebitingSink` over `adam-billing`; `FakeBilling` in tests |
-| `BudgetSource` | `budget`, `budget_openbilling` | `OpenBillingBudget`: openbilling's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
+| `BudgetSource` | `budget`, `budget_treasury` | `TreasuryBudget`: adam-treasury's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
 | `ResponseStore` | `store` | `RedisResponseStore` (the limits' Redis client) and `MemoryResponseStore`; `FailingResponseStore` in `testkit` |
 

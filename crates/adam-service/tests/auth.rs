@@ -332,11 +332,11 @@ async fn a_token_for_several_audiences_passes_each_of_them_and_the_app_s_own_id_
         JwksVerifier::new(config).expect("client builds")
     };
     let bff = for_audience("another-bff");
-    let billing = for_audience("openbilling");
+    let billing = for_audience("adam-treasury");
 
     // A person's access token (ADR-0007): the BFF and the services it forwards to.
     let mut access = TestIssuer::claims("usr_1");
-    access["aud"] = json!(["another-bff", "openbilling"]);
+    access["aud"] = json!(["another-bff", "adam-treasury"]);
     let access = issuer.sign(&access);
     for (name, verifier) in [("the BFF", &bff), ("the billing service", &billing)] {
         let result = verify(verifier, &access).await;

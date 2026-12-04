@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 # Config, telemetry, graceful serve.
 adam-service = { workspace = true }
-# The port to openbilling (ADR-0052): the balance check asks `getAllowed` through it (ADR-0058, slice 3). It brings
+# The port to adam-treasury (ADR-0052): the balance check asks `getAllowed` through it (ADR-0058, slice 3). It brings
 # openbilling-sdk and its generated client.
 adam-billing.workspace = true
 # The signed-agent path (`identity.signedAgents`): the edge's own check of a COSE signature, against the sealed records in
