@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.4.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.3.0...adam-gateway-v4.4.0) (2026-12-04)
+
+
+### Features
+
+* **config:** name the billing section budget.treasury ([#38](https://github.com/vaam-apps/adam-gateway/issues/38)) ([aae1fdf](https://github.com/vaam-apps/adam-gateway/commit/aae1fdf645810357214a3d2c6bb8290d16eefb9a))
+
 ## [4.3.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.2.0...adam-gateway-v4.3.0) (2026-12-04)
 
 
