@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.5.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.4.0...adam-gateway-v4.5.0) (2026-12-04)
+
+
+### Features
+
+* **chart:** ship the Grafana dashboard in the chart ([#41](https://github.com/vaam-apps/adam-gateway/issues/41)) ([e9e6bae](https://github.com/vaam-apps/adam-gateway/commit/e9e6bae2ceb81c9a5bc7a3164bcd52dabd49a62c))
+
 ## [4.4.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.3.0...adam-gateway-v4.4.0) (2026-12-04)
 
 
