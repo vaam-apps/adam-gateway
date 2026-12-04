@@ -89,9 +89,18 @@ pub enum GatewayError {
         /// What is expected.
         expected: &'static str,
     },
-    /// `stream=true` on a retrieve: the replay of a stored stream comes later.
+    /// `stream=true` on a retrieve of a response that is not a background one: it has no event log to replay.
     #[error("streaming a stored response is not supported")]
     StreamNotSupported,
+    /// `background: true` on a gateway with no `responses.store` (ADR-AG-0001, decision 2).
+    #[error("background needs a response store")]
+    BackgroundRequiresStore,
+    /// This replica already runs `responses.background.maxRunning` background responses (ADR-AG-0001, decision 7).
+    #[error("background capacity reached")]
+    BackgroundCapacity,
+    /// A cancel of a response that was not a background one (ADR-AG-0001, decision 8).
+    #[error("not a background response")]
+    NotBackground(String),
     /// The endpoint exists in the contract and is a later slice.
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
@@ -282,7 +291,33 @@ impl GatewayError {
                 "invalid_request_error",
                 "stream_not_supported",
                 Some("stream"),
-                "Streaming a stored response is not supported yet.".to_owned(),
+                "Only a background response can be streamed after it was created.".to_owned(),
+            ),
+            Self::BackgroundRequiresStore => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "background_requires_store",
+                Some("background"),
+                "`background` needs a gateway that keeps responses. This gateway has no response store."
+                    .to_owned(),
+            ),
+            Self::BackgroundCapacity => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "background_capacity",
+                None,
+                "This gateway replica is running as many background responses as it takes. Retry shortly."
+                    .to_owned(),
+            ),
+            Self::NotBackground(id) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "not_background",
+                None,
+                format!(
+                    "The response '{}' was not created with `background: true`, so it cannot be cancelled.",
+                    id.chars().take(128).collect::<String>()
+                ),
             ),
             Self::NotImplemented(what) => (
                 StatusCode::NOT_IMPLEMENTED,

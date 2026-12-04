@@ -242,6 +242,44 @@ impl crate::store::ResponseStore for FailingResponseStore {
         Err(crate::store::StoreError)
     }
 
+    async fn append_event(
+        &self,
+        _account: &str,
+        _id: &str,
+        _data: &str,
+    ) -> Result<(), crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+
+    async fn events(
+        &self,
+        _account: &str,
+        _id: &str,
+        _from: usize,
+        _limit: usize,
+    ) -> Result<Vec<String>, crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+
+    async fn set_marker(
+        &self,
+        _account: &str,
+        _id: &str,
+        _marker: crate::store::Marker,
+        _value: u64,
+    ) -> Result<(), crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+
+    async fn marker(
+        &self,
+        _account: &str,
+        _id: &str,
+        _marker: crate::store::Marker,
+    ) -> Result<Option<u64>, crate::store::StoreError> {
+        Err(crate::store::StoreError)
+    }
+
     async fn purge_account(&self, _account: &str) -> Result<u64, crate::store::StoreError> {
         Err(crate::store::StoreError)
     }

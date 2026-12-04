@@ -1,0 +1,56 @@
+# The gateway's file for the conformance suite (docs/conformance.md): tools/ci/conformance.sh replaces the @NAME@ words.
+# Identity is the edge's headers, the store is in memory, nothing is billed, and the usage facts go to a file.
+listen:
+  host: 127.0.0.1
+  port: @GATEWAY_PORT@
+
+identity:
+  mode: edge
+
+budget:
+  mode: "off"
+
+usage:
+  sink: file
+  file: @WORK@/usage.jsonl
+
+telemetry:
+  logFormat: json
+  logFilter: warn
+
+catalog:
+  baseUrl: http://127.0.0.1:@GATEWAY_PORT@
+  apis:
+    - anchor: /openai/v1/responses
+      title: Responses API
+      serviceDoc:
+        - { href: "https://github.com/vaam-apps/adam-gateway/blob/main/crates/adam-gateway/README.md", type: text/html }
+      status:
+        - { href: /readyz }
+
+responses:
+  store: { memory: {} }
+  background: { staleAfter: 30s, maxRunning: 8 }
+
+providers:
+  # A Responses upstream that implements the optional endpoints: the gateway passes them through.
+  - id: fake-responses
+    baseUrl: http://127.0.0.1:@UPSTREAM_PORT@/v1
+    wires: [responses]
+    supports: [input_tokens, compact]
+  # A Responses upstream that does not: the gateway counts and compacts itself.
+  - id: fake-plain
+    baseUrl: http://127.0.0.1:@UPSTREAM_PORT@/v1
+    wires: [responses]
+  # A Chat Completions upstream: the gateway translates, and emulates what it cannot pass.
+  - id: fake-chat
+    baseUrl: http://127.0.0.1:@UPSTREAM_PORT@/v1
+    wires: [responses]
+    upstreamWire: chat_completions
+
+models:
+  - { id: resp-fast, name: Responses fast, provider: fake-responses, providerModel: fast-model, contextLength: 8192, maxCompletionTokens: 1024, supportedParameters: [max_tokens], displayPricing: { inputNanoPerMillion: 1, cachedInputNanoPerMillion: 1, outputNanoPerMillion: 1 } }
+  - { id: resp-slow, name: Responses slow, provider: fake-responses, providerModel: slow-model, contextLength: 8192, maxCompletionTokens: 1024, supportedParameters: [max_tokens], displayPricing: { inputNanoPerMillion: 1, cachedInputNanoPerMillion: 1, outputNanoPerMillion: 1 } }
+  - { id: plain-fast, name: Plain fast, provider: fake-plain, providerModel: fast-model, countTokenizer: o200k_base, contextLength: 8192, maxCompletionTokens: 1024, supportedParameters: [max_tokens], displayPricing: { inputNanoPerMillion: 1, cachedInputNanoPerMillion: 1, outputNanoPerMillion: 1 } }
+  - { id: chat-fast, name: Chat fast, provider: fake-chat, providerModel: fast-model, countTokenizer: o200k_base, contextLength: 8192, maxCompletionTokens: 1024, supportedParameters: [max_tokens], displayPricing: { inputNanoPerMillion: 1, cachedInputNanoPerMillion: 1, outputNanoPerMillion: 1 } }
+  - { id: chat-slow, name: Chat slow, provider: fake-chat, providerModel: slow-model, countTokenizer: o200k_base, contextLength: 8192, maxCompletionTokens: 1024, supportedParameters: [max_tokens], displayPricing: { inputNanoPerMillion: 1, cachedInputNanoPerMillion: 1, outputNanoPerMillion: 1 } }

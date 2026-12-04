@@ -27,6 +27,7 @@
 
 pub mod anthropic;
 pub mod api;
+pub mod background;
 pub mod budget;
 pub mod budget_openbilling;
 pub mod catalogue;
@@ -41,6 +42,7 @@ pub mod gemini;
 pub mod identity;
 pub mod input_tokens;
 pub mod limits;
+pub mod matrix;
 pub mod messages;
 pub mod provider;
 pub mod provider_anthropic;

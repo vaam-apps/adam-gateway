@@ -212,6 +212,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         usage,
         telemetry,
         websocket: config.websocket,
+        background: adam_gateway::background::Background::new(config.background),
     });
     let catalog = config.catalog.clone();
     let base_path = config.base_path.clone();

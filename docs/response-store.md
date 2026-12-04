@@ -13,14 +13,13 @@
   answer, or the terminal event of the stream, SSE or compact), the input items (a string `input` is one user message; an item with no
   `id` gets `msg_…`), `instructions`, the model id and the provider id. The write runs after the answer ends, from its own task. A
   store that fails is a warning and a metric, never a failed call. No provider key and no request header is stored.
-- **Reads.** `GET {openai}/responses/{id}` (`include[]` is accepted and ignored; `stream=true` is `400` `stream_not_supported` for now).
+- **Reads.** `GET {openai}/responses/{id}` (`include[]` is accepted and ignored; `stream=true` follows a [background response](background.md); on any other it is `400` `stream_not_supported`).
   `DELETE` answers `{"id", "object": "response", "deleted": true}`, then asks a provider that keeps Responses state to delete it too
   (best effort, `llm_response_upstream_delete_failures_total`). `GET …/input_items` takes `after`, `limit` (1 to 100, default 20),
   `order` (`asc` or `desc`, default `desc`) and `include[]`. A read is not metered, needs the identity a create needs (`401`), and
   the limits and the balance do not apply to it. A store that does not answer is `503` `response_store_unavailable`.
 - **`previous_response_id`.** With a store, an id the account does not have is `404`. A Responses provider that answered the stored
   response gets the id as it is. Any other upstream gets the stored input items, the stored output items and the new input in
-  `input`, with the id removed. The earlier `instructions` are not carried over, and reasoning items are dropped. `conversation` and
-  `background` are still refused on a translated upstream. Without a store, nothing changes.
+  `input`, with the id removed. The earlier `instructions` are not carried over, and reasoning items are dropped. `conversation` is still refused on a translated upstream. Without a store, nothing changes.
 - **Purge an account.** `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key under the account's prefix (`SCAN`,
   every primary on a cluster) and prints how many went. It needs a Redis store.

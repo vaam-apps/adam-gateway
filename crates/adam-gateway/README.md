@@ -35,7 +35,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | A cloud agent's signed call, checked here and billed to its run's account ([signed agents](#signed-agents), off by default) | |
 | Usage facts (tokens, model, provider, account, timings) as an OpenTelemetry log record, from a JSON body and from the final stream event | The collector's price table, so a record has no cost yet |
 | `llm_streams_active`, `llm_flush_delay_seconds`, `llm_flush_late_total`, the GenAI metrics and spans; `/healthz`, `/readyz` | The load test of the study; key reload |
-| Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items and `previous_response_id` on any upstream | Streaming a stored response (`stream=true`), background mode and cancel |
+| Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items and `previous_response_id` on any upstream | Conversations (`conversation`) |
 | Per-model rate limits, per account and in total ([rate limits](#rate-limits), off when `limits` is absent) | |
 | The budget gate: `enforce` asks openbilling's `getAllowed` before every metered call: 402 when refused, 503 `budget_unavailable` when it cannot be read ([the balance check](#the-balance-check)) | mTLS to openbilling |
 
@@ -109,6 +109,18 @@ With `budget.openbilling.debit` the gateway takes the balance down: after each m
 
 `responses.store` (off when absent) keeps each response the gateway answered, per account, so a caller can retrieve, delete and list its input items, and continue from it with `previous_response_id` on any upstream. Details: [stored responses](../../docs/response-store.md).
 
+## Background responses
+
+`background: true` (needs `responses.store`) answers at once with a `queued` response. The gateway runs the call itself, on any upstream, and keeps its events. `GET /openai/v1/responses/{id}` returns the state. With `?stream=true&starting_after=N` it replays and follows the events as SSE. `POST /openai/v1/responses/{id}/cancel` stops the call. Settings: `responses.background` (`maxRunning` 64, `staleAfter` 30s, `maxEvents` 5000). Over `maxRunning`: `429` `background_capacity`. Details: [background responses](../../docs/background.md).
+
+## The adapter matrix
+
+What each upstream wire does with each endpoint and special create field (pass, emulate or refuse) is declared in `src/matrix.rs`. The table is generated into [the adapter matrix](../../docs/adapter-matrix.md), and a test fails when it differs. A provider can narrow it with `supports`.
+
+## Conformance
+
+OpenAI's Python and JavaScript SDKs run against the gateway in CI: `tools/ci/conformance.sh`. Details: [the conformance suite](../../docs/conformance.md).
+
 ## Signed agents
 
 `identity.signedAgents` (off when absent) is the path of the in-cluster cloud agent: its calls come signed with its
@@ -165,7 +177,9 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 expires, each refusal of the prompt steps, a key of another kind, a bad workload signature, the headers that stay out of
 the upstream call, the edge path beside it),
 `tests/responses_store.rs` (stored responses on the stubs: two accounts, `previous_response_id`, paging, 501, a store that is down),
-`tests/responses_redis.rs` (the Redis store: TTLs, isolation, `purge-account`; needs `ANOTHER_TEST_REDIS_URL`),
+`tests/responses_redis.rs` (the Redis store: TTLs, isolation, `purge-account`, the event log; needs `ANOTHER_TEST_REDIS_URL`),
+`tests/background.rs` (background create, retrieve, follow, cancel, a dead task, capacity, metering, ownership),
+`tests/adapter_matrix.rs` (the matrix and its generated page),
 `tests/telemetry.rs`, `tests/collector_formula.rs`, `tests/config_file.rs`, `tests/key_in_logs.rs`. The tests named
 `slice_N_*` stay ignored until their slice lands. None reaches the network.
 

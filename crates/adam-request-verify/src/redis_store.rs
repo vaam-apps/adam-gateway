@@ -223,6 +223,39 @@ impl RedisStore {
         Ok(removed > 0)
     }
 
+    /// `RPUSH key value`, then `EXPIRE key secs`: add one entry at the end of a list that expires (the model gateway's
+    /// event log of a background response). Only one writer appends to a list, so the two commands need no script.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn push_ex(&self, key: &str, value: &[u8], secs: u64) -> Result<(), StoreError> {
+        let mut push = redis::cmd("RPUSH");
+        push.arg(key).arg(value);
+        self.command::<u64>(&push).await?;
+        let mut expire = redis::cmd("EXPIRE");
+        expire.arg(key).arg(secs.max(1));
+        self.command::<u64>(&expire).await?;
+        Ok(())
+    }
+
+    /// `LRANGE key from from+limit-1`: up to `limit` entries of a list, from position `from`. A missing list is empty.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn range(
+        &self,
+        key: &str,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut range = redis::cmd("LRANGE");
+        range.arg(key).arg(from).arg(from.saturating_add(limit) - 1);
+        self.command(&range).await
+    }
+
     /// `TTL key`: seconds left, `-1` for a key that never expires, `-2` for no such key.
     ///
     /// # Errors

@@ -31,6 +31,31 @@ pub const DEFAULT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The part of a key that tells the input items from the response.
 const INPUT_SUFFIX: &str = "#input";
 
+/// The sibling keys of a background response (ADR-AG-0001, decisions 7 and 8): its event log, its heartbeat and its
+/// cancel flag. Every key of a response ends with one of [`ALL_SUFFIXES`] or with nothing.
+const EVENTS_SUFFIX: &str = "#events";
+const BEAT_SUFFIX: &str = "#beat";
+const CANCEL_SUFFIX: &str = "#cancel";
+const ALL_SUFFIXES: [&str; 4] = [INPUT_SUFFIX, EVENTS_SUFFIX, BEAT_SUFFIX, CANCEL_SUFFIX];
+
+/// A number a background response keeps beside its object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// The last time the task running the response said it was alive, Unix milliseconds.
+    Heartbeat,
+    /// A cancel was asked for: any value.
+    Cancel,
+}
+
+impl Marker {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Heartbeat => BEAT_SUFFIX,
+            Self::Cancel => CANCEL_SUFFIX,
+        }
+    }
+}
+
 /// The store could not answer. Names no key and no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the response store did not answer")]
@@ -47,6 +72,10 @@ pub struct StoredResponse {
     pub model: String,
     /// The provider's id.
     pub provider: String,
+    /// The response was a `background: true` create, run by the gateway (ADR-AG-0001, decision 7). Its id is the
+    /// gateway's own, so a later `previous_response_id` never passes it to the upstream as it is.
+    #[serde(default)]
+    pub background: bool,
 }
 
 impl StoredResponse {
@@ -90,6 +119,47 @@ pub trait ResponseStore: Send + Sync {
     /// [`StoreError`] when the store did not answer.
     async fn delete(&self, account: &str, id: &str) -> Result<bool, StoreError>;
 
+    /// Add one event (the JSON of a Responses stream event) to the end of the event log of a background response.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the store did not answer.
+    async fn append_event(&self, account: &str, id: &str, data: &str) -> Result<(), StoreError>;
+
+    /// Up to `limit` events of the log, from position `from` (0 is the first event written).
+    ///
+    /// # Errors
+    /// [`StoreError`] when the store did not answer.
+    async fn events(
+        &self,
+        account: &str,
+        id: &str,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<String>, StoreError>;
+
+    /// Set a [`Marker`] of the response.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the store did not answer.
+    async fn set_marker(
+        &self,
+        account: &str,
+        id: &str,
+        marker: Marker,
+        value: u64,
+    ) -> Result<(), StoreError>;
+
+    /// A [`Marker`] of the response, `None` when it was never set.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the store did not answer.
+    async fn marker(
+        &self,
+        account: &str,
+        id: &str,
+        marker: Marker,
+    ) -> Result<Option<u64>, StoreError>;
+
     /// Delete every key of `account`. How many keys went.
     ///
     /// # Errors
@@ -106,6 +176,12 @@ pub fn valid_response_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// An id for a response the gateway makes itself (a background one): `resp_` and a simple UUID.
+#[must_use]
+pub fn new_response_id() -> String {
+    format!("resp_{}", uuid::Uuid::new_v4().simple())
 }
 
 /// An id for an input item that has none: `msg_` and a simple UUID.
@@ -150,8 +226,24 @@ fn input_key(prefix: &str, account: &str, id: &str) -> String {
 /// Whether `rest` (a key without `{prefix}{account}:`) is one of this account's own keys. Another account whose id
 /// starts with this one and a colon (`a` and `a:b`) leaves a `:` in the rest, so it is not matched.
 fn is_own(rest: &str) -> bool {
-    let id = rest.strip_suffix(INPUT_SUFFIX).unwrap_or(rest);
+    let id = ALL_SUFFIXES
+        .iter()
+        .find_map(|suffix| rest.strip_suffix(suffix))
+        .unwrap_or(rest);
     valid_response_id(id)
+}
+
+/// A key of one of a response's sibling values (`suffix` is one of [`ALL_SUFFIXES`]).
+fn sibling_key(prefix: &str, account: &str, id: &str, suffix: &str) -> String {
+    format!("{}{suffix}", key(prefix, account, id))
+}
+
+fn encode_marker(value: u64) -> Vec<u8> {
+    value.to_string().into_bytes()
+}
+
+fn decode_marker(bytes: &[u8]) -> Option<u64> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
 // ---- memory ----
@@ -168,6 +260,8 @@ pub struct MemoryResponseStore {
     prefix: String,
     retention: Duration,
     held: Mutex<HashMap<String, Held>>,
+    /// The event logs, by key.
+    logs: Mutex<HashMap<String, (Instant, Vec<String>)>>,
 }
 
 impl MemoryResponseStore {
@@ -178,6 +272,7 @@ impl MemoryResponseStore {
             prefix: DEFAULT_PREFIX.to_owned(),
             retention,
             held: Mutex::new(HashMap::new()),
+            logs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -192,6 +287,14 @@ impl MemoryResponseStore {
             .filter(|(_, held)| held.until > now)
             .map(|(key, _)| key.clone())
             .collect();
+        keys.extend(
+            self.logs
+                .lock()
+                .await
+                .iter()
+                .filter(|(_, (until, _))| *until > now)
+                .map(|(key, _)| key.clone()),
+        );
         keys.sort_unstable();
         keys
     }
@@ -262,8 +365,70 @@ impl ResponseStore for MemoryResponseStore {
         let existed = held
             .remove(&key(&self.prefix, account, id))
             .is_some_and(|entry| entry.until > now);
-        held.remove(&input_key(&self.prefix, account, id));
+        for suffix in ALL_SUFFIXES {
+            held.remove(&sibling_key(&self.prefix, account, id, suffix));
+        }
+        drop(held);
+        self.logs
+            .lock()
+            .await
+            .remove(&sibling_key(&self.prefix, account, id, EVENTS_SUFFIX));
         Ok(existed)
+    }
+
+    async fn append_event(&self, account: &str, id: &str, data: &str) -> Result<(), StoreError> {
+        let log_key = sibling_key(&self.prefix, account, id, EVENTS_SUFFIX);
+        let mut logs = self.logs.lock().await;
+        let entry = logs
+            .entry(log_key)
+            .or_insert_with(|| (Instant::now(), Vec::new()));
+        entry.0 = Instant::now() + self.retention;
+        entry.1.push(data.to_owned());
+        Ok(())
+    }
+
+    async fn events(
+        &self,
+        account: &str,
+        id: &str,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<String>, StoreError> {
+        let log_key = sibling_key(&self.prefix, account, id, EVENTS_SUFFIX);
+        let logs = self.logs.lock().await;
+        Ok(match logs.get(&log_key) {
+            Some((until, events)) if *until > Instant::now() => {
+                events.iter().skip(from).take(limit).cloned().collect()
+            }
+            _ => Vec::new(),
+        })
+    }
+
+    async fn set_marker(
+        &self,
+        account: &str,
+        id: &str,
+        marker: Marker,
+        value: u64,
+    ) -> Result<(), StoreError> {
+        self.set(
+            sibling_key(&self.prefix, account, id, marker.suffix()),
+            encode_marker(value),
+        )
+        .await;
+        Ok(())
+    }
+
+    async fn marker(
+        &self,
+        account: &str,
+        id: &str,
+        marker: Marker,
+    ) -> Result<Option<u64>, StoreError> {
+        Ok(self
+            .read(&sibling_key(&self.prefix, account, id, marker.suffix()))
+            .await
+            .and_then(|bytes| decode_marker(&bytes)))
     }
 
     async fn purge_account(&self, account: &str) -> Result<u64, StoreError> {
@@ -271,7 +436,13 @@ impl ResponseStore for MemoryResponseStore {
         let mut held = self.held.lock().await;
         let before = held.len();
         held.retain(|k, _| !k.strip_prefix(&own).is_some_and(is_own));
-        Ok(u64::try_from(before - held.len()).unwrap_or(u64::MAX))
+        let mut removed = before - held.len();
+        drop(held);
+        let mut logs = self.logs.lock().await;
+        let before = logs.len();
+        logs.retain(|k, _| !k.strip_prefix(&own).is_some_and(is_own));
+        removed += before - logs.len();
+        Ok(u64::try_from(removed).unwrap_or(u64::MAX))
     }
 }
 
@@ -382,11 +553,77 @@ impl ResponseStore for RedisResponseStore {
             .delete(&self.key(account, id))
             .await
             .map_err(|_| StoreError)?;
+        for suffix in ALL_SUFFIXES {
+            self.redis
+                .delete(&sibling_key(&self.prefix, account, id, suffix))
+                .await
+                .map_err(|_| StoreError)?;
+        }
+        Ok(existed)
+    }
+
+    async fn append_event(&self, account: &str, id: &str, data: &str) -> Result<(), StoreError> {
         self.redis
-            .delete(&self.input_key(account, id))
+            .push_ex(
+                &sibling_key(&self.prefix, account, id, EVENTS_SUFFIX),
+                data.as_bytes(),
+                self.ttl_secs,
+            )
+            .await
+            .map_err(|_| StoreError)
+    }
+
+    async fn events(
+        &self,
+        account: &str,
+        id: &str,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<String>, StoreError> {
+        let found = self
+            .redis
+            .range(
+                &sibling_key(&self.prefix, account, id, EVENTS_SUFFIX),
+                from,
+                limit,
+            )
             .await
             .map_err(|_| StoreError)?;
-        Ok(existed)
+        Ok(found
+            .into_iter()
+            .filter_map(|bytes| String::from_utf8(bytes).ok())
+            .collect())
+    }
+
+    async fn set_marker(
+        &self,
+        account: &str,
+        id: &str,
+        marker: Marker,
+        value: u64,
+    ) -> Result<(), StoreError> {
+        self.redis
+            .set_ex(
+                &sibling_key(&self.prefix, account, id, marker.suffix()),
+                &encode_marker(value),
+                self.ttl_secs,
+            )
+            .await
+            .map_err(|_| StoreError)
+    }
+
+    async fn marker(
+        &self,
+        account: &str,
+        id: &str,
+        marker: Marker,
+    ) -> Result<Option<u64>, StoreError> {
+        Ok(self
+            .redis
+            .get_bytes(&sibling_key(&self.prefix, account, id, marker.suffix()))
+            .await
+            .map_err(|_| StoreError)?
+            .and_then(|bytes| decode_marker(&bytes)))
     }
 
     async fn purge_account(&self, account: &str) -> Result<u64, StoreError> {

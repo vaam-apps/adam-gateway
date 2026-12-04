@@ -873,3 +873,42 @@ fn the_websocket_limits_have_defaults_and_are_validated() {
     let unknown = format!("{text}\nresponses: {{ websocket: {{ maxLifetime: 5m }} }}\n");
     assert!(load(&unknown).is_err());
 }
+
+#[test]
+fn the_background_settings_have_defaults_and_are_validated() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let config = load(&text).expect("the example is valid");
+    assert_eq!(config.background.max_running, 64);
+    assert_eq!(
+        config.background.stale_after,
+        std::time::Duration::from_secs(30)
+    );
+    assert_eq!(config.background.max_events, 5000);
+
+    let set = format!(
+        "{text}\nresponses: {{ background: {{ maxRunning: 3, staleAfter: 90s, maxEvents: 200 }} }}\n"
+    );
+    let config = load(&set).unwrap();
+    assert_eq!(config.background.max_running, 3);
+    assert_eq!(
+        config.background.stale_after,
+        std::time::Duration::from_secs(90)
+    );
+    assert_eq!(config.background.max_events, 200);
+
+    for (bad, key) in [
+        ("maxRunning: 0", "responses.background.maxRunning"),
+        ("maxRunning: 100000", "responses.background.maxRunning"),
+        ("staleAfter: 1s", "responses.background.staleAfter"),
+        ("staleAfter: 2h", "responses.background.staleAfter"),
+        ("staleAfter: 30", "responses.background.staleAfter"),
+        ("maxEvents: 3", "responses.background.maxEvents"),
+        ("maxEvents: 99999999", "responses.background.maxEvents"),
+    ] {
+        let refused = format!("{text}\nresponses: {{ background: {{ {bad} }} }}\n");
+        assert!(errors_of(&refused).contains(key), "{bad}");
+    }
+    let unknown = format!("{text}\nresponses: {{ background: {{ workers: 5 }} }}\n");
+    assert!(load(&unknown).is_err());
+}

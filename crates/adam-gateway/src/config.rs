@@ -23,6 +23,7 @@
 //! responses:                           # off when absent: the stateful endpoints answer 501 (ADR-AG-0001)
 //!   store: { redis: { url: { file: /secrets/responses-redis/url } } }   # or `memory: {}` for one local process
 //!   retention: 30d                     # the TTL of every key (default 30d)
+//!   background: { maxRunning: 64, staleAfter: 30s, maxEvents: 5000 }   # the defaults
 //! usage: { sink: otel }
 //! telemetry:
 //!   otlpEndpoint: http://otel-collector:4318
@@ -111,6 +112,69 @@ pub struct FileConfig {
     /// The Responses API's own settings: the state it keeps (off when it names no store) and the WebSocket mode.
     #[serde(default)]
     pub responses: ResponsesSection,
+}
+
+/// `responses.background`: how a replica runs `background: true` responses (ADR-AG-0001, decisions 7 and 8).
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BackgroundSection {
+    /// The most background responses one replica runs at once, 1 to 10000 (default 64). A create above it answers 429
+    /// `background_capacity`.
+    pub max_running: Option<usize>,
+    /// A background response whose task has not been heard from for this long reads as `failed`. A whole number and a unit
+    /// (`ms`, `s`, `m`, `h`), from 3s to 1h (default `30s`).
+    pub stale_after: Option<String>,
+    /// The most events one response keeps in its event log, 10 to 1000000 (default 5000). The terminal event is always
+    /// kept on top of them.
+    pub max_events: Option<usize>,
+}
+
+impl BackgroundSection {
+    /// The rules, under `responses.background`.
+    fn rules(&self) -> Vec<FileError> {
+        let mut errors = Vec::new();
+        if let Some(n) = self.max_running
+            && !(1..=10_000).contains(&n)
+        {
+            errors.push(FileError::rule(
+                "responses.background.maxRunning",
+                "expected a whole number from 1 to 10000",
+            ));
+        }
+        if let Some(text) = &self.stale_after {
+            let in_range = parse_duration(text)
+                .is_some_and(|d| d >= Duration::from_secs(3) && d <= Duration::from_secs(60 * 60));
+            if !in_range {
+                errors.push(FileError::rule(
+                    "responses.background.staleAfter",
+                    "expected a whole number and a unit (ms, s, m, h) from 3s to 1h, such as `30s`",
+                ));
+            }
+        }
+        if let Some(n) = self.max_events
+            && !(10..=1_000_000).contains(&n)
+        {
+            errors.push(FileError::rule(
+                "responses.background.maxEvents",
+                "expected a whole number from 10 to 1000000",
+            ));
+        }
+        errors
+    }
+
+    /// The settings, with the defaults. Run after the rules.
+    fn settings(&self) -> crate::background::BackgroundSettings {
+        let defaults = crate::background::BackgroundSettings::default();
+        crate::background::BackgroundSettings {
+            max_running: self.max_running.unwrap_or(defaults.max_running),
+            stale_after: self
+                .stale_after
+                .as_deref()
+                .and_then(parse_duration)
+                .unwrap_or(defaults.stale_after),
+            max_events: self.max_events.unwrap_or(defaults.max_events),
+        }
+    }
 }
 
 /// `responses.websocket`: the limits of a socket. A socket also lives at most 60 minutes (not a setting).
@@ -373,6 +437,9 @@ pub struct ResponsesSection {
     /// The WebSocket mode (`GET {openai}/responses` with an upgrade).
     #[serde(default)]
     pub websocket: WebsocketSection,
+    /// Background responses (`background: true`).
+    #[serde(default)]
+    pub background: BackgroundSection,
     /// Where the responses are kept.
     pub store: Option<ResponseStoreSection>,
     /// How long a stored response lives, as a whole number and a unit (`s`, `m`, `h` or `d`): `30d`, the default. It is the
@@ -1125,6 +1192,7 @@ impl Rules for FileConfig {
         ));
         errors.extend(self.surfaces.rules());
         errors.extend(self.responses.websocket.rules());
+        errors.extend(self.responses.background.rules());
         if self.listen.port == Some(0) {
             errors.push(FileError::rule(
                 "listen.port",
@@ -1582,6 +1650,8 @@ pub struct Config {
     pub catalog: Catalog,
     /// The Responses WebSocket mode's limits (`responses.websocket`).
     pub websocket: crate::responses_ws::WebsocketSettings,
+    /// How this replica runs background responses (`responses.background`).
+    pub background: crate::background::BackgroundSettings,
 }
 
 fn strings(values: Option<&Vec<String>>) -> Vec<String> {
@@ -1915,6 +1985,7 @@ impl Config {
             },
             catalog,
             websocket: file.responses.websocket.settings(),
+            background: file.responses.background.settings(),
             providers,
             models: file
                 .models
