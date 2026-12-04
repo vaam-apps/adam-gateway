@@ -13,6 +13,10 @@
   answer, or the terminal event of the stream, SSE or compact), the input items (a string `input` is one user message; an item with no
   `id` gets `msg_…`), `instructions`, the model id and the provider id. The write runs after the answer ends, from its own task. A
   store that fails is a warning and a metric, never a failed call. No provider key and no request header is stored.
+- **Ids.** A Responses upstream's answer keeps its own id. A translated answer (Chat Completions, Anthropic, Gemini) gets
+  `resp_` and a simple UUID from the gateway, never the provider's id. It also repeats the create's settings (`instructions`,
+  `tools`, `tool_choice`, `temperature`, `metadata` and the rest) with OpenAI's defaults for those the create left out, and `null`
+  where only the provider knows the value.
 - **Reads.** `GET {openai}/responses/{id}` (`include[]` is accepted and ignored; `stream=true` follows a [background response](background.md); on any other it is `400` `stream_not_supported`).
   `DELETE` answers `{"id", "object": "response", "deleted": true}`, then asks a provider that keeps Responses state to delete it too
   (best effort, `llm_response_upstream_delete_failures_total`). `GET …/input_items` takes `after`, `limit` (1 to 100, default 20),

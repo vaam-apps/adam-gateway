@@ -557,6 +557,41 @@ impl WireDecoder for ChatDecoder {
     }
 }
 
+/// The settings of a create that a Responses object repeats, each with the value OpenAI shows when the create left it out.
+/// `null` stands where only the provider knows the value (its default `temperature`, say).
+pub const ECHOED: [(&str, &str); 16] = [
+    ("background", "false"),
+    ("instructions", "null"),
+    ("max_output_tokens", "null"),
+    ("max_tool_calls", "null"),
+    ("metadata", "{}"),
+    ("parallel_tool_calls", "true"),
+    ("previous_response_id", "null"),
+    ("reasoning", r#"{"effort": null, "summary": null}"#),
+    ("service_tier", "null"),
+    ("store", "true"),
+    ("temperature", "null"),
+    ("text", r#"{"format": {"type": "text"}}"#),
+    ("tool_choice", r#""auto""#),
+    ("tools", "[]"),
+    ("top_p", "null"),
+    ("truncation", r#""disabled""#),
+];
+
+/// The [`ECHOED`] fields of a create: its own value, or the default.
+fn echoed(request: &Map<String, Value>) -> Map<String, Value> {
+    ECHOED
+        .iter()
+        .map(|(name, default)| {
+            let value = request
+                .get(*name)
+                .cloned()
+                .unwrap_or_else(|| serde_json::from_str(default).unwrap_or(Value::Null));
+            ((*name).to_owned(), value)
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
     Reasoning,
@@ -578,18 +613,32 @@ pub struct ResponsesRenderer {
     counter: u64,
     item_id: String,
     final_response: Option<Value>,
+    echo: Map<String, Value>,
 }
 
 type Rendered = Vec<(String, Value)>;
 
 impl ResponsesRenderer {
-    /// A renderer for the model name the caller used.
+    /// A renderer for the model name the caller used. The answer's id is the gateway's own, `resp_` and a simple UUID
+    /// (ADR-AG-0001, decision 5): an upstream's id (`chatcmpl-…`, `msg_…`, Gemini's) never names a Responses object.
     #[must_use]
     pub fn new(model: &str) -> Self {
         Self {
             model: model.to_owned(),
+            id: crate::store::new_response_id(),
+            created_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
             ..Self::default()
         }
+    }
+
+    /// The same, repeating the create's settings in the answer, as a Responses upstream does: `instructions`, `tools`,
+    /// `temperature` and the rest ([`ECHOED`]).
+    #[must_use]
+    pub fn echoing(mut self, request: &Map<String, Value>) -> Self {
+        self.echo = echoed(request);
+        self
     }
 
     /// The whole `response` object, once the answer ended.
@@ -606,8 +655,15 @@ impl ResponsesRenderer {
     }
 
     fn envelope(&self, status: &str) -> Value {
-        json!({"id": self.id, "object": "response", "created_at": self.created_at,
-            "model": self.model, "status": status, "output": self.output})
+        let mut response = json!({"id": self.id, "object": "response", "created_at": self.created_at,
+            "model": self.model, "status": status, "error": null, "incomplete_details": null,
+            "output": self.output, "usage": null});
+        if let Some(object) = response.as_object_mut() {
+            for (name, value) in &self.echo {
+                object.insert(name.clone(), value.clone());
+            }
+        }
+        response
     }
 
     fn start(&mut self, out: &mut Rendered) {
@@ -615,9 +671,6 @@ impl ResponsesRenderer {
             return;
         }
         self.started = true;
-        if self.id.is_empty() {
-            self.id = "resp_gateway".to_owned();
-        }
         let response = self.envelope("in_progress");
         self.emit(
             out,
@@ -690,11 +743,10 @@ impl ResponsesRenderer {
     pub fn push(&mut self, event: &Event) -> Rendered {
         let mut out = Vec::new();
         match event {
-            Event::Created { id, created, .. } => {
-                if let Some(id) = id {
-                    self.id.clone_from(id);
+            Event::Created { created, .. } => {
+                if let Some(created) = created {
+                    self.created_at = *created;
                 }
-                self.created_at = created.unwrap_or(0);
                 self.start(&mut out);
             }
             Event::Text(delta) => {
@@ -1095,6 +1147,19 @@ mod tests {
         assert!(names.contains(&"response.output_text.delta".to_owned()));
         assert!(names.contains(&"response.reasoning_summary_text.delta".to_owned()));
         let response = renderer.response().expect("final");
+        // The gateway's own id, not the provider's `c9`; the item ids follow it.
+        let id = response["id"].as_str().unwrap();
+        assert!(id.starts_with("resp_") && id.len() == 37, "{id}");
+        assert!(
+            response["output"][0]["id"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("rs_{}", &id[5..]))
+        );
+        assert_ne!(
+            ResponsesRenderer::new("m").id,
+            ResponsesRenderer::new("m").id
+        );
         assert_eq!(response["output"][0]["type"], "reasoning");
         assert_eq!(response["output"][1]["content"][0]["text"], "the answer");
         assert_eq!(response["usage"]["input_tokens"], 10);
@@ -1102,5 +1167,37 @@ mod tests {
             response["usage"].get("output_tokens_details").is_none(),
             "unknown reasoning is absent, not zero"
         );
+    }
+
+    #[test]
+    fn the_answer_repeats_the_creates_settings_and_the_defaults_and_keeps_the_providers_time() {
+        let request = json!({"model": "m", "input": "x", "tools": [{"type": "function", "name": "f"}],
+            "tool_choice": "required", "max_output_tokens": 64});
+        let mut renderer = ResponsesRenderer::new("m").echoing(request.as_object().unwrap());
+        let created = renderer.push(&Event::Created {
+            id: Some("chatcmpl-1".into()),
+            created: Some(5),
+            meta: ResponseMeta::default(),
+        });
+        let response = &created[0].1["response"];
+        assert_eq!(response["created_at"], 5);
+        assert_eq!(response["tool_choice"], "required");
+        assert_eq!(response["max_output_tokens"], 64);
+        assert_eq!(response["tools"][0]["name"], "f");
+        assert_eq!(response["text"], json!({"format": {"type": "text"}}));
+        assert_eq!(response["truncation"], "disabled");
+        assert_eq!(response["temperature"], Value::Null);
+        assert!(response["id"].as_str().unwrap().starts_with("resp_"));
+        for (name, _) in ECHOED {
+            assert!(response.get(name).is_some(), "{name} is missing");
+        }
+        // No `created` from the provider (Anthropic sends none): the gateway's clock.
+        let mut renderer = ResponsesRenderer::new("m");
+        let created = renderer.push(&Event::Created {
+            id: None,
+            created: None,
+            meta: ResponseMeta::default(),
+        });
+        assert!(created[0].1["response"]["created_at"].as_u64().unwrap() > 1_700_000_000);
     }
 }

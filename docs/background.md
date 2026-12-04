@@ -31,9 +31,10 @@ reads it, follows it as a stream, or cancels it. It needs `responses.store`. Wit
 
 Every key sits under the account's prefix and has the retention TTL, like the rest of the store (see [stored responses](response-store.md)).
 Next to the response `{prefix}{account}:{id}` there are three more keys: `…#events` (the event log), `…#beat` (the heartbeat) and
-`…#cancel` (the flag). The event log keeps the first `responses.background.maxEvents` events. Later events are not stored, except the final one, which is
-always kept, so a follower always sees how the response ended. A response with more events than the cap replays with a gap before its
-final event.
+`…#cancel` (the flag). The event log keeps the first `responses.background.maxEvents` events. Past the cap it drops only the deltas
+(`….delta`). It keeps up to 1,000 other events: each output item's `added` and `done` events, whose `done` carries the item's whole
+text. The final event is always kept. A replay past the cap misses some deltas, but still shows each item whole and how the response
+ended.
 
 ## Settings
 
@@ -44,7 +45,7 @@ final event.
 | `maxRunning` | `64` | 1 to 10000 | Tasks at once on one replica. |
 | `staleAfter` | `30s` | 3s to 1h | The age of a heartbeat after which the response reads as `failed`. |
 | `drainOnStop` | `5s` | 0s to 10m | On a stop, how long running tasks get to end before they are stopped and written `failed`. |
-| `maxEvents` | `5000` | 10 to 1000000 | The first events kept per response, besides the final one. |
+| `maxEvents` | `5000` | 10 to 1000000 | The first events kept per response. Past it, only the deltas are dropped. |
 
 ## Limits
 

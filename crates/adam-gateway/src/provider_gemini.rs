@@ -162,11 +162,11 @@ impl ModelProvider for GeminiGenerateContent {
                 content_type: Some("text/event-stream".to_owned()),
                 transport: UpstreamTransport::Sse,
                 body: UpstreamBody::Stream(
-                    translated_chunks(bytes, model, GeminiDecoder::new()).boxed(),
+                    translated_chunks(bytes, model, body, GeminiDecoder::new()).boxed(),
                 ),
             })
         } else {
-            let whole = collect_response(bytes, &model, GeminiDecoder::new()).await?;
+            let whole = collect_response(bytes, &model, &body, GeminiDecoder::new()).await?;
             Ok(UpstreamResponse {
                 status,
                 content_type: Some("application/json".to_owned()),

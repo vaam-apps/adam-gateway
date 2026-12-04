@@ -160,11 +160,11 @@ impl ModelProvider for AnthropicMessages {
                 content_type: Some("text/event-stream".to_owned()),
                 transport: UpstreamTransport::Sse,
                 body: UpstreamBody::Stream(
-                    translated_chunks(bytes, model, MessagesDecoder::new()).boxed(),
+                    translated_chunks(bytes, model, body, MessagesDecoder::new()).boxed(),
                 ),
             })
         } else {
-            let whole = collect_response(bytes, &model, MessagesDecoder::new()).await?;
+            let whole = collect_response(bytes, &model, &body, MessagesDecoder::new()).await?;
             Ok(UpstreamResponse {
                 status,
                 content_type: Some("application/json".to_owned()),

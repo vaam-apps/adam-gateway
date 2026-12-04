@@ -124,8 +124,8 @@ pub struct BackgroundSection {
     /// A background response whose task has not been heard from for this long reads as `failed`. A whole number and a unit
     /// (`ms`, `s`, `m`, `h`), from 3s to 1h (default `30s`).
     pub stale_after: Option<String>,
-    /// The most events one response keeps in its event log, 10 to 1000000 (default 5000). The terminal event is always
-    /// kept on top of them.
+    /// The most events one response keeps in its event log, 10 to 1000000 (default 5000). Past it only the deltas are
+    /// dropped: up to 1000 other events (each item's `added` and `done`) and the terminal one are kept on top of them.
     pub max_events: Option<usize>,
     /// On a stop, how long the running background responses get to end before they are stopped and written `failed`. A
     /// whole number and a unit (`ms`, `s`, `m`, `h`), from 0s to 10m (default `5s`). With `budget.debit.flushSecs`, it
