@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.3.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.2.0...adam-gateway-v4.3.0) (2026-12-04)
+
+
+### Features
+
+* **chat-completions:** a legacy Chat Completions front door ([#14](https://github.com/vaam-apps/adam-gateway/issues/14)) ([4228e5a](https://github.com/vaam-apps/adam-gateway/commit/4228e5ad9d7178025ed30600993912a322638f31))
+
 ## [4.2.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.1.0...adam-gateway-v4.2.0) (2026-12-04)
 
 
