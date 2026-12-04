@@ -104,18 +104,22 @@ pub enum GatewayError {
     /// The endpoint exists in the contract and is a later slice.
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
+    /// The legacy Chat Completions front door refuses a field it cannot carry (`completions.rs`): a stable `code`
+    /// (`unknown_parameter`, `unsupported_parameter`, `invalid_parameter`, `server_state_unsupported`), the field in
+    /// `param` and a fixed reason. No value of the request is repeated.
+    #[error("chat completions request refused")]
+    ChatRefused {
+        /// The stable `error.code`.
+        code: &'static str,
+        /// The field, cut to 64 characters of a safe set.
+        param: String,
+        /// Why, a fixed sentence.
+        why: &'static str,
+    },
 }
 
 impl GatewayError {
-    fn parts(
-        &self,
-    ) -> (
-        StatusCode,
-        &'static str,
-        &'static str,
-        Option<&'static str>,
-        String,
-    ) {
+    fn parts(&self) -> (StatusCode, &'static str, &'static str, Option<&str>, String) {
         // (status, type, code, param, message)
         match self {
             Self::InvalidRequest(why) => (
@@ -319,6 +323,13 @@ impl GatewayError {
                     id.chars().take(128).collect::<String>()
                 ),
             ),
+            Self::ChatRefused { code, param, why } => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                code,
+                Some(param.as_str()),
+                format!("The request is not valid: {why}."),
+            ),
             Self::NotImplemented(what) => (
                 StatusCode::NOT_IMPLEMENTED,
                 "not_implemented",
@@ -482,12 +493,21 @@ impl GatewayError {
     }
 }
 
+impl GatewayError {
+    /// OpenAI's error body for this refusal: `{"error": {message, type, param, code}}`. The Chat Completions front door
+    /// also writes it as the error of a stream that fails after it began.
+    #[must_use]
+    pub fn openai_body(&self) -> serde_json::Value {
+        let (_, kind, code, param, message) = self.parts();
+        json!({"error": {"message": message, "type": kind, "param": param, "code": code}})
+    }
+}
+
 impl IntoResponse for GatewayError {
     fn into_response(self) -> Response {
-        let (status, kind, code, param, message) = self.parts();
+        let (status, ..) = self.parts();
         let retry_after = self.retry_after();
-        let body =
-            json!({"error": {"message": message, "type": kind, "param": param, "code": code}});
+        let body = self.openai_body();
         let mut response = (status, Json(body)).into_response();
         if let Some(value) = retry_after {
             response.headers_mut().insert(header::RETRY_AFTER, value);

@@ -71,11 +71,14 @@ pub enum Endpoint {
     Compact,
     /// `GET /responses` with a WebSocket upgrade.
     Websocket,
+    /// `POST /chat/completions`, a **legacy** front door (the owner's decision of 2026-12-04): its successor is
+    /// `POST /responses`.
+    ChatCompletions,
 }
 
 impl Endpoint {
     /// Every endpoint, in the order of the table.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Create,
         Self::Retrieve,
         Self::Delete,
@@ -84,6 +87,7 @@ impl Endpoint {
         Self::InputTokens,
         Self::Compact,
         Self::Websocket,
+        Self::ChatCompletions,
     ];
 
     /// The name in the table.
@@ -98,6 +102,7 @@ impl Endpoint {
             Self::InputTokens => "`POST /responses/input_tokens`",
             Self::Compact => "`POST /responses/compact`",
             Self::Websocket => "`GET /responses` (WebSocket)",
+            Self::ChatCompletions => "`POST /chat/completions` (legacy)",
         }
     }
 }
@@ -211,6 +216,10 @@ pub fn endpoint(wire: UpstreamWire, endpoint: Endpoint) -> Cell {
             pass_with: Some(ResponsesEndpoint::Compact),
         },
         (Endpoint::Compact, _) => cell(Emulate, "a summarising call to the same model"),
+        (Endpoint::ChatCompletions, _) => cell(
+            Pass,
+            "legacy, successor `POST /responses`: translated to a stateless create; refuse `unsupported_parameter` for what Chat cannot carry",
+        ),
         (Endpoint::Websocket, _) => cell(
             Emulate,
             "the gateway serves the socket and runs each frame as a create",

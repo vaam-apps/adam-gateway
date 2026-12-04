@@ -1,7 +1,9 @@
 # The adapter matrix
 
 What the gateway does with each endpoint of the Responses API and with each create field the adapters treat specially, for each
-upstream wire. The wire is `providers[].upstreamWire`. The front door is always the Responses API.
+upstream wire. The wire is `providers[].upstreamWire`. The front door is the Responses API. The one exception is the **legacy** Chat
+Completions front door, `POST /chat/completions` ([its page](chat-completions.md)): it is translated to a Responses create at the
+gateway's edge, so every wire serves it the way it serves a create. Its successor is `POST /responses`.
 
 - **pass**: the upstream does the work. The call goes to it as it is, or translated to its own wire.
 - **emulate**: the gateway does the work itself, from its response store or with its own code.
@@ -25,6 +27,7 @@ provider as it is, instead of emulated. The other wires ignore `supports`.
 | `POST /responses/input_tokens` | emulate (pass with `supports: [input_tokens]`): the catalogue's tokenizer; refuse `input_tokens_unsupported` without one | emulate: the catalogue's tokenizer; refuse `input_tokens_unsupported` without one | pass: `count_tokens` | pass: `countTokens` |
 | `POST /responses/compact` | emulate (pass with `supports: [compact]`): a summarising call to the same model | emulate: a summarising call to the same model | emulate: a summarising call to the same model | emulate: a summarising call to the same model |
 | `GET /responses` (WebSocket) | emulate: the gateway serves the socket and runs each frame as a create | emulate: the gateway serves the socket and runs each frame as a create | emulate: the gateway serves the socket and runs each frame as a create | emulate: the gateway serves the socket and runs each frame as a create |
+| `POST /chat/completions` (legacy) | pass: legacy, successor `POST /responses`: translated to a stateless create; refuse `unsupported_parameter` for what Chat cannot carry | pass: legacy, successor `POST /responses`: translated to a stateless create; refuse `unsupported_parameter` for what Chat cannot carry | pass: legacy, successor `POST /responses`: translated to a stateless create; refuse `unsupported_parameter` for what Chat cannot carry | pass: legacy, successor `POST /responses`: translated to a stateless create; refuse `unsupported_parameter` for what Chat cannot carry |
 
 | Create field | Responses | Chat Completions | Anthropic Messages | Gemini |
 |---|---|---|---|---|

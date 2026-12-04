@@ -1,5 +1,5 @@
 //! The HTTP surface: the probes and two front doors, each under its own prefix ([`Surfaces`]): the OpenAI-compatible one
-//! (the model list and `POST {openai}/responses`, default `/openai/v1`) and Anthropic's Messages (`messages.rs`, default
+//! (the model list, `POST {openai}/responses` and the legacy `POST {openai}/chat/completions`, default `/openai/v1`) and Anthropic's Messages (`messages.rs`, default
 //! `/anthropic/v1`), which shares [`forward`] with the Responses front door. Every call goes: caller (identity
 //! port) -> model (catalogue) -> provider (port) -> balance (budget gate) -> provider call -> answer
 //! forwarded **as it arrives**, whatever transport (SSE or WebSocket) the provider spoke (SSE as the provider wrote it, or the compact stream when the caller asks
@@ -136,6 +136,17 @@ pub fn router_under(base: &BasePath, surfaces: &Surfaces, gateway: Arc<Gateway>)
         )),
         None => calls,
     };
+    // The legacy Chat Completions route marks every answer, whoever refused the call (the owner, 2026-12-04). It is the
+    // outermost layer, so a refusal of the signed-agent path or of the body limit carries the headers too.
+    let openai = under(&surfaces.openai);
+    let legacy = Arc::new(crate::completions::Legacy::new(
+        format!("{}/chat/completions", openai.as_str().trim_end_matches('/')),
+        &format!("{}/responses", openai.as_str().trim_end_matches('/')),
+    ));
+    let calls = calls.layer(axum::middleware::from_fn_with_state(
+        legacy,
+        crate::completions::mark_legacy,
+    ));
     calls.merge(probes)
 }
 
@@ -150,6 +161,11 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
             post(crate::input_tokens::count_input_tokens),
         )
         .route("/responses/compact", post(compact))
+        // Legacy (the owner's decision of 2026-12-04): for clients that still speak Chat Completions.
+        .route(
+            "/chat/completions",
+            post(crate::completions::chat_completions),
+        )
         .route(
             "/responses/{response_id}",
             get(crate::responses::retrieve).delete(crate::responses::delete),

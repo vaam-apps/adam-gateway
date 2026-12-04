@@ -5,7 +5,7 @@ tests**: one wire, one kind of provider, no token check of its own (it checks a 
 
 It serves `POST /openai/v1/responses` (OpenAI's Responses API, streaming or not) and `GET /openai/v1/models`. It also serves Anthropic's
 Messages API at `POST /anthropic/v1/messages` and `GET /anthropic/v1/models`, in front of the same providers
-(the Anthropic Messages API). A streamed answer is SSE
+(the Anthropic Messages API). A **legacy** `POST /openai/v1/chat/completions` serves old clients ([docs](../../docs/chat-completions.md)). A streamed answer is SSE
 by default. With `Accept: application/cbor-seq` it is the compact stream of `adam-llm-stream`
 (`Another-Stream: llm/1`). That stream sends the header item at once, the first token at once, then a flush at least every 50 ms. `Accept: application/cbor-seq` wins over the body: a call with no `stream`, or with `stream: false`, gets the compact
 stream too, and goes upstream streamed. The gateway emits one usage record of facts per metered call. It prices nothing itself: the OpenTelemetry Collector prices the record for the usage pages, and openbilling prices the debit ([the debit](DEBIT.md)).
@@ -16,7 +16,7 @@ Each provider-compatible surface has its own prefix, and no surface sits at the 
 
 | Surface | Key | Default | Routes |
 |---|---|---|---|
-| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/models`, `{prefix}/models/{id}` |
+| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/chat/completions` (legacy), `{prefix}/models`, `{prefix}/models/{id}` |
 | Anthropic Messages | `surfaces.anthropic.basePath` | `/anthropic/v1` | `{prefix}/messages`, `{prefix}/models`, `{prefix}/models/{id}` |
 
 The gateway serves no Gemini-compatible surface. It speaks that wire only to providers, and a `surfaces.gemini` key is refused. A prefix of `/` is refused, and so is the same prefix for two surfaces. The old `/v1/...` paths answer 404, with no alias.
@@ -25,8 +25,9 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 
 | Works now | Not in this version |
 |---|---|
-| `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Chat Completions and Completions as front doors; files and batches |
+| `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Completions as a front door; files and batches |
 | `POST /openai/v1/responses/compact`, passed through to a provider that declares `compact`, else emulated ([compact](#compact)) | |
+| `POST /openai/v1/chat/completions`, **legacy**: Chat Completions, JSON and SSE, stateless, translated to the Responses request at the edge; every answer has `Deprecation` and a link to `/responses`; usage `operation` `chat_completions_legacy` ([docs](../../docs/chat-completions.md)) | Chat's `n` above 1, logprobs, audio, `store`, server-held state |
 | `POST /anthropic/v1/messages`, JSON and SSE, translated to the Responses request at the edge; Anthropic's error shape | Prompt caching, server tools, structured output and signed thinking on that front door |
 | `POST /openai/v1/responses/input_tokens`: the input tokens of a request, without running the model ([input token counts](#input-token-counts)) | |
 | `GET /openai/v1/responses` with a WebSocket upgrade: OpenAI's WebSocket mode ([below](#the-websocket-mode)) | The edge route and the proxy's WebSocket setting for it (deployment changes) |
@@ -165,20 +166,19 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 
 ## Tests
 
-`tests/compact.rs` runs the compact stream on a paused clock and over a socket. The paused clock checks the first token at once, a flush 50 ms after a batch opened, the 16-delta early flush, keep-alive and error items. The socket checks SSE, the compact stream and negotiation. `tests/api.rs` (a local stub provider; streaming time to first byte, usage, errors, budget, identity),
-`tests/model_list.rs` (golden JSON for a rich and a minimal entry, the load rules, price formatting, the effort refusal),
-`tests/responses_compact.rs` (compact passed through and emulated on Responses, Chat Completions and Anthropic stubs, the summary a later create carries, a malformed blob, a foreign item, identity, budget, metering),
-`tests/websocket.rs` (a stub upstream over WebSocket with the documented events: the same SSE answer, compact stream and usage facts as the SSE adapter, a whole JSON answer, a provider error event, a refused upgrade, `websocket_then_sse`, a close in the middle, the transport label; and `measure_memory_and_first_token_per_stream`, ignored, run by hand),
+`tests/compact.rs` runs the compact stream on a paused clock (first token, 50 ms flush, 16-delta early flush, keep-alive, error items) and over a socket (SSE, the compact stream, negotiation). `tests/api.rs` (a stub provider: time to first byte, usage, errors, budget, identity),
+`tests/model_list.rs` (golden JSON, the load rules, price formatting, the effort refusal),
+`tests/responses_compact.rs` (compact passed through and emulated on three stubs, the summary a later create carries, a malformed blob, a foreign item, identity, budget, metering),
+`tests/websocket.rs` (a stub upstream over WebSocket: the same SSE answer, compact stream and usage facts as the SSE adapter, a provider error event, a refused upgrade, `websocket_then_sse`, a close in the middle; and `measure_memory_and_first_token_per_stream`, ignored, run by hand),
 `tests/chat_completions.rs` (a Chat Completions stub: the same compact stream and usage facts as the Responses adapter, the Responses SSE and object, reasoning, tool calls in pieces, the request translation per flavour, refusals, cut and error streams, an OpenRouter-shaped stream),
 `tests/anthropic.rs` (an Anthropic stub: summed input counts, thinking, tool calls in pieces, the Responses SSE and object, the headers and the required `max_tokens`, the error reshaped, cut and error streams),
 `tests/messages.rs` (the Anthropic Messages front door: a whole answer, the stream's event order, a tool-use round trip through an Anthropic provider, the budget refusals, Anthropic's error shape, a failure mid-answer, stop sequences, the model list),
+`tests/chat_front_door.rs` (the legacy Chat Completions front door: translation, both answer forms, tool calls, reasoning, the usage chunk, refusals, the legacy headers, identity and balance),
 `tests/gemini.rs` (a Gemini stub: cached and thinking counts, thoughts as reasoning, a signed tool call and its stateless round trip, the stream path and key header, errors, a cut stream, refusals),
-`tests/signed_agents.rs` (a signed agent's call billed to the person who signed the prompt, an envelope reused until it
-expires, each refusal of the prompt steps, a key of another kind, a bad workload signature, the headers that stay out of
-the upstream call, the edge path beside it),
+`tests/signed_agents.rs` (a signed agent's call billed to the person who signed the prompt, each refusal, the headers that stay out of the upstream call),
 `tests/responses_store.rs` (stored responses on the stubs: two accounts, `previous_response_id`, paging, 501, a store that is down),
 `tests/responses_redis.rs` (the Redis store: TTLs, isolation, `purge-account`, the event log; needs `ANOTHER_TEST_REDIS_URL`),
-`tests/background.rs` (background create, retrieve, follow, cancel, a dead task, capacity, metering, ownership),
+`tests/background.rs` (background create, retrieve, follow, cancel, capacity, metering, ownership),
 `tests/adapter_matrix.rs` (the matrix and its generated page),
 `tests/telemetry.rs`, `tests/collector_formula.rs`, `tests/config_file.rs`, `tests/key_in_logs.rs`. The tests named
 `slice_N_*` stay ignored until their slice lands. None reaches the network.

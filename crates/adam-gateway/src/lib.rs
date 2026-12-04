@@ -1,6 +1,7 @@
 //! Another's model gateway (ADR-0058). Its front doors are OpenAI's Responses wire (`POST /v1/responses`), answered as SSE
 //! or as the compact CBOR stream, and Anthropic's Messages wire (`POST /anthropic/v1/messages`, [`messages`]), translated to
-//! the same Responses request at the gateway's edge. Behind it, one internal event stream comes from each provider wire: OpenAI Responses (over
+//! the same Responses request at the gateway's edge. A third, **legacy** one is OpenAI's Chat Completions wire
+//! (`POST /openai/v1/chat/completions`, [`completions`]), for old clients; the Responses API is its successor. Behind it, one internal event stream comes from each provider wire: OpenAI Responses (over
 //! SSE or WebSocket, [`provider`], [`provider_ws`]), Chat Completions for the OpenAI-compatible providers ([`provider_chat`]),
 //! Anthropic Messages ([`provider_anthropic`]) and Gemini ([`provider_gemini`]). It serves the rich model list, reads each
 //! call's token usage, cache writes included, and emits the usage facts; it prices nothing (the OpenTelemetry Collector
@@ -34,6 +35,7 @@ pub mod catalogue;
 pub mod chat;
 pub mod compact;
 pub mod compaction;
+pub mod completions;
 pub mod config;
 pub mod debit;
 pub mod error;

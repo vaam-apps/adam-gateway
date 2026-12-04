@@ -1,12 +1,12 @@
 # The conformance suite
 
-OpenAI's official SDKs call the gateway in CI, so a change that breaks what they parse fails the pull request. Run it with
+OpenAI's official SDKs call the gateway in CI (its Responses API and its legacy Chat Completions front door), so a change that breaks what they parse fails the pull request. Run it with
 `tools/ci/conformance.sh` (or `just conformance`). It needs `cargo`, Python 3.10 or newer and Node 22 or newer.
 
 The script builds the gateway, starts it with `conformance/gateway.yaml` and the memory store, and starts a fake upstream
 (`conformance/fake_upstream.py`). The fake speaks the Responses wire (JSON and SSE) and Chat Completions. The SDKs take the identity from
-`x-edge-*` headers set as default headers. At the end the script checks the usage events the gateway wrote: a model call is metered once,
-and a read, a cancel and a count are not.
+`x-edge-*` headers set as default headers. At the end the script checks the usage events the gateway wrote: a model call is metered once (the legacy
+Chat Completions calls as `chat_completions_legacy`, 8 per SDK), and a read, a cancel, a count and a refusal are not.
 
 | SDK | Version | Where |
 |---|---|---|
@@ -31,6 +31,13 @@ into its own types, then asserts key fields.
   `background`.
 
 Python also checks the stream helper (`responses.stream`). Nothing the SDKs offer for these endpoints is skipped.
+
+The **legacy** Chat Completions front door ([its page](chat-completions.md)) has a file of its own in each SDK
+(`conformance/python/test_chat_completions.py`, `conformance/js/chat_completions.test.mjs`). Each calls `chat.completions.create`:
+whole and streamed with the usage chunk on a Responses upstream and a Chat Completions upstream, a tool call whole and streamed and
+its round trip, reasoning as `reasoning_content`, and the refusals (`n: 2`, `previous_response_id`, an unknown field, an unknown
+model). Each checks the `Deprecation` and `Link` headers on the answers and on the errors.
+
 The SDKs do not call the gateway's other surfaces (the Anthropic front door, the model list), so those are not here.
 
 ## Known gaps the suite shows
