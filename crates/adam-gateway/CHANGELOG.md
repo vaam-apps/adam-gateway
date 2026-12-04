@@ -1,5 +1,19 @@
 # Changelog
 
+## [4.2.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.1.0...adam-gateway-v4.2.0) (2026-12-04)
+
+
+### Features
+
+* **responses:** background responses and cancel, the adapter matrix, and an SDK conformance suite ([#10](https://github.com/vaam-apps/adam-gateway/issues/10)) ([5da7183](https://github.com/vaam-apps/adam-gateway/commit/5da7183da19ba9b57b183f159e4f8db25a18c0c4))
+* **responses:** input token count, the response store, and the WebSocket mode ([#9](https://github.com/vaam-apps/adam-gateway/issues/9)) ([6d70537](https://github.com/vaam-apps/adam-gateway/commit/6d7053747a2f6c698ae1bcaece69459ff8dc7d3b))
+* **responses:** POST /responses/compact, passed through or emulated ([#2](https://github.com/vaam-apps/adam-gateway/issues/2)) ([efaae9b](https://github.com/vaam-apps/adam-gateway/commit/efaae9bfad1014426847cc434f15b1bb1f956d24))
+
+
+### Bug Fixes
+
+* **config:** load budget.mode off only with identity.mode open ([#12](https://github.com/vaam-apps/adam-gateway/issues/12)) ([0e08abb](https://github.com/vaam-apps/adam-gateway/commit/0e08abbbf0766fad47a25832e50b4a11d6a49dc5))
+
 ## [4.1.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.0.1...adam-gateway-v4.1.0) (2026-12-03)
 
 
