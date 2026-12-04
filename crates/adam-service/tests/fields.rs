@@ -5,6 +5,7 @@
 //! uses: `name = value`, `%name`, `?name`, a bare `name`, and dotted names (`http.route = ...`),
 //! up to the first string literal (the message; what follows it is format arguments).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use adam_service::telemetry::is_allowed_field;
@@ -134,6 +135,54 @@ fn fields_in(source: &str) -> Vec<(usize, String)> {
     found
 }
 
+/// Whether `source` calls a tracing macro, by the same rule as [`fields_in`]: `tracing::info!(` or `info!(`, not `myinfo!(`.
+fn logs(source: &str) -> bool {
+    MACROS.iter().any(|pattern| {
+        source.match_indices(pattern).any(|(start, _)| {
+            let before = source[..start].chars().next_back();
+            !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    })
+}
+
+/// What the scan found in one crate: whether its sources call a tracing macro, and how many fields it read.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct CrateScan {
+    logs: bool,
+    fields: usize,
+}
+
+/// The crate a source file belongs to: the directory under `crates/` that holds its `Cargo.toml`.
+fn crate_of(path: &Path, crates: &Path) -> Option<String> {
+    let relative = path.strip_prefix(crates).ok()?;
+    relative
+        .components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+}
+
+/// Group `(crate, source)` pairs by crate.
+fn scan_by_crate<'a>(
+    sources: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> BTreeMap<String, CrateScan> {
+    let mut crates: BTreeMap<String, CrateScan> = BTreeMap::new();
+    for (name, source) in sources {
+        let scan = crates.entry(name.to_owned()).or_default();
+        scan.logs |= logs(source);
+        scan.fields += fields_in(source).len();
+    }
+    crates
+}
+
+/// The crates that call a tracing macro and showed no field: the scanner likely missed a form they use.
+fn silent_crates(crates: &BTreeMap<String, CrateScan>) -> Vec<&str> {
+    crates
+        .iter()
+        .filter(|(_, scan)| scan.logs && scan.fields == 0)
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
 #[test]
 fn every_logged_field_is_on_the_allow_list() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -145,21 +194,37 @@ fn every_logged_field_is_on_the_allow_list() {
         .collect();
     assert!(files.len() > 20, "found the workspace's sources");
 
+    let crates_root = root.join("crates");
     let mut refused = Vec::new();
-    let mut seen = 0;
+    let mut sources = Vec::new();
     for path in &files {
         let source = std::fs::read_to_string(path).expect("a source file reads");
         for (line, name) in fields_in(&source) {
-            seen += 1;
             if !is_allowed_field(&name) {
                 refused.push(format!("{}:{line}: `{name}`", path.display()));
             }
         }
+        let name = crate_of(path, &crates_root).expect("a source file is under crates/");
+        sources.push((name, source));
     }
-    assert!(
-        seen > 30,
-        "the scan found the workspace's log fields ({seen})"
+    // Every crate that logs must show at least one field: a crate that logs and shows none is a form the scanner does not read,
+    // and its fields would go unchecked. The check does not depend on how many fields the workspace has.
+    let crates = scan_by_crate(
+        sources
+            .iter()
+            .map(|(name, source)| (name.as_str(), source.as_str())),
     );
+    assert!(
+        crates.values().any(|scan| scan.logs),
+        "the scan found a crate that logs"
+    );
+    let silent = silent_crates(&crates);
+    assert!(
+        silent.is_empty(),
+        "these crates call a tracing macro but the scan found no field in them, so it likely missed a form they use: {}",
+        silent.join(", ")
+    );
+    println!("fields found per crate: {crates:?}");
     assert!(
         refused.is_empty(),
         "fields not on telemetry::ALLOWED_FIELDS (add one only if its values can never hold a \
@@ -191,5 +256,42 @@ fn the_scanner_reads_the_forms_the_workspace_uses() {
             "error",
             "http.request.method"
         ]
+    );
+}
+
+#[test]
+fn a_crate_that_logs_without_a_field_is_reported() {
+    let sources = [
+        ("with-fields", r#"tracing::info!(order_id, "done");"#),
+        ("with-fields", "fn nothing() {}"),
+        ("plain", r#"warn!("only a message");"#),
+        ("quiet", "fn nothing() {}"),
+        ("lookalike", "myinfo!(nope = 1);"),
+    ];
+    let crates = scan_by_crate(sources);
+    assert_eq!(
+        crates["with-fields"],
+        CrateScan {
+            logs: true,
+            fields: 1
+        }
+    );
+    assert_eq!(
+        crates["plain"],
+        CrateScan {
+            logs: true,
+            fields: 0
+        }
+    );
+    assert_eq!(crates["quiet"], CrateScan::default());
+    assert_eq!(crates["lookalike"], CrateScan::default());
+    assert_eq!(silent_crates(&crates), ["plain"]);
+    assert_eq!(
+        crate_of(
+            Path::new("/r/crates/adam-service/tests/x.rs"),
+            Path::new("/r/crates")
+        )
+        .as_deref(),
+        Some("adam-service")
     );
 }
