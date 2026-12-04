@@ -14,7 +14,7 @@ The repository holds the gateway and the crates it shares. The two stream codecs
 | `crates/adam-billing` | The port to the billing service and a fake for tests |
 | `crates/adam-request-verify` | The check of a COSE-signed request against the sealed records in Redis |
 | `crates/adam-llm-load` | The load test of the compact stream |
-| `charts/adam-gateway` | The Helm chart |
+| `charts/adam-gateway` | The Helm chart, with the Grafana dashboard in `dashboards/adam-gateway.json` |
 | `docs/adr/vectors` | The test vectors the verifiers are checked against |
 | `tools/postman` | A Postman collection that exercises a deployed gateway, with its sign-in |
 

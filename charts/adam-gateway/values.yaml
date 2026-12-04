@@ -257,10 +257,13 @@ networkpolicies:
           ports:
             - {port: api, protocol: TCP}
 
-# The service's Grafana dashboard: the golden signals of the shared telemetry. Off by default.
+# The service's Grafana dashboard (dashboards/adam-gateway.json): the golden signals, the money path (budget
+# gate, debits, usage records) and the streams. Off by default.
 grafana:
   enabled: false
   folder: llm-gateway
+  # The Grafana data source the dashboard's input DS_PROMETHEUS takes, by name. Empty: Grafana asks on import.
+  datasource: ""
   instanceSelector:
     matchLabels:
       dashboards: grafana

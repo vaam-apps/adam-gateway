@@ -21,6 +21,8 @@ endstep
 
 step "helm template"
 helm template adam-gateway "$chart" --kube-version "$kube" >/dev/null
+# The dashboard ships in the chart: with Grafana on, it renders, and its JSON is the committed file's.
+helm template adam-gateway "$chart" --kube-version "$kube" --set grafana.enabled=true | grep -q '"uid": "adam-gateway"'
 # The network policy is the whole trust of the gateway (it authenticates nobody): a render without it must fail.
 if helm template adam-gateway "$chart" --kube-version "$kube" --set networkpolicies.main.enabled=false >/dev/null 2>&1; then
   echo "the chart rendered with networkpolicies.main.enabled=false: templates/validate.yaml must refuse it" >&2
