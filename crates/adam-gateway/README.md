@@ -92,7 +92,7 @@ A deployment adds, in its own configuration repository:
 
 ## The debit
 
-With `budget.treasury.debit` the gateway takes the balance down: after each metered answer it hands adam-treasury the call's tokens (`recordRawUsage`), once, off the answer's path, retried while adam-treasury is down. ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy and the metrics: [DEBIT.md](DEBIT.md).
+With `budget.treasury.debit` the gateway takes the balance down: after each metered answer it hands adam-treasury the call's tokens (`recordRawUsage`), once, off the answer's path, retried while adam-treasury is down. A debit dropped, refused or caught by a stop waits in an outbox in the response store's Redis and is sent again from there (ADR-AG-0003). ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy, the outbox and the metrics: [DEBIT.md](DEBIT.md).
 
 ## One model, several providers
 

@@ -256,6 +256,83 @@ impl RedisStore {
         self.command(&range).await
     }
 
+    /// `SET key 1 NX PX millis`: a claim that expires. `true` for the one caller that set it (the model gateway's debit
+    /// outbox: one replica sends an entry at a time).
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn claim_px(&self, key: &str, millis: u64) -> Result<bool, StoreError> {
+        let mut set = redis::cmd("SET");
+        set.arg(key).arg(1).arg("NX").arg("PX").arg(millis.max(1));
+        let answer: Option<String> = self.command(&set).await?;
+        Ok(answer.is_some())
+    }
+
+    /// `ZADD key score member`: add a member to a sorted set, or move it to a new score.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zadd(&self, key: &str, score: i64, member: &str) -> Result<(), StoreError> {
+        let mut zadd = redis::cmd("ZADD");
+        zadd.arg(key).arg(score).arg(member);
+        self.command::<u64>(&zadd).await.map(|_| ())
+    }
+
+    /// `ZREM key member`: whether the member was there.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zrem(&self, key: &str, member: &str) -> Result<bool, StoreError> {
+        let mut zrem = redis::cmd("ZREM");
+        zrem.arg(key).arg(member);
+        let removed: u64 = self.command(&zrem).await?;
+        Ok(removed > 0)
+    }
+
+    /// `ZSCORE key member` as a whole number, or `None` when the member is not there.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zscore(&self, key: &str, member: &str) -> Result<Option<i64>, StoreError> {
+        let mut zscore = redis::cmd("ZSCORE");
+        zscore.arg(key).arg(member);
+        let score: Option<f64> = self.command(&zscore).await?;
+        // The callers' scores are whole numbers well inside an f64's exact range (Unix milliseconds).
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(score.map(|s| s as i64))
+    }
+
+    /// `ZRANGEBYSCORE key -inf max LIMIT 0 limit`: up to `limit` members scored at most `max`, the lowest first.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zrange_to(
+        &self,
+        key: &str,
+        max: i64,
+        limit: usize,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut range = redis::cmd("ZRANGEBYSCORE");
+        range
+            .arg(key)
+            .arg("-inf")
+            .arg(max)
+            .arg("LIMIT")
+            .arg(0)
+            .arg(limit);
+        self.command(&range).await
+    }
+
+    /// `ZRANGE key 0 -1`: every member of a sorted set, the lowest score first.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zmembers(&self, key: &str) -> Result<Vec<String>, StoreError> {
+        let mut range = redis::cmd("ZRANGE");
+        range.arg(key).arg(0).arg(-1);
+        self.command(&range).await
+    }
+
     /// `TTL key`: seconds left, `-1` for a key that never expires, `-2` for no such key.
     ///
     /// # Errors

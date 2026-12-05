@@ -14,6 +14,7 @@ use adam_gateway::config::{
     SignedAgentsSettings, TreasurySettings, UsageDestination,
 };
 use adam_gateway::debit::{DebitQueue, DebitingSink};
+use adam_gateway::debit_outbox::{Outbox, OutboxStore, RedisOutbox, Resender};
 use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
 use adam_gateway::limits::ModelLimits;
 use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode, UpstreamWire};
@@ -190,17 +191,47 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                 .with_context(|| "opening the usage file".to_owned())?,
         ),
     };
+    // The response store's Redis, connected once: the store and the debit's outbox share it (ADR-AG-0001, ADR-AG-0003).
+    let store_redis = match &config.responses {
+        Some(settings) => store_redis(settings).await?,
+        None => None,
+    };
     // The debit sits beside the usage log: it needs the same adam-treasury the balance check asks, and a switch.
     let debit = match config
         .treasury
         .as_ref()
         .and_then(|o| o.debit.map(|d| (o, d)))
     {
-        Some((settings, debit)) => Some(DebitQueue::spawn(
-            Arc::new(treasury_client(settings)?),
-            debit,
-            telemetry.clone(),
-        )),
+        Some((settings, debit)) => {
+            let billing: Arc<dyn adam_billing::Billing> = Arc::new(treasury_client(settings)?);
+            let outbox = match (&settings.outbox, &store_redis) {
+                (Some(outbox), Some(redis)) => {
+                    tracing::info!(
+                        "the debit outbox is on: a debit dropped, refused or caught by a stop waits in the response store's Redis and is sent again"
+                    );
+                    let outbox = Outbox::new(
+                        Arc::new(RedisOutbox::new(redis.clone(), outbox.prefix.clone())),
+                        outbox.clone(),
+                    );
+                    // Every replica resends; a claim keeps two from sending one entry at once.
+                    Resender::new(outbox.clone(), billing.clone(), telemetry.clone(), debit)
+                        .spawn();
+                    Some(outbox)
+                }
+                _ => {
+                    tracing::warn!(
+                        "the debit has no outbox (it needs responses.store.redis): a dropped or refused debit is only counted and logged"
+                    );
+                    None
+                }
+            };
+            Some(DebitQueue::spawn_with_outbox(
+                billing,
+                debit,
+                telemetry.clone(),
+                outbox,
+            ))
+        }
         None => {
             tracing::warn!(
                 "budget.treasury.debit is not on: model calls are metered in the usage log but no balance goes down"
@@ -240,10 +271,10 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         Some(settings) => Some(model_limits(settings, telemetry.clone()).await?),
         None => None,
     };
-    let responses = match &config.responses {
-        Some(settings) => Some(response_store(settings).await?),
-        None => None,
-    };
+    let responses = config
+        .responses
+        .as_ref()
+        .map(|settings| response_store(settings, store_redis.clone()));
     let gateway = Arc::new(Gateway {
         catalogue: Arc::new(
             ConfigCatalogue::new(config.models.clone()).with_upstreams(config.upstreams.clone()),
@@ -306,21 +337,34 @@ async fn model_limits(settings: &LimitsSettings, telemetry: Telemetry) -> Result
     ))
 }
 
-/// The store of the Responses API's state (`responses.store`, ADR-AG-0001): the gateway's own Redis, or this process's memory.
-async fn response_store(settings: &ResponsesSettings) -> Result<Arc<dyn ResponseStore>> {
-    match &settings.store {
-        ResponseStoreSettings::Memory => {
+/// The store of the Responses API's state (`responses.store`, ADR-AG-0001): the gateway's own Redis (`redis`, connected by
+/// [`store_redis`]), or this process's memory.
+fn response_store(
+    settings: &ResponsesSettings,
+    redis: Option<RedisStore>,
+) -> Arc<dyn ResponseStore> {
+    match (&settings.store, redis) {
+        (ResponseStoreSettings::Redis { prefix, .. }, Some(redis)) => {
+            tracing::info!(
+                "responses.store is on: responses are kept in Redis, under the account that made them, for responses.retention"
+            );
+            Arc::new(RedisResponseStore::new(
+                redis,
+                prefix.clone(),
+                settings.retention,
+            ))
+        }
+        _ => {
             tracing::warn!(
                 "responses.store is memory: stored responses live in this process only, and a restart or another replica does not see them"
             );
-            Ok(Arc::new(MemoryResponseStore::new(settings.retention)))
+            Arc::new(MemoryResponseStore::new(settings.retention))
         }
-        ResponseStoreSettings::Redis { .. } => redis_response_store(settings).await,
     }
 }
 
-/// The Redis adapter of the response store.
-async fn redis_response_store(settings: &ResponsesSettings) -> Result<Arc<dyn ResponseStore>> {
+/// The response store's Redis, or `None` for a memory store.
+async fn store_redis(settings: &ResponsesSettings) -> Result<Option<RedisStore>> {
     let ResponseStoreSettings::Redis {
         url,
         cluster,
@@ -329,40 +373,40 @@ async fn redis_response_store(settings: &ResponsesSettings) -> Result<Arc<dyn Re
         timeout,
     } = &settings.store
     else {
-        return Err(anyhow!("responses.store is not a Redis"));
+        return Ok(None);
     };
-    let redis = RedisStore::connect(url.expose(), prefix, *timeout, ca.clone(), *cluster)
+    RedisStore::connect(url.expose(), prefix, *timeout, ca.clone(), *cluster)
         .await
+        .map(Some)
         .map_err(|_| {
             anyhow!("the response store's Redis did not answer at start (responses.store.redis)")
-        })?;
-    tracing::info!(
-        "responses.store is on: responses are kept in Redis, under the account that made them, for responses.retention"
-    );
-    Ok(Arc::new(RedisResponseStore::new(
-        redis,
-        prefix.clone(),
-        settings.retention,
-    )))
+        })
 }
 
-/// `adam-gateway purge-account <account_id>`: delete every key of one account from the response store, and print how many
-/// went. For the account deletion job (ADR-AG-0001, decision 6).
+/// `adam-gateway purge-account <account_id>`: delete every key of one account from the response store, and its debits
+/// waiting in the outbox (ADR-AG-0003), and print how many went. For the account deletion job (ADR-AG-0001, decision 6).
 async fn purge_account(config: &Config, account: &str) -> Result<u64> {
     let settings = config
         .responses
         .as_ref()
         .ok_or_else(|| anyhow!("the file has no responses.store: there is nothing to purge"))?;
-    if matches!(settings.store, ResponseStoreSettings::Memory) {
+    let Some(redis) = store_redis(settings).await? else {
         return Err(anyhow!(
             "responses.store is memory: its keys live in the serving process, and no other process can purge them"
         ));
-    }
-    let store = redis_response_store(settings).await?;
-    store
+    };
+    let store = response_store(settings, Some(redis.clone()));
+    let mut removed = store
         .purge_account(account)
         .await
-        .map_err(|_| anyhow!("the response store did not answer"))
+        .map_err(|_| anyhow!("the response store did not answer"))?;
+    if let Some(outbox) = config.treasury.as_ref().and_then(|t| t.outbox.as_ref()) {
+        removed += RedisOutbox::new(redis, outbox.prefix.clone())
+            .purge_account(account)
+            .await
+            .map_err(|_| anyhow!("the debit outbox did not answer"))?;
+    }
+    Ok(removed)
 }
 
 /// The signed-agent path (`identity.signedAgents`): the edge's verifier over the edge's Redis, for the gateway's audience,
