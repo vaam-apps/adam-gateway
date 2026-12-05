@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.0.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.6.0...adam-gateway-v5.0.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* a signed call with a body must use the new wire. The old media type `application/vnd.another.cose-stream+cbor-seq` and its parameters are no longer accepted, and a signer must send a single message (at most 4096 bytes) or a stream with the new `Stream-Header`.
+
+### Features
+
+* the new signed wire only, one short media type with a signed configuration item, and a single message for small bodies ([#49](https://github.com/vaam-apps/adam-gateway/issues/49)) ([f867844](https://github.com/vaam-apps/adam-gateway/commit/f867844243439778260750d54495b3fa8d496381))
+
 ## [4.6.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.5.2...adam-gateway-v4.6.0) (2026-12-05)
 
 
