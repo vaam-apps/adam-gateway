@@ -1,9 +1,9 @@
 //! What the gateway does with a provider's own error answer (HTTP 4xx and 5xx): it logs the status and a short reason, tells a
 //! model that wrote an unusable tool call apart from an outage, and never forwards a long body.
 //!
-//! The reason is the provider's `error.message` (or its text body) with control characters removed and cut to
-//! [`REASON_MAX_CHARS`] characters. A refusal of the kind below is logged with a fixed sentence instead, because the provider's
-//! message quotes what the model wrote. No request body, header or key is read here.
+//! The log gets the status, a fixed sentence and the body's length, never the provider's text: it can quote the prompt or what
+//! the model wrote. A caller of a body over [`BODY_PASS_MAX_BYTES`] gets the provider's `error.message`, cleaned and cut to
+//! [`REASON_MAX_CHARS`] characters. No request body, header or key is read here.
 
 use axum::http::StatusCode;
 use bytes::Bytes;
@@ -25,8 +25,10 @@ pub struct Verdict {
     pub status: StatusCode,
     /// The body for the caller, when it is not the provider's.
     pub body: Option<Bytes>,
-    /// Why, for the log: a fixed sentence or the provider's message cut short.
-    pub reason: String,
+    /// Why, for the log: a fixed sentence. Never the provider's text, which can quote the prompt or the model's output.
+    pub reason: &'static str,
+    /// The provider's body length in bytes, for the log.
+    pub body_len: usize,
     /// The stable code of the refusal, when the gateway knows it.
     pub code: Option<&'static str>,
 }
@@ -86,6 +88,7 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
     if status < 400 {
         return None;
     }
+    let body_len = body.len();
     let passed = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     let message = reason_of(body);
     if is_invalid_tool_arguments(&message) {
@@ -101,7 +104,8 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
             // 4xx on purpose: callers retry a 5xx, and a plain resend does not cure this.
             status: StatusCode::UNPROCESSABLE_ENTITY,
             body: Some(Bytes::from(body.to_string())),
-            reason: "the model's tool-call arguments are not valid JSON".to_owned(),
+            reason: "the model's tool-call arguments are not valid JSON",
+            body_len,
             code: Some(MODEL_OUTPUT_INVALID),
         });
     }
@@ -124,7 +128,8 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
     Some(Verdict {
         status: passed,
         body: replaced,
-        reason: message,
+        reason: "the provider refused the call",
+        body_len,
         code: None,
     })
 }
@@ -146,6 +151,7 @@ mod tests {
         assert_eq!(verdict.status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(verdict.code, Some(MODEL_OUTPUT_INVALID));
         assert!(!verdict.reason.contains("Quick"), "the quote is not logged");
+        assert_eq!(verdict.body_len, LLAMA.len());
         let body: Value = serde_json::from_slice(&verdict.body.unwrap()).unwrap();
         assert_eq!(body["error"]["code"], MODEL_OUTPUT_INVALID);
         assert_eq!(body["error"]["retryable"], false);
@@ -158,7 +164,8 @@ mod tests {
         let verdict = judge(503, body).unwrap();
         assert_eq!(verdict.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(verdict.body, None);
-        assert_eq!(verdict.reason, "slot unavailable");
+        assert_eq!(reason_of(body), "slot unavailable");
+        assert!(!verdict.reason.contains("slot"));
     }
 
     #[test]
@@ -166,10 +173,10 @@ mod tests {
         let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "word ".repeat(4_600));
         let verdict = judge(500, long.as_bytes()).unwrap();
         assert_eq!(verdict.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(verdict.reason.chars().count(), REASON_MAX_CHARS);
-        assert!(verdict.reason.starts_with("word word"));
+        assert_eq!(verdict.body_len, long.len());
         let sent = verdict.body.unwrap();
         assert!(sent.len() < 1024);
+        assert!(String::from_utf8_lossy(&sent).contains("word word"));
         let body: Value = serde_json::from_slice(&sent).unwrap();
         assert_eq!(body["error"]["code"], "provider_refused");
     }
