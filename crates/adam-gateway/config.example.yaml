@@ -70,6 +70,10 @@ budget:
     # is also in the usage log.
     debit:
       enabled: true              # false turns it off with the section kept
+      # false: cache writes stay inside `tokens.input`. true: they are their own meter, `tokens.cache_write`. adam-treasury
+      # refuses a debit batch whole when its price book lacks a meter in it, so turn this on only once the book prices
+      # `tokens.cache_write` for every model.
+      cacheWriteMeter: false
       queueCapacity: 10000       # debits waiting (1 to 1000000)
       concurrency: 4             # calls to adam-treasury at once (1 to 64)
       initialBackoffMs: 500      # the first wait before a resend (50 to 60000)

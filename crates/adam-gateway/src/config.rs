@@ -854,6 +854,10 @@ pub struct TreasurySection {
 pub struct DebitSection {
     /// The switch: `false` turns the debit off while the section stays (default true).
     pub enabled: Option<bool>,
+    /// Send cache writes as their own meter, `tokens.cache_write` (default false). Off, they stay inside `tokens.input`.
+    /// A batch is all-or-nothing in adam-treasury: turn this on only once its price book carries the meter, or each
+    /// call's whole debit is refused.
+    pub cache_write_meter: Option<bool>,
     /// Most debits waiting or being sent (1 to 1000000, default 10000). Past it a debit is dropped, counted and logged.
     pub queue_capacity: Option<u64>,
     /// Most calls to adam-treasury at once (1 to 64, default 4).
@@ -2290,6 +2294,7 @@ impl Config {
                             flush_timeout: d
                                 .flush_secs
                                 .map_or(defaults.flush_timeout, Duration::from_secs),
+                            cache_write_meter: d.cache_write_meter.unwrap_or(false),
                         }
                     }),
                 outbox: section
