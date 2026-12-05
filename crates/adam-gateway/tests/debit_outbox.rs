@@ -173,6 +173,7 @@ fn event(id: &str, account: &str) -> UsageEvent {
         thread_id: None,
         message_id: None,
         event_id: id.into(),
+        occurred_at: chrono::Utc::now(),
         operation: "responses",
         provider: "p".into(),
         duration_ms: 1,

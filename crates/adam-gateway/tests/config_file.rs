@@ -1528,3 +1528,52 @@ fn the_in_flight_cap_is_checked() {
         "{errors}"
     );
 }
+
+/// `reconcile` (ADR-AG-0008): the serving process ignores it, the job resolves only its own secrets.
+#[test]
+fn the_reconcile_section_is_checked_and_the_job_reads_no_provider_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    // The serving file loads with the section in it.
+    load(&base).unwrap();
+    let run = |text: &str| {
+        load_str::<FileConfig>("test.yaml", text, &ProcessResolver)
+            .and_then(|loaded| Config::reconcile_from_file(&loaded))
+            .map(|_| ())
+            .map_err(|errors| {
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+    };
+    // No provider key file exists in an empty directory, and the only errors are the S3 credential's (not in the test's
+    // environment): the providers' keys are not asked for.
+    let empty = EXAMPLE.to_owned();
+    let errors = run(&empty).unwrap_err();
+    assert!(errors.contains("reconcile.s3.accessKeyId"), "{errors}");
+    assert!(!errors.contains("providers"), "{errors}");
+    // The look-back must be below the intake window, which is a setting with its own default of 7.
+    for lookback in ["7", "9"] {
+        let text = base.replace("lookbackDays: 3 ", &format!("lookbackDays: {lookback} "));
+        let errors = errors_of(&text);
+        assert!(errors.contains("reconcile.lookbackDays"), "{errors}");
+    }
+    let text = base.replace("intakeWindowDays: 7 ", "intakeWindowDays: 3 ");
+    assert!(errors_of(&text).contains("reconcile.lookbackDays"));
+    let text = base.replace("settleMinutes: 120 ", "settleMinutes: 4320 ");
+    assert!(errors_of(&text).contains("reconcile.settleMinutes"));
+    // The job sends debits, so it needs the debit on.
+    let text = base.replace(
+        "enabled: true              # false turns it off",
+        "enabled: false              # false turns it off",
+    );
+    let errors = run(&text).unwrap_err();
+    assert!(errors.contains("budget.treasury.debit"), "{errors}");
+    // The S3 settings are checked.
+    let text = base.replace("partitionFormat: \"year", "partitionFormat: \"%Q/year");
+    assert!(errors_of(&text).contains("reconcile.s3.partitionFormat"));
+    let text = base.replace("partitionTimezone: UTC", "partitionTimezone: Europe/London");
+    assert!(errors_of(&text).contains("reconcile.s3.partitionTimezone"));
+}
