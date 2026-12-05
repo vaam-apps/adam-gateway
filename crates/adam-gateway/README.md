@@ -110,9 +110,18 @@ With `budget.treasury.debit` the gateway takes the balance down: after each mete
 
 ## One model, several providers
 
-A model can name `upstreams` instead of `provider` and `providerModel`: a list of a provider, its name for a model and a `weight` in percent, summing to 100. One provider can serve several of its models, for example two models on Bedrock and one on Vertex AI. A second account or region is another provider. Each call to the model goes to one upstream. Over any 100 calls on one replica, each upstream serves exactly its weight, and the upstreams take turns. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.
+A model can name `upstreams` instead of `provider` and `providerModel`: a list of a provider, its name for a model and a `weight` in percent, summing to 100. One provider can serve several of its models, for example two models on Bedrock and one on Vertex AI. A second account or region is another provider. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.
 
-A call that continues a stored response (`previous_response_id`) can land on another upstream than the one before. The gateway then sends the whole stored history instead of the upstream's own chain, as it does for any provider that keeps no responses. The example file has one such model, `example-shared-model`.
+**A conversation stays on one upstream** (ADR-AG-0006), so the provider's prompt cache serves each turn. Each call has a routing key, the first of these that applies:
+
+1. A create with `previous_response_id`: the upstream that served that stored response, while the model still lists it.
+2. A call that sends `prompt_cache_key` (Responses and Chat Completions): that key, within the caller's account.
+3. The conversation: the account, the model, the instructions or system prompt, and the first user message. A caller that resends its history sends the same first items on every turn, on every front door.
+4. Otherwise, the account.
+
+Weighted rendezvous hashing turns the key into an upstream. The same key always lands on the same upstream, on every replica. Each upstream serves its weight over many conversations, not over each 100 calls, and one long conversation stays on one upstream. A changed weight moves only the conversations it must. The key is never logged, stored or sent. `llm_upstream_pick_total` counts the picks by `model`, `provider` and `reason` (`chain`, `cache_key`, `conversation` or `account`).
+
+Listing the models and counting input tokens pick nothing: a count goes to the model's first upstream. The example file has one shared model, `example-shared-model`.
 
 ## The WebSocket mode
 
@@ -184,7 +193,7 @@ shared crate exports `http_requests_total`, `http_request_duration_seconds`, `rp
 GenAI follows `open-telemetry/semantic-conventions-genai` v0.1.0 (*verified 2026-11-30*): a `CLIENT` inference span per provider
 call, the metrics `gen_ai.client.inference.*` and `gen_ai.server.*`. The gateway's own are `llm_usage_missing_total`,
 `llm_usage_sink_failures_total`, `llm_response_store_failures_total` (by `operation`), `llm_response_upstream_delete_failures_total`, `llm_budget_decisions_total`, `llm_rate_limited_total` (by `model` and `scope`), `llm_streams_active`, `llm_flush_delay_seconds` and
-`llm_flush_late_total`, `llm_upstream_fallbacks_total`. **The gateway exports no prompt, completion, instruction, reasoning or key.** No metric label names an
+`llm_flush_late_total`, `llm_upstream_fallbacks_total`, `llm_upstream_pick_total` (by `model`, `provider` and `reason`). **The gateway exports no prompt, completion, instruction, reasoning or key.** No metric label names an
 account. `traceparent` goes to the provider.
 
 The usage record's `reasoning_tokens` is absent when the provider did not report it, and then so is the trailer's key 4:
