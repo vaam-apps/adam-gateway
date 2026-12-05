@@ -778,6 +778,8 @@ pub struct Options {
     pub anthropic: Option<AnthropicSettings>,
     /// A Gemini provider with these settings.
     pub gemini: Option<GeminiSettings>,
+    /// A provider the test built itself (its id `stub`, its own upstream), used instead of any of the above.
+    pub provider: Option<Arc<dyn ModelProvider>>,
     pub budget: Option<(BudgetMode, Arc<dyn BudgetSource>)>,
     pub identity: Option<Arc<dyn CallerIdentity>>,
     /// The signed-agent path (`identity.signedAgents`), as `main` builds it.
@@ -812,6 +814,7 @@ impl Default for Options {
             chat: None,
             anthropic: None,
             gemini: None,
+            provider: None,
             budget: None,
             identity: None,
             signed_agents: None,
@@ -856,7 +859,9 @@ pub async fn start(options: Options) -> Harness {
         .unwrap()
         .with_supports(supports.clone())
     };
-    let provider: Arc<dyn ModelProvider> = if let Some(settings) = options.gemini {
+    let provider: Arc<dyn ModelProvider> = if let Some(provider) = options.provider {
+        provider
+    } else if let Some(settings) = options.gemini {
         Arc::new(
             GeminiGenerateContent::new(
                 "stub".to_owned(),
