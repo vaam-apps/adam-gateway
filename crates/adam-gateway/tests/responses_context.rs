@@ -88,6 +88,7 @@ async fn put(
         instructions: instructions.map(str::to_owned),
         model: model.to_owned(),
         provider: "stub".to_owned(),
+        provider_model: None,
         background: false,
         previous: previous.map(str::to_owned),
     };

@@ -217,10 +217,6 @@ pub(crate) async fn continue_from(
     previous: StoredResponse,
     same_responses_provider: impl FnOnce(&StoredResponse) -> bool,
 ) -> Result<Continuation, GatewayError> {
-    let unavailable = |_: StoreError| {
-        telemetry.response_store_failure("get");
-        GatewayError::ResponseStoreUnavailable
-    };
     if same_responses_provider(&previous) {
         return Ok(Continuation::PassThrough);
     }
