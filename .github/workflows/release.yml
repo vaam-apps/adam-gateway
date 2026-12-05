@@ -17,9 +17,11 @@ name: Release
 # can open pull requests in the secret RELEASE_PLEASE_TOKEN (a fine-grained token with contents and pull-requests write, or a
 # GitHub App's) to get CI on the release pull request; without it the workflow falls back to GITHUB_TOKEN. The repository must
 # also allow Actions to create pull requests (Settings, Actions, General).
+# release/4.x is the maintenance line of 4.x (the old signed wire) until the 5.x cutover: release-please opens its release
+# pull requests against that branch (`target-branch` below), from its own manifest.
 on:
   push:
-    branches: [main]
+    branches: [main, release/4.x]
 
 # One run at a time; never cancel one half-way through tagging or publishing.
 concurrency:
@@ -54,6 +56,7 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          target-branch: ${{ github.ref_name }}
 
   release:
     name: image and chart
