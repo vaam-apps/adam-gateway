@@ -10,6 +10,7 @@ use adam_gateway::chat::{ChatFlavour, to_chat_request};
 use adam_gateway::gemini::{GeminiSettings, to_gemini_request};
 use adam_gateway::matrix::{self, Endpoint, Field, Handling, UNSUPPORTED};
 use adam_gateway::provider::{ResponsesEndpoint, UpstreamWire};
+use adam_gateway::provider_bedrock::{AnthropicBedrock, BedrockSettings, to_invoke_body};
 use common::{Options, entry, start};
 use serde_json::{Map, Value, json};
 
@@ -114,6 +115,7 @@ fn carries(wire: UpstreamWire, body: &Map<String, Value>) -> bool {
         UpstreamWire::GeminiGenerateContent => {
             to_gemini_request(body, GeminiSettings::default()).is_ok()
         }
+        UpstreamWire::AnthropicBedrock => to_invoke_body(body, &BedrockSettings::default()).is_ok(),
         UpstreamWire::Responses => true,
     }
 }
@@ -199,6 +201,25 @@ async fn the_refusal_codes_are_the_ones_the_matrix_names() {
                 ..Options::default()
             },
             UpstreamWire::GeminiGenerateContent,
+        ),
+        (
+            Options {
+                // Each refusal comes before a call, so the provider's address is never reached.
+                provider: Some(std::sync::Arc::new(
+                    AnthropicBedrock::new(
+                        "stub".to_owned(),
+                        "http://127.0.0.1:9",
+                        vec![adam_gateway::wire::Wire::Responses],
+                        Some("key".to_owned()),
+                        "aws.bedrock".to_owned(),
+                        std::time::Duration::from_secs(10),
+                        BedrockSettings::default(),
+                    )
+                    .unwrap(),
+                )),
+                ..Options::default()
+            },
+            UpstreamWire::AnthropicBedrock,
         ),
     ] {
         let harness = start(Options {
