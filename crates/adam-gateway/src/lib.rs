@@ -61,6 +61,7 @@ pub mod provider_vertex;
 pub mod provider_ws;
 pub mod responses;
 pub mod responses_ws;
+pub mod routing;
 pub mod signed_agents;
 pub mod sse;
 pub mod store;

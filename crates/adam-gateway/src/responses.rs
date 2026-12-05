@@ -31,6 +31,8 @@ pub(crate) struct Keep {
     pub(crate) instructions: Option<String>,
     pub(crate) model: String,
     pub(crate) provider: String,
+    /// The provider's name for the model: the upstream that served the call, with `provider` (ADR-AG-0006).
+    pub(crate) provider_model: String,
     /// The create's `previous_response_id`, as the caller sent it.
     pub(crate) previous: Option<String>,
 }
@@ -78,6 +80,7 @@ impl Keep {
             instructions: self.instructions,
             model: self.model,
             provider: self.provider,
+            provider_model: Some(self.provider_model),
             background: false,
             previous: self.previous,
         };
@@ -173,12 +176,37 @@ pub(crate) enum Continuation {
     Emulated,
 }
 
-/// Apply `previous_response_id` to `request` (ADR-AG-0001, table row 1): the same provider that keeps Responses state gets
-/// the id as it is; any other upstream gets the stored input items, the stored output items and the new input in `input`,
-/// with the id removed. The previous `instructions` are not carried (OpenAI's rule).
+/// The stored response `previous_id` of the caller's account, which a create continues.
 ///
 /// # Errors
 /// [`GatewayError::ResponseNotFound`] when the account has no such response; [`GatewayError::ResponseStoreUnavailable`] when
+/// the store did not answer.
+pub(crate) async fn previous_of(
+    store: &dyn ResponseStore,
+    telemetry: &Telemetry,
+    caller: &Caller,
+    previous_id: &str,
+) -> Result<StoredResponse, GatewayError> {
+    if !valid_response_id(previous_id) {
+        return Err(GatewayError::ResponseNotFound(previous_id.to_owned()));
+    }
+    store
+        .get(&caller.account_id, previous_id)
+        .await
+        .map_err(|_: StoreError| {
+            telemetry.response_store_failure("get");
+            GatewayError::ResponseStoreUnavailable
+        })?
+        .ok_or_else(|| GatewayError::ResponseNotFound(previous_id.to_owned()))
+}
+
+/// Apply `previous_response_id` to `request` (ADR-AG-0001, table row 1): the same provider that keeps Responses state gets
+/// the id as it is; any other upstream gets the stored input items, the stored output items and the new input in `input`,
+/// with the id removed. The previous `instructions` are not carried (OpenAI's rule). `previous` is the stored response
+/// `previous_id`, as [`previous_of`] read it.
+///
+/// # Errors
+/// [`GatewayError::ResponseNotFound`] when a response of the chain is gone; [`GatewayError::ResponseStoreUnavailable`] when
 /// the store did not answer.
 pub(crate) async fn continue_from(
     store: &dyn ResponseStore,
@@ -186,20 +214,13 @@ pub(crate) async fn continue_from(
     caller: &Caller,
     request: &mut Map<String, Value>,
     previous_id: &str,
+    previous: StoredResponse,
     same_responses_provider: impl FnOnce(&StoredResponse) -> bool,
 ) -> Result<Continuation, GatewayError> {
-    if !valid_response_id(previous_id) {
-        return Err(GatewayError::ResponseNotFound(previous_id.to_owned()));
-    }
     let unavailable = |_: StoreError| {
         telemetry.response_store_failure("get");
         GatewayError::ResponseStoreUnavailable
     };
-    let previous = store
-        .get(&caller.account_id, previous_id)
-        .await
-        .map_err(unavailable)?
-        .ok_or_else(|| GatewayError::ResponseNotFound(previous_id.to_owned()))?;
     if same_responses_provider(&previous) {
         return Ok(Continuation::PassThrough);
     }

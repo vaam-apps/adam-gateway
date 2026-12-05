@@ -905,6 +905,8 @@ pub struct Options {
     pub pipelines: Option<Pipelines>,
     pub key_file: Option<std::path::PathBuf>,
     pub models: Option<Vec<ModelEntry>>,
+    /// The models that several providers serve (`models[].upstreams`), as `main` hands them to the catalogue.
+    pub upstreams: std::collections::BTreeMap<String, Vec<adam_gateway::catalogue::Upstream>>,
     /// The API catalogue (ADR-0070), merged as `main` does.
     pub catalog: Option<adam_service::catalog::Catalog>,
     /// `listen.basePath`, as `main` applies it (default `/`).
@@ -938,6 +940,7 @@ impl Default for Options {
             pipelines: None,
             key_file: None,
             models: None,
+            upstreams: std::collections::BTreeMap::new(),
             catalog: None,
             base_path: adam_service::base_path::BasePath::root(),
             surfaces: adam_gateway::api::Surfaces::default(),
@@ -1040,14 +1043,17 @@ pub async fn start(options: Options) -> Harness {
         .budget
         .unwrap_or((BudgetMode::Off, Arc::new(Unwired)));
     let gateway = Arc::new(Gateway {
-        catalogue: Arc::new(ConfigCatalogue::new(options.models.unwrap_or_else(|| {
-            vec![
-                entry("m-json", "json-model", &["text"]),
-                entry("m-stream", "stream-model", &["text", "image"]),
-                entry("m-fail", "fail-model", &["text"]),
-                entry("m-late-fail", "late-fail-model", &["text"]),
-            ]
-        }))),
+        catalogue: Arc::new(
+            ConfigCatalogue::new(options.models.unwrap_or_else(|| {
+                vec![
+                    entry("m-json", "json-model", &["text"]),
+                    entry("m-stream", "stream-model", &["text", "image"]),
+                    entry("m-fail", "fail-model", &["text"]),
+                    entry("m-late-fail", "late-fail-model", &["text"]),
+                ]
+            }))
+            .with_upstreams(options.upstreams),
+        ),
         providers: HashMap::from([("stub".to_owned(), provider)]),
         identity: options.identity.unwrap_or_else(trusted),
         signed_agents: options.signed_agents,

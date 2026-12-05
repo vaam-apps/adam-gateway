@@ -60,6 +60,8 @@ tiktoken-rs.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
 uuid.workspace = true
+# The routing key of a shared model (ADR-AG-0006, routing.rs) and an upstream's score (catalogue.rs).
+xxhash-rust.workspace = true
 
 [dev-dependencies]
 # tests/signed_agents.rs uses ring (a normal dependency above) for the identity provider's seal key. tests/anthropic_vertex.rs
