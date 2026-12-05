@@ -202,33 +202,35 @@ providers:
     # `responses` upstream reads it; an Anthropic or Gemini provider counts upstream without being listed, and a Chat
     # Completions provider is always counted by the gateway.
     # supports: [compact]
-  # A provider that speaks Chat Completions, not Responses (ADR-0058, amended 2026-12-02): the Responses front door
-  # stays, the gateway translates at its edge. One adapter for DeepInfra, Fireworks, Together, OpenRouter, llama.cpp
-  # and Mistral; the `chat` block holds what differs. Reasoning effort: `reasoning_effort` (default; Fireworks,
-  # DeepInfra, llama.cpp, Mistral) or `reasoning_object` (OpenRouter's `reasoning: {effort}`). Output limit:
-  # `max_tokens` (default) or `max_completion_tokens`. `includeUsage` (default true) sends
-  # `stream_options.include_usage`: OpenAI and llama.cpp need it; DeepInfra, Together and OpenRouter are *unverified*.
+  # A named provider that speaks Chat Completions, not Responses: the Responses front door stays, and the gateway
+  # translates at its edge. Each named provider has its own wire and its own adapter (ADR-AG-0005), which knows the
+  # provider's names for the output limit, the reasoning effort and the usage option, where its usage and reasoning
+  # text come, its finish reasons and its error bodies. They take no `chat` block. The wires are `deepinfra`
+  # (`baseUrl` https://api.deepinfra.com/v1/openai), `openrouter`, `fireworks`, `together` and `mistral`; each calls
+  # `POST {baseUrl}/chat/completions`. What each adapter relies on, verified or not, is in its module's documentation
+  # (`src/provider_<wire>.rs`).
   - id: fireworks
     baseUrl: https://api.fireworks.ai/inference/v1
     wires: [responses]
-    upstreamWire: chat_completions
+    upstreamWire: fireworks
     apiKey: { file: /secrets/provider-fireworks/apiKey }
-    chat:
-      reasoningParam: reasoning_effort
-      maxTokensParam: max_tokens
-      includeUsage: true
-  # Mistral (docs read 2026-12-02): Chat Completions with typed `content` chunks and `model_length`, both read by the
-  # same adapter. It lists no `stream_options`, so `includeUsage` is false; `reasoning_effort` takes different values
-  # per model (Large 4: low, medium, high), and a value a model refuses comes back as the provider's own 400.
+  # Mistral's native endpoint, not its OpenAI-compatible preview. `reasoning_effort` takes different values per model
+  # (Large 4: low, medium, high), and a value a model refuses comes back as Mistral's own 400.
   - id: mistral
     baseUrl: https://api.mistral.ai/v1
     wires: [responses]
-    upstreamWire: chat_completions
+    upstreamWire: mistral
     apiKey: { file: /secrets/provider-mistral/apiKey }
-    chat:
-      reasoningParam: reasoning_effort
-      maxTokensParam: max_tokens
-      includeUsage: false
+  # - id: openrouter
+  #   baseUrl: https://openrouter.ai/api/v1
+  #   wires: [responses]
+  #   upstreamWire: openrouter
+  #   apiKey: { file: /secrets/provider-openrouter/apiKey }
+  # - id: together
+  #   baseUrl: https://api.together.ai/v1
+  #   wires: [responses]
+  #   upstreamWire: together
+  #   apiKey: { file: /secrets/provider-together/apiKey }
   # Anthropic's Messages API (ADR-0058, amended 2026-12-02), behind the same Responses front door. `version` is the
   # `anthropic-version` header; `auth` is `x_api_key` (default) or `bearer`; `defaultMaxTokens` fills the field
   # Messages requires when a call names none; `thinking: adaptive` asks for summarized thinking when a call asks
@@ -301,6 +303,21 @@ providers:
     wires: [responses]
     apiKey: { file: /secrets/provider-llama/apiKey }
     readTimeoutSecs: 900
+  # A self-hosted server that speaks Chat Completions, such as vLLM or llama.cpp's `/v1/chat/completions`:
+  # `upstreamWire: chat_completions`, the generic adapter, with the `chat` block for what differs. Reasoning effort:
+  # `reasoning_effort` (default) or `reasoning_object` (`reasoning: {effort}`). Output limit: `max_tokens` (default) or
+  # `max_completion_tokens`. `includeUsage` (default true) sends `stream_options.include_usage`, which vLLM and
+  # llama.cpp need to report the usage of a stream. A named provider has its own wire instead (above). The host is a
+  # placeholder, and a server on a private network may need no `apiKey`.
+  - id: vllm
+    baseUrl: https://vllm.example.invalid/v1
+    wires: [responses]
+    upstreamWire: chat_completions
+    readTimeoutSecs: 900
+    chat:
+      reasoningParam: reasoning_effort
+      maxTokensParam: max_tokens
+      includeUsage: true
 
 # `displayPricing` is what `/v1/models` lists: the price a deployment charges, in integer nano-USD per million tokens
 # (USD 1 per million is 1000000000). Nothing in the gateway computes with it: the collector's price table does the

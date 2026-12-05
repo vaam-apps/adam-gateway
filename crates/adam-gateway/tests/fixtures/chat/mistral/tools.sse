@@ -1,0 +1,4 @@
+data: {"id":"ms-2","object":"chat.completion.chunk","created":1790000000,"model":"mistral-large-4-0","choices":[{"index":0,"delta":{"role":"assistant","content":"","tool_calls":[{"id":"abc123xyz","index":0,"function":{"name":"get_weather","arguments":{"city":"Paris"}}},{"id":"def456uvw","index":0,"function":{"name":"get_time","arguments":{"city":"Paris"}}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1000,"completion_tokens":200,"total_tokens":1200,"prompt_tokens_details":{"cached_tokens":400,"audio_tokens":0}}}
+
+data: [DONE]
+
