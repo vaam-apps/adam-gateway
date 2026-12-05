@@ -1028,6 +1028,120 @@ fn a_model_with_upstreams_is_checked() {
     );
 }
 
+/// The example with an Amazon Bedrock provider at `base_url`, `section` (YAML lines) below its `genaiName`, and its key
+/// file in `dir`. The provider is `providers[5]`.
+fn with_bedrock(dir: &std::path::Path, base_url: &str, section: &str) -> String {
+    std::fs::create_dir_all(dir.join("provider-bedrock")).unwrap();
+    std::fs::write(dir.join("provider-bedrock/apiKey"), "bedrock-api-key\n").unwrap();
+    example(dir).replacen(
+        "  # A llama.cpp server,",
+        &format!(
+            "  - id: bedrock\n    baseUrl: {base_url}\n    wires: [responses]\n    upstreamWire: anthropic_bedrock\n    apiKey: {{ file: {}/provider-bedrock/apiKey }}\n    genaiName: aws.bedrock\n{section}  # A llama.cpp server,",
+            dir.display()
+        ),
+        1,
+    )
+}
+
+const BEDROCK_URL: &str = "https://bedrock-runtime.eu-central-1.amazonaws.com";
+
+#[test]
+fn a_bedrock_provider_is_read_with_its_defaults_and_its_key_is_never_printed() {
+    use adam_gateway::provider::UpstreamWire;
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(&with_bedrock(
+        dir.path(),
+        BEDROCK_URL,
+        "    bedrock: { region: eu-central-1 }\n",
+    ))
+    .expect("valid");
+    let bedrock = &config.providers[5];
+    assert_eq!(bedrock.id, "bedrock");
+    assert_eq!(bedrock.upstream_wire, UpstreamWire::AnthropicBedrock);
+    assert_eq!(bedrock.genai_name, "aws.bedrock");
+    assert_eq!(bedrock.bedrock.region, "eu-central-1");
+    assert_eq!(bedrock.bedrock.anthropic_version, "bedrock-2023-05-31");
+    assert_eq!(bedrock.bedrock.default_max_tokens, 8192);
+    assert_eq!(bedrock.key.as_ref().unwrap().expose(), "bedrock-api-key");
+    assert!(!format!("{config:?}").contains("bedrock-api-key"));
+
+    let set = load(&with_bedrock(
+        dir.path(),
+        BEDROCK_URL,
+        "    bedrock:\n      region: eu-central-1\n      anthropicVersion: \"2026-10-21\"\n      defaultMaxTokens: 1024\n      thinking: adaptive\n",
+    ))
+    .expect("valid");
+    let bedrock = &set.providers[5];
+    assert_eq!(bedrock.bedrock.anthropic_version, "2026-10-21");
+    assert_eq!(bedrock.bedrock.default_max_tokens, 1024);
+    assert_eq!(
+        bedrock.bedrock.thinking,
+        adam_gateway::anthropic::Thinking::Adaptive
+    );
+    // A host that is not AWS's (a stub, a proxy) is the operator's choice.
+    assert!(
+        load(&with_bedrock(
+            dir.path(),
+            "https://bedrock.example.invalid",
+            "    bedrock: { region: eu-central-1 }\n"
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_bedrock_section_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        // Missing on the Bedrock wire.
+        ("", "providers[5].bedrock"),
+        // Not a region, or not the region the host names.
+        (
+            "    bedrock: { region: Frankfurt }\n",
+            "providers[5].bedrock.region",
+        ),
+        (
+            "    bedrock: { region: us-east-1 }\n",
+            "providers[5].baseUrl",
+        ),
+        (
+            "    bedrock: { region: eu-central-1, defaultMaxTokens: 0 }\n",
+            "providers[5].bedrock.defaultMaxTokens",
+        ),
+        (
+            "    bedrock: { region: eu-central-1, anthropicVersion: \" \" }\n",
+            "providers[5].bedrock.anthropicVersion",
+        ),
+        // A WebSocket is refused as on every translated wire.
+        (
+            "    bedrock: { region: eu-central-1 }\n    transport: websocket\n",
+            "providers[5].transport",
+        ),
+    ];
+    for (section, key) in cases {
+        let errors = errors_of(&with_bedrock(dir.path(), BEDROCK_URL, section));
+        assert!(errors.contains(key), "{key}: {errors}");
+        assert!(!errors.contains("bedrock-api-key"), "{errors}");
+    }
+    // An unknown key in the section is refused: there is no access key pair to set.
+    assert!(
+        load(&with_bedrock(
+            dir.path(),
+            BEDROCK_URL,
+            "    bedrock: { region: eu-central-1, accessKeyId: x }\n"
+        ))
+        .is_err()
+    );
+    // The section on another wire is refused.
+    let text = example(dir.path()).replacen(
+        "    gemini:\n      thinking: default\n",
+        "    gemini:\n      thinking: default\n    bedrock: { region: us-east-1 }\n",
+        1,
+    );
+    let errors = errors_of(&text);
+    assert!(errors.contains("providers[4].bedrock"), "{errors}");
+}
+
 /// A Google service account key made up for the test: a fresh RSA key in the JSON file Google issues.
 fn service_account_key() -> String {
     use aws_lc_rs::encoding::AsDer as _;

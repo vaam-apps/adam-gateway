@@ -11,10 +11,9 @@ use std::time::Duration;
 
 use adam_gateway::anthropic::AnthropicSettings;
 use adam_gateway::catalogue::ModelEntry;
-use adam_gateway::provider_vertex::{DEFAULT_ANTHROPIC_VERSION, VertexSettings};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{Harness, Options, entry, start};
+use common::{Harness, Options, entry, start, start_stub};
 use serde_json::{Value, json};
 
 const PREDICT: &str = "/v1/projects/example-project/locations/us-east5/publishers/anthropic/models";
@@ -26,20 +25,21 @@ fn models() -> Vec<ModelEntry> {
         .collect()
 }
 
+/// A gateway whose provider is on Vertex AI, its token and Vertex endpoints a stub of its own; `stub` is that stub.
 async fn vertex() -> Harness {
-    start(Options {
-        vertex: Some((
+    let (stub, addr) = start_stub().await;
+    let mut harness = start(Options {
+        provider: Some(common::vertex_provider(
+            addr,
+            "us-east5",
             AnthropicSettings::default(),
-            VertexSettings {
-                project: "example-project".to_owned(),
-                region: "us-east5".to_owned(),
-                anthropic_version: DEFAULT_ANTHROPIC_VERSION.to_owned(),
-            },
         )),
         models: Some(models()),
         ..Options::default()
     })
-    .await
+    .await;
+    harness.stub = stub;
+    harness
 }
 
 async fn create(gw: &Harness, model: &str) -> reqwest::Response {

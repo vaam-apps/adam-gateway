@@ -18,6 +18,7 @@ use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
 use adam_gateway::limits::ModelLimits;
 use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode, UpstreamWire};
 use adam_gateway::provider_anthropic::AnthropicMessages;
+use adam_gateway::provider_bedrock::AnthropicBedrock;
 use adam_gateway::provider_chat::ChatCompletions;
 use adam_gateway::provider_gemini::GeminiGenerateContent;
 use adam_gateway::provider_vertex::AnthropicVertex;
@@ -107,6 +108,24 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                         provider.genai_name.clone(),
                         provider.read_timeout,
                         provider.anthropic.clone(),
+                    )
+                    .map_err(|_| {
+                        anyhow!(
+                            "the HTTP client of provider {} could not be built",
+                            provider.id
+                        )
+                    })?,
+                )
+            } else if provider.upstream_wire == UpstreamWire::AnthropicBedrock {
+                Arc::new(
+                    AnthropicBedrock::new(
+                        provider.id.clone(),
+                        &provider.base_url,
+                        provider.wires.clone(),
+                        key.clone(),
+                        provider.genai_name.clone(),
+                        provider.read_timeout,
+                        provider.bedrock.clone(),
                     )
                     .map_err(|_| {
                         anyhow!(

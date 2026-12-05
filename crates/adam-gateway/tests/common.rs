@@ -92,6 +92,35 @@ pub fn test_service_account(token_uri: &str) -> String {
     .to_string()
 }
 
+/// An Anthropic provider on Vertex AI (id `stub`, project `example-project`) whose Vertex endpoint and token endpoint are
+/// the stub at `addr` (`start_stub`), with a service account key made up for the test. For `Options::provider`.
+pub fn vertex_provider(
+    addr: std::net::SocketAddr,
+    region: &str,
+    settings: AnthropicSettings,
+) -> Arc<dyn ModelProvider> {
+    let account =
+        ServiceAccount::from_json(&test_service_account(&format!("http://{addr}/token"))).unwrap();
+    Arc::new(
+        AnthropicVertex::new(
+            "stub".to_owned(),
+            &format!("http://{addr}/v1"),
+            vec![Wire::Responses],
+            Arc::new(account),
+            "gcp.vertex_ai".to_owned(),
+            Duration::from_secs(10),
+            settings,
+            VertexSettings {
+                project: "example-project".to_owned(),
+                region: region.to_owned(),
+                anthropic_version: adam_gateway::provider_vertex::DEFAULT_ANTHROPIC_VERSION
+                    .to_owned(),
+            },
+        )
+        .unwrap(),
+    )
+}
+
 fn record(stub: &Stub, path: &str, headers: &HeaderMap, body: &Bytes) -> Value {
     let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let headers = headers
@@ -860,8 +889,8 @@ pub struct Options {
     pub anthropic: Option<AnthropicSettings>,
     /// A Gemini provider with these settings.
     pub gemini: Option<GeminiSettings>,
-    /// An Anthropic provider on Vertex AI with these settings, its token endpoint the stub's (`/token`).
-    pub vertex: Option<(AnthropicSettings, VertexSettings)>,
+    /// A provider the test built itself (its id `stub`, its own upstream), used instead of any of the above.
+    pub provider: Option<Arc<dyn ModelProvider>>,
     pub budget: Option<(BudgetMode, Arc<dyn BudgetSource>)>,
     pub identity: Option<Arc<dyn CallerIdentity>>,
     /// The signed-agent path (`identity.signedAgents`), as `main` builds it.
@@ -896,7 +925,7 @@ impl Default for Options {
             chat: None,
             anthropic: None,
             gemini: None,
-            vertex: None,
+            provider: None,
             budget: None,
             identity: None,
             signed_agents: None,
@@ -941,24 +970,8 @@ pub async fn start(options: Options) -> Harness {
         .unwrap()
         .with_supports(supports.clone())
     };
-    let provider: Arc<dyn ModelProvider> = if let Some((settings, vertex)) = options.vertex.clone()
-    {
-        let account =
-            ServiceAccount::from_json(&test_service_account(&format!("http://{addr}/token")))
-                .unwrap();
-        Arc::new(
-            AnthropicVertex::new(
-                "stub".to_owned(),
-                &format!("http://{addr}/v1"),
-                options.wires,
-                Arc::new(account),
-                "gcp.vertex_ai".to_owned(),
-                Duration::from_secs(10),
-                settings,
-                vertex,
-            )
-            .unwrap(),
-        )
+    let provider: Arc<dyn ModelProvider> = if let Some(provider) = options.provider {
+        provider
     } else if let Some(settings) = options.gemini {
         Arc::new(
             GeminiGenerateContent::new(

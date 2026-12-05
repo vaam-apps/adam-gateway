@@ -76,6 +76,7 @@ use crate::catalogue::{
 use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
 use crate::gemini::{GeminiSettings, GeminiThinking};
 use crate::provider::{ResponsesEndpoint, TransportMode, UpstreamWire};
+use crate::provider_bedrock::{BEDROCK_VERSION, BedrockSettings, is_region};
 use crate::wire::Wire;
 
 /// The default port.
@@ -1034,6 +1035,8 @@ pub struct ProviderSection {
     pub anthropic: Option<AnthropicSection>,
     /// What differs per Gemini provider. Only with `upstreamWire: gemini_generate_content`.
     pub gemini: Option<GeminiSection>,
+    /// What an Amazon Bedrock provider needs. Required with `upstreamWire: anthropic_bedrock`, refused otherwise.
+    pub bedrock: Option<BedrockSection>,
     /// Where an Anthropic model on Vertex AI is, and the service account that calls it. Required with, and only with,
     /// `upstreamWire: anthropic_vertex`.
     pub vertex: Option<VertexSection>,
@@ -1051,6 +1054,21 @@ pub struct VertexSection {
     pub credentials: SecretRef,
     /// The body's `anthropic_version` (default `vertex-2023-10-16`).
     pub anthropic_version: Option<String>,
+}
+
+/// What an Anthropic-on-Amazon-Bedrock provider needs (`upstreamWire: anthropic_bedrock`). Its `baseUrl` is the Bedrock
+/// Runtime endpoint, `https://bedrock-runtime.{region}.amazonaws.com`, and its `apiKey` an Amazon Bedrock API key.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BedrockSection {
+    /// The AWS region (`us-east-1`). Required. When `baseUrl` is an `amazonaws.com` host, it must name this region.
+    pub region: String,
+    /// The body's `anthropic_version` (default `bedrock-2023-05-31`, the value AWS's Claude request page requires).
+    pub anthropic_version: Option<String>,
+    /// `max_tokens` when a call names none: the Messages body requires it (default 8192).
+    pub default_max_tokens: Option<u64>,
+    /// `default` (no `thinking` field) or `adaptive` (summarized thinking when the call asks for an effort).
+    pub thinking: Option<Thinking>,
 }
 
 /// What a Gemini provider needs that the others do not (ADR-0058, amended 2026-12-02).
@@ -1418,6 +1436,63 @@ fn vertex_rules(
     }
 }
 
+/// `providers[].bedrock`: required with `upstreamWire: anthropic_bedrock` and refused with any other wire; a region
+/// shaped like one, and the one an `amazonaws.com` `baseUrl` names.
+fn bedrock_rules(
+    key: &str,
+    provider: &ProviderSection,
+    wire: UpstreamWire,
+    errors: &mut Vec<FileError>,
+) {
+    let bedrock = wire == UpstreamWire::AnthropicBedrock;
+    let Some(section) = &provider.bedrock else {
+        if bedrock {
+            errors.push(FileError::rule(
+                format!("{key}.bedrock"),
+                "required with `upstreamWire: anthropic_bedrock`: write `bedrock: {{ region: us-east-1 }}`",
+            ));
+        }
+        return;
+    };
+    if !bedrock {
+        errors.push(FileError::rule(
+            format!("{key}.bedrock"),
+            "only with `upstreamWire: anthropic_bedrock`",
+        ));
+    }
+    if !is_region(&section.region) {
+        errors.push(FileError::rule(
+            format!("{key}.bedrock.region"),
+            "expected an AWS region such as `us-east-1`",
+        ));
+    } else if let Ok(url) = reqwest::Url::parse(provider.base_url.as_deref().unwrap_or_default())
+        && let Some(host) = url.host_str()
+        && host.ends_with(".amazonaws.com")
+        && !host.contains(&format!(".{}.", section.region))
+    {
+        errors.push(FileError::rule(
+            format!("{key}.baseUrl"),
+            "an amazonaws.com host of another region than bedrock.region",
+        ));
+    }
+    if section
+        .anthropic_version
+        .as_deref()
+        .is_some_and(|v| v.trim().is_empty())
+    {
+        errors.push(FileError::rule(
+            format!("{key}.bedrock.anthropicVersion"),
+            format!("must not be empty (default `{BEDROCK_VERSION}`)"),
+        ));
+    }
+    if section.default_max_tokens == Some(0) {
+        errors.push(FileError::rule(
+            format!("{key}.bedrock.defaultMaxTokens"),
+            "expected at least 1",
+        ));
+    }
+}
+
 impl Rules for FileConfig {
     fn rules(&self) -> Vec<FileError> {
         let mut errors = self.catalog.rules("catalog");
@@ -1589,6 +1664,7 @@ impl Rules for FileConfig {
                     "expected at least 1",
                 ));
             }
+            bedrock_rules(&key, provider, wire, &mut errors);
             if provider.chat.is_some() && !chat {
                 errors.push(FileError::rule(
                     format!("{key}.chat"),
@@ -1772,6 +1848,8 @@ pub struct ProviderSettings {
     pub anthropic: AnthropicSettings,
     /// The Gemini differences.
     pub gemini: GeminiSettings,
+    /// The Amazon Bedrock settings (the defaults for a provider of another wire).
+    pub bedrock: BedrockSettings,
     /// With `upstreamWire: anthropic_vertex`: where the model is, and the service account read from its file.
     pub vertex: Option<VertexProvider>,
 }
@@ -2022,6 +2100,20 @@ impl Config {
                                 .and_then(|a| a.default_max_tokens)
                                 .unwrap_or(default.default_max_tokens),
                             thinking: section.and_then(|a| a.thinking).unwrap_or_default(),
+                        }
+                    },
+                    bedrock: {
+                        let section = provider.bedrock.as_ref();
+                        let default = BedrockSettings::default();
+                        BedrockSettings {
+                            region: section.map_or(default.region, |b| b.region.clone()),
+                            anthropic_version: section
+                                .and_then(|b| b.anthropic_version.clone())
+                                .unwrap_or(default.anthropic_version),
+                            default_max_tokens: section
+                                .and_then(|b| b.default_max_tokens)
+                                .unwrap_or(default.default_max_tokens),
+                            thinking: section.and_then(|b| b.thinking).unwrap_or_default(),
                         }
                     },
                     chat: {
