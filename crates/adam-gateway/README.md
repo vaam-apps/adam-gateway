@@ -16,7 +16,7 @@ Each provider-compatible surface has its own prefix, and no surface sits at the 
 
 | Surface | Key | Default | Routes |
 |---|---|---|---|
-| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/chat/completions` (legacy), `{prefix}/models`, `{prefix}/models/{id}` |
+| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/responses/{response_id}/context`, `{prefix}/chat/completions` (legacy), `{prefix}/models`, `{prefix}/models/{id}` |
 | Anthropic Messages | `surfaces.anthropic.basePath` | `/anthropic/v1` | `{prefix}/messages`, `{prefix}/models`, `{prefix}/models/{id}` |
 
 The gateway serves no Gemini-compatible surface. It speaks that wire only to providers, and a `surfaces.gemini` key is refused. A prefix of `/` is refused, and so is the same prefix for two surfaces. The old `/v1/...` paths answer 404, with no alias.
@@ -36,7 +36,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | A cloud agent's signed call, checked here and billed to its run's account ([signed agents](#signed-agents), off by default) | |
 | Usage facts (tokens, model, provider, account, timings) as an OpenTelemetry log record, from a JSON body and from the final stream event | The collector's price table, so a record has no cost yet |
 | `llm_streams_active`, `llm_flush_delay_seconds`, `llm_flush_late_total`, the GenAI metrics and spans; `/healthz`, `/readyz` | The load test of the study; key reload |
-| Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items and `previous_response_id` on any upstream | Conversations (`conversation`) |
+| Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items, the context breakdown and `previous_response_id` on any upstream | Conversations (`conversation`) |
 | Per-model rate limits, per account and in total ([rate limits](#rate-limits), off when `limits` is absent) | |
 | The budget gate: `enforce` asks adam-treasury's `getAllowed` before every metered call: 402 when refused, 503 `budget_unavailable` when it cannot be read ([the balance check](#the-balance-check)) | mTLS to adam-treasury |
 
@@ -110,9 +110,18 @@ With `budget.treasury.debit` the gateway takes the balance down: after each mete
 
 ## One model, several providers
 
-A model can name `upstreams` instead of `provider` and `providerModel`: a list of a provider, its name for a model and a `weight` in percent, summing to 100. One provider can serve several of its models, for example two models on Bedrock and one on Vertex AI. A second account or region is another provider. Each call to the model goes to one upstream. Over any 100 calls on one replica, each upstream serves exactly its weight, and the upstreams take turns. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.
+A model can name `upstreams` instead of `provider` and `providerModel`: a list of a provider, its name for a model and a `weight` in percent, summing to 100. One provider can serve several of its models, for example two models on Bedrock and one on Vertex AI. A second account or region is another provider. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.
 
-A call that continues a stored response (`previous_response_id`) can land on another upstream than the one before. The gateway then sends the whole stored history instead of the upstream's own chain, as it does for any provider that keeps no responses. The example file has one such model, `example-shared-model`.
+**A conversation stays on one upstream** (ADR-AG-0006), so the provider's prompt cache serves each turn. Each call has a routing key, the first of these that applies:
+
+1. A create with `previous_response_id`: the upstream that served that stored response, while the model still lists it.
+2. A call that sends `prompt_cache_key` (Responses and Chat Completions): that key, within the caller's account.
+3. The conversation: the account, the model, the instructions or system prompt, and the first user message. A caller that resends its history sends the same first items on every turn, on every front door.
+4. Otherwise, the account.
+
+Weighted rendezvous hashing turns the key into an upstream. The same key always lands on the same upstream, on every replica. Each upstream serves its weight over many conversations, not over each 100 calls, and one long conversation stays on one upstream. A changed weight moves only the conversations it must. The key is never logged, stored or sent. `llm_upstream_pick_total` counts the picks by `model`, `provider` and `reason` (`chain`, `cache_key`, `conversation` or `account`).
+
+Listing the models and counting input tokens pick nothing: a count goes to the model's first upstream. The example file has one shared model, `example-shared-model`.
 
 ## The WebSocket mode
 
@@ -129,6 +138,8 @@ A call that continues a stored response (`previous_response_id`) can land on ano
 ## Stored responses
 
 `responses.store` (off when absent) keeps each response the gateway answered, per account, so a caller can retrieve, delete and list its input items, and continue from it with `previous_response_id` on any upstream. Details: [stored responses](../../docs/response-store.md).
+
+`GET /openai/v1/responses/{id}/context` tells how much of the model's context window a stored conversation uses, split into eight categories (ADR-AG-0007). The total is the last turn's real usage; the split is estimated with the model's tokenizer and scaled to it. Not metered, no provider call. Details: [context breakdown](../../docs/context.md).
 
 ## Background responses
 
@@ -155,7 +166,7 @@ Each is a trait with a first adapter and a fake in `testkit`.
 
 | Port | Module | First adapter |
 |---|---|---|
-| `ModelProvider` | `provider`, `provider_ws`, `provider_chat`, `provider_anthropic`, `provider_bedrock`, `provider_vertex`, `provider_gemini` | `OpenAiCompatible`: a bearer key from a file, `/responses` passed through over SSE (and `/responses/input_tokens`, when the provider lists it). Each adapter has `count_input_tokens`, which by default says it cannot count. `OpenAiWebSocket`: the same over the Responses WebSocket mode. `ChatCompletions`: any Chat Completions provider, translated at the edge. `AnthropicMessages`: Anthropic's Messages API. `AnthropicBedrock`: Anthropic's models on Amazon Bedrock (`InvokeModelWithResponseStream`, an Amazon Bedrock API key as a bearer key, AWS's event-stream framing read by `eventstream`). `AnthropicVertex`: the same Messages body on Google Cloud Vertex AI (`upstreamWire: anthropic_vertex`), with the model in the path and an OAuth2 token made from a service account key (`vertex.credentials`). `GeminiGenerateContent`: Gemini's native API |
+| `ModelProvider` | `provider`, `provider_ws`, `provider_chat`, `provider_deepinfra`, `provider_openrouter`, `provider_fireworks`, `provider_together`, `provider_mistral`, `provider_anthropic`, `provider_bedrock`, `provider_vertex`, `provider_gemini` | `OpenAiCompatible`: a bearer key from a file, `/responses` passed through over SSE (and `/responses/input_tokens`, when the provider lists it). Each adapter has `count_input_tokens`, which by default says it cannot count. `OpenAiWebSocket`: the same over the Responses WebSocket mode. `ChatUpstream<A>`: a Chat Completions upstream translated at the edge, with one `ChatAdapter` per wire for what differs (the request's field names, the reasoning and usage fields, the finish reasons, the error body; ADR-AG-0005): `DeepInfra`, `OpenRouter`, `Fireworks`, `Together` and `Mistral`, each documenting what it relies on as verified or not. `ChatCompletions` is `ChatUpstream<SelfHosted>`, for a self-hosted server, with the `chat` block. `AnthropicMessages`: Anthropic's Messages API. `AnthropicBedrock`: Anthropic's models on Amazon Bedrock (`InvokeModelWithResponseStream`, an Amazon Bedrock API key as a bearer key, AWS's event-stream framing read by `eventstream`). `AnthropicVertex`: the same Messages body on Google Cloud Vertex AI (`upstreamWire: anthropic_vertex`), with the model in the path and an OAuth2 token made from a service account key (`vertex.credentials`). `GeminiGenerateContent`: Gemini's native API |
 | `Catalogue` | `catalogue` | `ConfigCatalogue` |
 | `UsageSink` | `usage` | `OtelLogSink`, `JsonLinesSink` |
 | `Billing` (`record_usage`) | `debit` | `DebitQueue` and `DebitingSink` over `adam-billing`; `FakeBilling` in tests |
@@ -177,7 +188,7 @@ shared crate exports `http_requests_total`, `http_request_duration_seconds`, `rp
 GenAI follows `open-telemetry/semantic-conventions-genai` v0.1.0 (*verified 2026-11-30*): a `CLIENT` inference span per provider
 call, the metrics `gen_ai.client.inference.*` and `gen_ai.server.*`. The gateway's own are `llm_usage_missing_total`,
 `llm_usage_sink_failures_total`, `llm_response_store_failures_total` (by `operation`), `llm_response_upstream_delete_failures_total`, `llm_budget_decisions_total`, `llm_rate_limited_total` (by `model` and `scope`), `llm_streams_active`, `llm_flush_delay_seconds` and
-`llm_flush_late_total`, `llm_upstream_fallbacks_total`. **The gateway exports no prompt, completion, instruction, reasoning or key.** No metric label names an
+`llm_flush_late_total`, `llm_upstream_fallbacks_total`, `llm_upstream_pick_total` (by `model`, `provider` and `reason`). **The gateway exports no prompt, completion, instruction, reasoning or key.** No metric label names an
 account. `traceparent` goes to the provider.
 
 The usage record's `reasoning_tokens` is absent when the provider did not report it, and then so is the trailer's key 4:
@@ -191,6 +202,7 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 `tests/responses_compact.rs` (compact passed through and emulated on three stubs, the summary a later create carries, a malformed blob, a foreign item, identity, budget, metering),
 `tests/websocket.rs` (a stub upstream over WebSocket: the same SSE answer, compact stream and usage facts as the SSE adapter, a provider error event, a refused upgrade, `websocket_then_sse`, a close in the middle; and `measure_memory_and_first_token_per_stream`, ignored, run by hand),
 `tests/chat_completions.rs` (a Chat Completions stub: the same compact stream and usage facts as the Responses adapter, the Responses SSE and object, reasoning, tool calls in pieces, the request translation per flavour, refusals, cut and error streams, an OpenRouter-shaped stream),
+`tests/provider_adapters.rs` (one stub per named Chat Completions provider, answering from `tests/fixtures/chat/<provider>/` in reads of 7 bytes: each provider's names for the limit, the effort and the usage option, the bearer key and no caller headers, text, reasoning, usage and tool calls read the same, each error body reshaped as OpenAI's with its status, OpenRouter's error after the `200`),
 `tests/anthropic.rs` (an Anthropic stub: summed input counts, thinking, tool calls in pieces, the Responses SSE and object, the headers and the required `max_tokens`, the error reshaped, cut and error streams),
 `tests/messages.rs` (the Anthropic Messages front door: a whole answer, the stream's event order, a tool-use round trip through an Anthropic provider, the budget refusals, Anthropic's error shape, a failure mid-answer, stop sequences, the model list),
 `tests/chat_front_door.rs` (the legacy Chat Completions front door: translation, both answer forms, tool calls, reasoning, the usage chunk, refusals, the legacy headers, identity and balance),

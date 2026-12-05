@@ -9,11 +9,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use xxhash_rust::xxh3::xxh3_64_with_seed;
+
+use crate::routing::{PickReason, RouteKey, Routing};
 
 /// The price a model is listed at, in nano-USD per million tokens. Display only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,8 +148,12 @@ pub struct ModelEntry {
 pub trait Catalogue: Send + Sync {
     /// Every model, in a stable order.
     fn models(&self) -> Vec<Arc<ModelEntry>>;
-    /// One model by the name a caller used.
+    /// One model by the name a caller used, as the model list shows it. For a model that several providers serve, this
+    /// is its first upstream: what a call that has no routing key goes to (an input token count). It picks nothing.
     fn model(&self, id: &str) -> Option<Arc<ModelEntry>>;
+    /// The upstreams of a model that several providers serve, `None` for any other model (ADR-AG-0006). A call of such
+    /// a model picks its upstream with [`SharedModel::pick`].
+    fn shared(&self, id: &str) -> Option<&SharedModel>;
 }
 
 /// One provider of a model that more than one provider serves (`models[].upstreams[]`), and the share of the
@@ -162,26 +168,72 @@ pub struct Upstream {
     pub weight: u32,
 }
 
-/// A stride coprime with 100: slot `n * STRIDE % 100` visits every slot from 0 to 99 once in any 100 calls, so the
-/// upstreams of a model take turns instead of serving their shares in blocks.
-const STRIDE: u64 = 37;
+/// The seed of an upstream's score. It is part of the routing: a new seed moves every conversation to a new upstream once.
+const SCORE_SEED: u64 = 0x6164_616d_2d75_7073;
 
-/// The upstreams of one model, each as a ready catalogue entry, and where each one's slots end.
+/// 2^53: a score's 53 random bits, as a fraction of this, are a number in (0, 1) that an `f64` holds exactly.
+const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
+
+/// One upstream of a shared model: its ready catalogue entry, its name as the score reads it, and its weight.
 #[derive(Debug)]
-struct Weighted {
-    entries: Vec<Arc<ModelEntry>>,
-    /// `ends[i]` is the sum of the weights up to and including upstream `i`; the last is 100.
-    ends: Vec<u32>,
-    calls: AtomicU64,
+struct Choice {
+    entry: Arc<ModelEntry>,
+    /// The provider and the provider model, each with its length, so no two pairs write the same bytes.
+    name: Vec<u8>,
+    weight: f64,
 }
 
-impl Weighted {
-    fn pick(&self) -> Arc<ModelEntry> {
-        let n = self.calls.fetch_add(1, Ordering::Relaxed);
-        // `% 100` keeps the slot below 100, so it fits in a u32.
-        let slot = u32::try_from(n.wrapping_mul(STRIDE) % 100).unwrap_or(0);
-        let index = self.ends.iter().position(|end| slot < *end).unwrap_or(0);
-        Arc::clone(&self.entries[index])
+impl Choice {
+    /// Weighted rendezvous hashing (ADR-AG-0006): `u` is a hash of the key and this upstream's name, in (0, 1); the score
+    /// is `-ln(u) / weight`, and the lowest score wins. Over many keys each upstream wins its weight's share, and a
+    /// changed weight moves only the keys whose winner it changes.
+    fn score(&self, key: &RouteKey) -> f64 {
+        let mut bytes = Vec::with_capacity(16 + self.name.len());
+        bytes.extend_from_slice(&key.digest().to_le_bytes());
+        bytes.extend_from_slice(&self.name);
+        let hash = xxh3_64_with_seed(&bytes, SCORE_SEED);
+        // The top 53 bits, and half a step, as a fraction: never 0, never 1.
+        let unit = ((hash >> 11) as f64 + 0.5) / TWO_POW_53;
+        -unit.ln() / self.weight
+    }
+}
+
+/// The upstreams of a model that several providers serve, and their weights (ADR-AG-0006).
+#[derive(Debug)]
+pub struct SharedModel {
+    choices: Vec<Choice>,
+}
+
+impl SharedModel {
+    /// The upstream a call goes to, and the rule that chose it: the upstream of `routing.chain` while this model still
+    /// lists it, else the upstream of `routing.key` by weighted rendezvous hashing. The same routing always picks the
+    /// same upstream, on every replica. Nothing is counted or kept: the pick is a function of its arguments.
+    #[must_use]
+    pub fn pick(&self, routing: &Routing<'_>) -> (Arc<ModelEntry>, PickReason) {
+        if let Some((provider, provider_model)) = routing.chain
+            && let Some(choice) = self.choices.iter().find(|choice| {
+                choice.entry.provider == provider && choice.entry.provider_model == provider_model
+            })
+        {
+            return (Arc::clone(&choice.entry), PickReason::Chain);
+        }
+        (self.by_key(&routing.key), routing.key.reason())
+    }
+
+    /// The upstream with the lowest score for `key`; on a tie (a chance of about 2^-53), the first listed.
+    fn by_key(&self, key: &RouteKey) -> Arc<ModelEntry> {
+        let mut best: Option<(f64, &Choice)> = None;
+        for choice in &self.choices {
+            let score = choice.score(key);
+            if best.is_none_or(|(lowest, _)| score < lowest) {
+                best = Some((score, choice));
+            }
+        }
+        // `choices` is never empty: `with_upstreams` keeps only lists whose weights sum to 100.
+        best.map_or_else(
+            || Arc::clone(&self.choices[0].entry),
+            |(_, choice)| Arc::clone(&choice.entry),
+        )
     }
 }
 
@@ -189,7 +241,7 @@ impl Weighted {
 #[derive(Debug)]
 pub struct ConfigCatalogue {
     models: BTreeMap<String, Arc<ModelEntry>>,
-    weighted: BTreeMap<String, Weighted>,
+    shared: BTreeMap<String, SharedModel>,
 }
 
 impl ConfigCatalogue {
@@ -201,40 +253,43 @@ impl ConfigCatalogue {
                 .into_iter()
                 .map(|model| (model.id.clone(), Arc::new(model)))
                 .collect(),
-            weighted: BTreeMap::new(),
+            shared: BTreeMap::new(),
         }
     }
 
-    /// Serve the models named in `upstreams` from several providers, each upstream its weight's share of the calls.
-    /// Over any 100 calls on one replica, each upstream serves exactly its weight. The file's rules make the weights
-    /// of a model sum to 100; an id that names no model, or a list whose weights do not sum to 100, is ignored.
+    /// Serve the models named in `upstreams` from several providers, each upstream its weight's share of the calls
+    /// (ADR-AG-0006). The share is statistical: over many conversations each upstream serves its weight, and every call
+    /// of one conversation goes to the same upstream. The file's rules make the weights of a model sum to 100; an id
+    /// that names no model, or a list whose weights do not sum to 100, is ignored.
     #[must_use]
     pub fn with_upstreams(mut self, upstreams: BTreeMap<String, Vec<Upstream>>) -> Self {
         for (id, list) in upstreams {
             let Some(base) = self.models.get(&id) else {
                 continue;
             };
-            let mut end = 0;
-            let mut ends = Vec::with_capacity(list.len());
-            let mut entries = Vec::with_capacity(list.len());
-            for upstream in &list {
-                end += upstream.weight;
-                ends.push(end);
-                let mut entry = ModelEntry::clone(base);
-                entry.provider.clone_from(&upstream.provider);
-                entry.provider_model.clone_from(&upstream.provider_model);
-                entries.push(Arc::new(entry));
+            let total: u32 = list.iter().map(|upstream| upstream.weight).sum();
+            if total != 100 {
+                continue;
             }
-            if end == 100 {
-                self.weighted.insert(
-                    id,
-                    Weighted {
-                        entries,
-                        ends,
-                        calls: AtomicU64::new(0),
-                    },
-                );
-            }
+            let choices = list
+                .iter()
+                .map(|upstream| {
+                    let mut entry = ModelEntry::clone(base);
+                    entry.provider.clone_from(&upstream.provider);
+                    entry.provider_model.clone_from(&upstream.provider_model);
+                    let mut name = Vec::new();
+                    for part in [&upstream.provider, &upstream.provider_model] {
+                        name.extend_from_slice(&(part.len() as u64).to_le_bytes());
+                        name.extend_from_slice(part.as_bytes());
+                    }
+                    Choice {
+                        entry: Arc::new(entry),
+                        name,
+                        weight: f64::from(upstream.weight),
+                    }
+                })
+                .collect();
+            self.shared.insert(id, SharedModel { choices });
         }
         self
     }
@@ -246,10 +301,11 @@ impl Catalogue for ConfigCatalogue {
     }
 
     fn model(&self, id: &str) -> Option<Arc<ModelEntry>> {
-        match self.weighted.get(id) {
-            Some(weighted) => Some(weighted.pick()),
-            None => self.models.get(id).cloned(),
-        }
+        self.models.get(id).cloned()
+    }
+
+    fn shared(&self, id: &str) -> Option<&SharedModel> {
+        self.shared.get(id)
     }
 }
 
@@ -397,6 +453,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{Catalogue, ConfigCatalogue, ModelEntry, Upstream, usd_per_token, usd_per_unit};
+    use crate::routing::{PickReason, RouteKey, Routing};
 
     fn entry(id: &str) -> ModelEntry {
         ModelEntry {
@@ -424,49 +481,159 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_upstream_serves_its_weight_of_every_hundred_calls() {
-        let catalogue = ConfigCatalogue::new(vec![entry("sonnet"), entry("plain")]).with_upstreams(
-            BTreeMap::from([(
+    fn shared(weights: &[(&str, u32)]) -> ConfigCatalogue {
+        ConfigCatalogue::new(vec![entry("sonnet"), entry("plain")]).with_upstreams(BTreeMap::from(
+            [(
                 "sonnet".to_owned(),
-                vec![upstream("a", 50), upstream("b", 30), upstream("c", 20)],
-            )]),
-        );
-        for _ in 0..3 {
-            let mut served = BTreeMap::<String, u32>::new();
-            for _ in 0..100 {
-                let model = catalogue.model("sonnet").expect("listed");
-                assert_eq!(model.id, "sonnet");
-                assert_eq!(model.provider_model, format!("{}-model", model.provider));
-                *served.entry(model.provider.clone()).or_default() += 1;
-            }
-            assert_eq!(
-                served,
-                BTreeMap::from([
-                    ("a".to_owned(), 50),
-                    ("b".to_owned(), 30),
-                    ("c".to_owned(), 20)
-                ])
+                weights.iter().map(|(p, w)| upstream(p, *w)).collect(),
+            )],
+        ))
+    }
+
+    /// The provider `key` lands on.
+    fn landing(catalogue: &ConfigCatalogue, key: RouteKey) -> String {
+        let shared = catalogue.shared("sonnet").expect("shared");
+        let (entry, reason) = shared.pick(&Routing { chain: None, key });
+        assert_eq!(reason, key.reason());
+        assert_eq!(entry.id, "sonnet");
+        assert_eq!(entry.provider_model, format!("{}-model", entry.provider));
+        entry.provider.clone()
+    }
+
+    /// `n` keys no test chose: a random conversation id each, within a few accounts.
+    fn random_keys(n: usize) -> Vec<RouteKey> {
+        (0..n)
+            .map(|i| {
+                RouteKey::cache_key(
+                    &format!("acct-{}", i % 7),
+                    &uuid::Uuid::new_v4().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn over_many_keys_each_upstream_serves_its_weight() {
+        const KEYS: usize = 100_000;
+        let weights = [("a", 50), ("b", 30), ("c", 20)];
+        let catalogue = shared(&weights);
+        let mut served = BTreeMap::<String, usize>::new();
+        for key in random_keys(KEYS) {
+            *served.entry(landing(&catalogue, key)).or_default() += 1;
+        }
+        let mut worst = 0.0_f64;
+        for (provider, weight) in weights {
+            let share = served.get(provider).copied().unwrap_or(0) as f64 * 100.0 / KEYS as f64;
+            let off = (share - f64::from(weight)).abs();
+            worst = worst.max(off);
+            assert!(
+                off <= 1.0,
+                "{provider}: {share:.2} % of the calls for a weight of {weight} %"
+            );
+        }
+        eprintln!("largest deviation from a weight over {KEYS} keys: {worst:.3} percentage points");
+        // The account fallback spreads the same way.
+        let mut by_account = BTreeMap::<String, usize>::new();
+        for i in 0..KEYS {
+            let key = RouteKey::account(&format!("acct-{i}"));
+            *by_account.entry(landing(&catalogue, key)).or_default() += 1;
+        }
+        for (provider, weight) in weights {
+            let share = by_account.get(provider).copied().unwrap_or(0) as f64 * 100.0 / KEYS as f64;
+            assert!(
+                (share - f64::from(weight)).abs() <= 1.0,
+                "{provider}: {share:.2} %"
             );
         }
         // A model with one provider is untouched, and the list names each model once.
+        assert!(catalogue.shared("plain").is_none());
         assert_eq!(catalogue.model("plain").expect("listed").provider, "first");
         assert_eq!(catalogue.models().len(), 2);
     }
 
     #[test]
-    fn the_upstreams_take_turns() {
+    fn the_same_key_always_lands_on_the_same_upstream() {
+        let catalogue = shared(&[("a", 50), ("b", 30), ("c", 20)]);
+        // A second catalogue from the same file (another replica, or after a restart) agrees.
+        let replica = shared(&[("a", 50), ("b", 30), ("c", 20)]);
+        for key in random_keys(1_000) {
+            let first = landing(&catalogue, key);
+            for _ in 0..5 {
+                assert_eq!(landing(&catalogue, key), first);
+            }
+            assert_eq!(landing(&replica, key), first);
+        }
+        // The pick is a function of the key and the names: it does not depend on the process. These keys and names land
+        // where they did when this test was written; a change here moves every conversation once.
+        let fixed: Vec<String> = ["one", "two", "three", "four", "five", "six"]
+            .iter()
+            .map(|id| landing(&catalogue, RouteKey::cache_key("acct", id)))
+            .collect();
+        assert_eq!(fixed, PINNED);
+    }
+
+    /// Where the keys `one` to `six` of account `acct` land on a, b and c at 50, 30 and 20.
+    const PINNED: [&str; 6] = ["a", "a", "c", "c", "c", "c"];
+
+    #[test]
+    fn a_changed_weight_moves_only_a_minority_of_keys() {
+        const KEYS: usize = 100_000;
+        let before = shared(&[("a", 50), ("b", 30), ("c", 20)]);
+        let after = shared(&[("a", 40), ("b", 40), ("c", 20)]);
+        let keys = random_keys(KEYS);
+        let moved = keys
+            .iter()
+            .filter(|key| landing(&before, **key) != landing(&after, **key))
+            .count();
+        let moved = moved as f64 / KEYS as f64;
+        eprintln!(
+            "moving 10 points of weight from a to b moved {:.2} % of the keys",
+            moved * 100.0
+        );
+        // At least the 10 % that must move, and far from all of them.
+        assert!((0.09..0.25).contains(&moved), "{moved}");
+    }
+
+    #[test]
+    fn a_chain_stays_on_its_upstream_while_the_model_lists_it() {
         let catalogue = ConfigCatalogue::new(vec![entry("m")]).with_upstreams(BTreeMap::from([(
             "m".to_owned(),
-            vec![upstream("a", 50), upstream("b", 50)],
+            vec![
+                upstream("a", 50),
+                // One provider with two of its models.
+                Upstream {
+                    provider: "a".to_owned(),
+                    provider_model: "a-other".to_owned(),
+                    weight: 30,
+                },
+                upstream("b", 20),
+            ],
         )]));
-        let first: Vec<String> = (0..10)
-            .map(|_| catalogue.model("m").expect("listed").provider.clone())
-            .collect();
-        assert!(
-            first.iter().any(|p| p == "a") && first.iter().any(|p| p == "b"),
-            "{first:?}"
-        );
+        let shared = catalogue.shared("m").expect("shared");
+        for key in random_keys(200) {
+            let (by_key, _) = shared.pick(&Routing { chain: None, key });
+            for (provider, provider_model) in [("a", "a-model"), ("a", "a-other"), ("b", "b-model")]
+            {
+                let (entry, reason) = shared.pick(&Routing {
+                    chain: Some((provider, provider_model)),
+                    key,
+                });
+                assert_eq!(reason, PickReason::Chain);
+                assert_eq!(
+                    (entry.provider.as_str(), entry.provider_model.as_str()),
+                    (provider, provider_model)
+                );
+            }
+            // An upstream the model no longer lists (or another provider's model of the same name): the key decides.
+            for gone in [("c", "c-model"), ("b", "a-other")] {
+                let (entry, reason) = shared.pick(&Routing {
+                    chain: Some(gone),
+                    key,
+                });
+                assert_eq!(reason, PickReason::CacheKey);
+                assert_eq!(entry, by_key);
+            }
+        }
     }
 
     #[test]
@@ -475,8 +642,18 @@ mod tests {
             "m".to_owned(),
             vec![upstream("a", 60), upstream("b", 30)],
         )]));
-        for _ in 0..20 {
-            assert_eq!(catalogue.model("m").expect("listed").provider, "first");
+        assert!(catalogue.shared("m").is_none());
+        assert_eq!(catalogue.model("m").expect("listed").provider, "first");
+    }
+
+    #[test]
+    fn looking_a_model_up_picks_nothing() {
+        // The list, a model's page and an input token count read the first upstream, whatever was asked before.
+        let catalogue = shared(&[("a", 50), ("b", 50)]);
+        let base = catalogue.model("sonnet").expect("listed");
+        for key in random_keys(100) {
+            let _ = landing(&catalogue, key);
+            assert_eq!(catalogue.model("sonnet").expect("listed"), base);
         }
     }
 

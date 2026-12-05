@@ -1,0 +1,12 @@
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-or1","object":"chat.completion.chunk","created":1790000000,"model":"vendor/some-model","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"let me think","reasoning_details":[{"type":"reasoning.text","text":"let me think","index":0}]},"finish_reason":null,"native_finish_reason":null}],"provider":"SomeProvider"}
+
+data: {"id":"gen-or1","object":"chat.completion.chunk","created":1790000000,"model":"vendor/some-model","choices":[{"index":0,"delta":{"role":"assistant","content":"the answer"},"finish_reason":null,"native_finish_reason":null}],"provider":"SomeProvider"}
+
+data: {"id":"gen-or1","object":"chat.completion.chunk","created":1790000000,"model":"vendor/some-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop","native_finish_reason":"stop"}],"provider":"SomeProvider"}
+
+data: {"id":"gen-or1","object":"chat.completion.chunk","created":1790000000,"model":"vendor/some-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop","native_finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":200,"total_tokens":1200,"cost":0,"cost_details":{"upstream_inference_cost":0},"prompt_tokens_details":{"cached_tokens":400,"cache_write_tokens":100,"audio_tokens":0},"completion_tokens_details":{"reasoning_tokens":120}},"provider":"SomeProvider"}
+
+data: [DONE]
+

@@ -1,0 +1,12 @@
+data: {"id":"tg-2","object":"chat.completion.chunk","created":1790000000,"model":"zai-org/GLM-5.3","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"tg-2","object":"chat.completion.chunk","created":1790000000,"model":"zai-org/GLM-5.3","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":"}}]},"finish_reason":null}]}
+
+data: {"id":"tg-2","object":"chat.completion.chunk","created":1790000000,"model":"zai-org/GLM-5.3","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Paris\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"tg-2","object":"chat.completion.chunk","created":1790000000,"model":"zai-org/GLM-5.3","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"tg-2","object":"chat.completion.chunk","created":1790000000,"model":"zai-org/GLM-5.3","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":200,"total_tokens":1200,"cached_tokens":400}}
+
+data: [DONE]
+

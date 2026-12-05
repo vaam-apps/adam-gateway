@@ -19,6 +19,8 @@ adam-service = { workspace = true }
 # The port to adam-treasury (ADR-0052): the balance check asks `getAllowed` through it (ADR-0058, slice 3). It brings
 # openbilling-sdk and its generated client.
 adam-billing.workspace = true
+# The rules of `GET {openai}/responses/{id}/context` (ADR-AG-0007): categories, counting and scaling, shared with a desktop app.
+adam-context = { workspace = true, features = ["tiktoken", "serde"] }
 # The signed-agent path (`identity.signedAgents`): the edge's own check of a COSE signature, against the sealed records in
 # the edge's Redis.
 adam-request-verify.workspace = true
@@ -58,6 +60,8 @@ tiktoken-rs.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
 uuid.workspace = true
+# The routing key of a shared model (ADR-AG-0006, routing.rs) and an upstream's score (catalogue.rs).
+xxhash-rust.workspace = true
 
 [dev-dependencies]
 # tests/signed_agents.rs uses ring (a normal dependency above) for the identity provider's seal key. tests/anthropic_vertex.rs

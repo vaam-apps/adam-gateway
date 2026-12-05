@@ -261,14 +261,19 @@ async fn the_framed_answer_reads_as_anthropic_s_with_the_three_input_counts_summ
     assert_eq!(whole["output"][0]["content"][0]["text"], "the answer");
     assert_eq!(whole["usage"]["input_tokens"], 1000);
     assert_eq!(whole["usage"]["output_tokens"], 500);
+    assert_eq!(
+        whole["usage"]["input_tokens_details"]["cache_write_tokens"],
+        100
+    );
     let usage = gw.usage.wait_for(1).await;
     assert_eq!(
         (
             usage[0].prompt_tokens,
             usage[0].cached_tokens,
+            usage[0].cache_write_tokens,
             usage[0].completion_tokens
         ),
-        (1000, 400, 500)
+        (1000, 400, 100, 500)
     );
 
     let sse = gw

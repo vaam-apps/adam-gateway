@@ -10,6 +10,7 @@ The repository holds the gateway and the crates it shares. The two stream codecs
 | Path | What it is |
 |---|---|
 | `crates/adam-gateway` | The service: library `adam_gateway`, binary `adam-gateway`. Its README is the reference |
+| `crates/adam-context` | The rules of a conversation's context breakdown, shared with a desktop app ([its README](crates/adam-context/README.md)) |
 | `crates/adam-service` | Config file loading, telemetry, the edge's identity stamp, graceful serve |
 | `crates/adam-billing` | The port to the billing service and a fake for tests |
 | `crates/adam-request-verify` | The check of a COSE-signed request against the sealed records in Redis |
@@ -23,6 +24,7 @@ The repository holds the gateway and the crates it shares. The two stream codecs
 | Method and path | What it does |
 |---|---|
 | `POST /openai/v1/responses` | The Responses API, streamed as SSE or as the compact stream (`Accept: application/cbor-seq`) |
+| `GET /openai/v1/responses/{id}/context` | How much of the context window a stored conversation uses, by category ([docs](docs/context.md)) |
 | `GET /openai/v1/models`, `GET /openai/v1/models/{id}` | The model list |
 | `POST /openai/v1/chat/completions` | **Legacy.** Chat Completions, for old clients. Use the Responses API ([docs](docs/chat-completions.md)) |
 | `POST /anthropic/v1/messages` | The Messages API |

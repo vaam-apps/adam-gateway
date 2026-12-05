@@ -36,8 +36,21 @@ pub enum UpstreamWire {
     /// OpenAI's Responses API, passed through.
     #[default]
     Responses,
-    /// Chat Completions (`POST {baseUrl}/chat/completions`), translated from and to Responses.
+    /// Chat Completions (`POST {baseUrl}/chat/completions`) on a self-hosted server (llama.cpp, vLLM), translated from
+    /// and to Responses, with the differences in the provider's `chat` block.
     ChatCompletions,
+    /// DeepInfra's Chat Completions, through its own adapter (ADR-AG-0005).
+    #[serde(rename = "deepinfra")]
+    DeepInfra,
+    /// OpenRouter's Chat Completions, through its own adapter (ADR-AG-0005).
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    /// Fireworks AI's Chat Completions, through its own adapter (ADR-AG-0005).
+    Fireworks,
+    /// Together AI's Chat Completions, through its own adapter (ADR-AG-0005).
+    Together,
+    /// Mistral AI's Chat Completions, through its own adapter (ADR-AG-0005).
+    Mistral,
     /// Anthropic's Messages API (`POST {baseUrl}/messages`), translated from and to Responses.
     AnthropicMessages,
     /// Gemini's native `streamGenerateContent`, translated from and to Responses.

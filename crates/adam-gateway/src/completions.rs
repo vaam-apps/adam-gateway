@@ -33,7 +33,7 @@ use futures_util::{Stream, StreamExt as _};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, sleep_until};
 
-use crate::api::{Answer, Gateway, Tapped, forward};
+use crate::api::{Answer, Built, Gateway, Tapped, forward};
 use crate::catalogue::ModelEntry;
 use crate::error::GatewayError;
 use crate::event::{Ending, Event};
@@ -1116,7 +1116,12 @@ pub(crate) async fn chat_completions(
                 .map_err(|_| GatewayError::InvalidRequest("the body is not JSON"))?;
             let (request, asked) = to_responses_request(&value)?;
             ask = asked;
-            Ok(request)
+            // `prompt_cache_key` is not carried upstream, but it routes the call (ADR-AG-0006).
+            let cache_key = value
+                .get("prompt_cache_key")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Ok(Built { request, cache_key })
         },
     )
     .await;

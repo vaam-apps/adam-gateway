@@ -71,10 +71,11 @@ async fn the_compact_stream_and_the_usage_facts_sum_the_three_input_counts() {
         (
             usage[0].prompt_tokens,
             usage[0].cached_tokens,
+            usage[0].cache_write_tokens,
             usage[0].completion_tokens,
             usage[0].reasoning_tokens
         ),
-        (1000, 400, 500, None),
+        (1000, 400, 100, 500, None),
         "input_tokens 500 + cache write 100 + cache read 400; thinking tokens are not reported apart"
     );
 }
@@ -139,6 +140,12 @@ async fn the_responses_sse_and_the_whole_object_are_rendered_from_the_events() {
         .unwrap();
     assert_eq!(whole["output"][0]["content"][0]["text"], "the answer");
     assert_eq!(whole["usage"]["input_tokens"], 1000);
+    assert_eq!(
+        whole["usage"]["input_tokens_details"]["cache_write_tokens"],
+        100
+    );
+    let usage = gw.usage.wait_for(1).await;
+    assert_eq!(usage[0].cache_write_tokens, 100);
 }
 
 #[tokio::test]

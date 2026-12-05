@@ -344,6 +344,7 @@ pub(crate) async fn start(
         instructions: keep.instructions.clone(),
         model: keep.model.clone(),
         provider: keep.provider.clone(),
+        provider_model: Some(keep.provider_model.clone()),
         background: true,
         previous: keep.previous.clone(),
     };
@@ -499,6 +500,7 @@ impl Task {
             instructions: keep.instructions.clone(),
             model: keep.model.clone(),
             provider: keep.provider.clone(),
+            provider_model: Some(keep.provider_model.clone()),
             background: true,
             previous: keep.previous.clone(),
         };
