@@ -1,5 +1,23 @@
 # Changelog
 
+## [5.2.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v5.1.0...adam-gateway-v5.2.0) (2026-12-05)
+
+
+### Features
+
+* **budget:** a limits section with only redis counts the in-flight cap alone ([#64](https://github.com/vaam-apps/adam-gateway/issues/64)) ([8ff6d1d](https://github.com/vaam-apps/adam-gateway/commit/8ff6d1d86c7aa200ad3ea1fe35a55099b213227b))
+* **budget:** cap a person's metered calls in flight ([#60](https://github.com/vaam-apps/adam-gateway/issues/60)) ([57caea0](https://github.com/vaam-apps/adam-gateway/commit/57caea078fdd1bfb35ca1fb02137aff19d261919))
+* **catalogue:** a conversation stays on one upstream ([#67](https://github.com/vaam-apps/adam-gateway/issues/67)) ([b2b7e84](https://github.com/vaam-apps/adam-gateway/commit/b2b7e848fdd1f8314cfa683ee239bb29b2c91638))
+* **catalogue:** one provider can serve several of a shared model's upstreams ([#59](https://github.com/vaam-apps/adam-gateway/issues/59)) ([34f73fe](https://github.com/vaam-apps/adam-gateway/commit/34f73fe1fdfc436e06683c52a7cc0ac056186fe5))
+* **debit:** resend dropped, refused and stopped debits from an outbox in the store's Redis ([#65](https://github.com/vaam-apps/adam-gateway/issues/65)) ([368446a](https://github.com/vaam-apps/adam-gateway/commit/368446a49ceb6b297d0a504b504140c4b36dca12))
+* **provider:** one adapter per named Chat Completions provider ([#70](https://github.com/vaam-apps/adam-gateway/issues/70)) ([514e9f9](https://github.com/vaam-apps/adam-gateway/commit/514e9f9664c9260bbc454e22157178284e001b71))
+* **responses:** answer a conversation's context breakdown ([#69](https://github.com/vaam-apps/adam-gateway/issues/69)) ([516660d](https://github.com/vaam-apps/adam-gateway/commit/516660d7dfa8ae058168f1bcf80a890a4385c57a))
+
+
+### Bug Fixes
+
+* **usage:** carry the cache-write tokens translated wires report ([#71](https://github.com/vaam-apps/adam-gateway/issues/71)) ([2cb46b9](https://github.com/vaam-apps/adam-gateway/commit/2cb46b953e352885b498e68654524936fbfc0221))
+
 ## [5.1.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v5.0.0...adam-gateway-v5.1.0) (2026-12-05)
 
 
