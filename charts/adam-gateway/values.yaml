@@ -148,6 +148,12 @@ config:
   # (at 4) only when the deployment adds `limits`, and a file that sets it without `limits` does not load. A deployment
   # with `limits` that wants another cap adds it under `budget`:
   #     maxInFlight: 4
+  # With `treasury.debit` the gateway also debits each metered call. A debit dropped, refused or caught by a stop
+  # waits in an outbox in the response store's Redis and is sent again from there (ADR-AG-0003): the outbox is on
+  # whenever `responses.store.redis` is set, with no Secret or egress of its own. Its keys, all optional:
+  #   treasury: { url: ..., debit: { outbox: { parkDays: 7, keyPrefix: "gw:debits:" } } }
+  # Keep `responses.background.drainOnStop` plus `debit.flushSecs` plus 5 seconds under the pods' termination grace
+  # period: the last 5 seconds move what is still queued to the outbox.
   budget:
     mode: enforce
   # The rate limit of each model, per person and in total (default off: nothing is limited). A deployment adds, in

@@ -1349,6 +1349,93 @@ fn a_credentials_file_that_is_not_a_service_account_key_is_refused_without_its_c
     );
 }
 
+/// The example with the debit's `outbox` section set to `outbox` (inserted under `flushSecs`), and `responses`.
+fn with_outbox(dir: &std::path::Path, outbox: &str, responses: &str) -> String {
+    let text = with_responses(dir, responses);
+    let at = "      flushSecs: 20              # how long a stop waits for the queue to empty (0 to 120)\n";
+    assert!(text.contains(at), "the example's debit section moved");
+    text.replace(at, &format!("{at}      outbox: {outbox}\n"))
+}
+
+#[test]
+fn the_debit_outbox_is_on_with_the_response_stores_redis_and_off_without_it() {
+    use adam_gateway::debit_outbox::OutboxSettings;
+    let dir = tempfile::tempdir().unwrap();
+    let redis = "responses:\n  store: { redis: { url: { file: REDIS } } }\n";
+    // No Redis store: no outbox, and the file still loads.
+    let treasury = load(&example(dir.path())).unwrap().treasury.unwrap();
+    assert!(treasury.debit.is_some() && treasury.outbox.is_none());
+    let memory = "responses:\n  store: { memory: {} }\n";
+    let treasury = load(&with_responses(dir.path(), memory))
+        .unwrap()
+        .treasury
+        .unwrap();
+    assert!(treasury.outbox.is_none());
+    // The store's Redis: on, with the defaults (7 days, `gw:debits:`).
+    let treasury = load(&with_responses(dir.path(), redis))
+        .unwrap()
+        .treasury
+        .unwrap();
+    assert_eq!(treasury.outbox, Some(OutboxSettings::default()));
+    assert_eq!(OutboxSettings::default().park.as_secs(), 7 * 86_400);
+    assert_eq!(OutboxSettings::default().prefix, "gw:debits:");
+    // Its keys, and its switch.
+    let set = with_outbox(
+        dir.path(),
+        "{ parkDays: 3, keyPrefix: 'llm:debits:' }",
+        redis,
+    );
+    let outbox = load(&set).unwrap().treasury.unwrap().outbox.unwrap();
+    assert_eq!(outbox.park.as_secs(), 3 * 86_400);
+    assert_eq!(outbox.prefix, "llm:debits:");
+    let off = with_outbox(dir.path(), "{ enabled: false }", redis);
+    assert!(load(&off).unwrap().treasury.unwrap().outbox.is_none());
+    // The debit off is no outbox either.
+    let debit_off = with_responses(dir.path(), redis).replace("enabled: true", "enabled: false");
+    assert!(load(&debit_off).unwrap().treasury.unwrap().outbox.is_none());
+}
+
+#[test]
+fn the_debit_outbox_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let redis = "responses:\n  store: { redis: { url: { file: REDIS } } }\n";
+    for (outbox, responses, key) in [
+        ("{ parkDays: 0 }", redis, "debit.outbox.parkDays"),
+        ("{ parkDays: 91 }", redis, "debit.outbox.parkDays"),
+        (
+            "{ keyPrefix: '{debits}:' }",
+            redis,
+            "debit.outbox.keyPrefix",
+        ),
+        ("{ keyPrefix: '' }", redis, "debit.outbox.keyPrefix"),
+        // It may not reach the store's keys, nor the store its own.
+        (
+            "{ keyPrefix: 'gw:responses:debits:' }",
+            redis,
+            "debit.outbox.keyPrefix",
+        ),
+        ("{ keyPrefix: 'gw:' }", redis, "debit.outbox.keyPrefix"),
+        ("{ retries: 3 }", redis, "budget.treasury"),
+        // Asked for, with no Redis to live in.
+        (
+            "{ parkDays: 7 }",
+            "responses:\n  store: { memory: {} }\n",
+            "budget.treasury.debit.outbox",
+        ),
+    ] {
+        let text = with_outbox(dir.path(), outbox, responses);
+        let errors = errors_of(&text);
+        assert!(errors.contains(key), "{outbox}: {errors}");
+    }
+    // Off, it needs no Redis.
+    let off = with_outbox(
+        dir.path(),
+        "{ enabled: false }",
+        "responses:\n  store: { memory: {} }\n",
+    );
+    assert!(load(&off).is_ok());
+}
+
 #[test]
 fn the_in_flight_cap_is_four_with_limits_and_off_without_them() {
     let dir = tempfile::tempdir().unwrap();
