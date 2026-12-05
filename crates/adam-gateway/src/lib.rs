@@ -39,6 +39,7 @@ pub mod compact;
 pub mod compaction;
 pub mod completions;
 pub mod config;
+pub mod context;
 pub mod debit;
 pub mod debit_outbox;
 pub mod error;

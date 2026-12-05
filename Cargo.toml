@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/adam-billing", "crates/adam-gateway", "crates/adam-llm-load", "crates/adam-request-verify", "crates/adam-service"]
+members = ["crates/adam-billing", "crates/adam-context", "crates/adam-gateway", "crates/adam-llm-load", "crates/adam-request-verify", "crates/adam-service"]
 
 [workspace.package]
 edition = "2024"
@@ -24,6 +24,8 @@ await_holding_refcell_ref = "deny"
 # A member says `x.workspace = true` and adds only its own features. A version is changed here and nowhere else.
 [workspace.dependencies]
 adam-billing = { path = "crates/adam-billing" }
+# The context breakdown's rules (ADR-AG-0007). The gateway turns on `serde` for its answer.
+adam-context = { path = "crates/adam-context", default-features = false }
 # The stream crates live in vaam-apps/adam-stream, pinned to a full sha: a wire change lands there first, then this pin moves.
 adam-cose-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "1576bafe42b5f61f0dca4f25e030aaa0948b814c" }
 adam-llm-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "1576bafe42b5f61f0dca4f25e030aaa0948b814c" }

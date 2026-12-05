@@ -1,0 +1,25 @@
+[package]
+name = "adam-context"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "How much of a model's context window a conversation uses, by category (ADR-AG-0007): the counting and scaling rules the gateway and a desktop app share"
+
+[features]
+default = ["tiktoken"]
+# Count text with OpenAI's BPE tables (`o200k_base`, `cl100k_base`). The tables ship inside tiktoken-rs, so counting never
+# goes to the network. Without the feature, only the character count is there.
+tiktoken = ["dep:tiktoken-rs"]
+# `Serialize` and `Deserialize` for the public types, in the gateway's wire names (`tool_calls`, `estimated_by_characters`).
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+tiktoken-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

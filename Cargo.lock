@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-context"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tiktoken-rs",
+]
+
+[[package]]
 name = "adam-cose-stream"
 version = "1.0.3"
 source = "git+https://github.com/vaam-apps/adam-stream?rev=1576bafe42b5f61f0dca4f25e030aaa0948b814c#1576bafe42b5f61f0dca4f25e030aaa0948b814c"
@@ -32,6 +41,7 @@ name = "adam-gateway"
 version = "4.8.0"
 dependencies = [
  "adam-billing",
+ "adam-context",
  "adam-llm-stream",
  "adam-request-verify",
  "adam-service",
