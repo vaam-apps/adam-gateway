@@ -29,7 +29,7 @@ dependencies = [
 [[package]]
 name = "adam-cose-stream"
 version = "2.0.0"
-source = "git+https://github.com/vaam-apps/adam-stream?rev=714059f44968f0173a14744c2de4294bab8f8498#714059f44968f0173a14744c2de4294bab8f8498"
+source = "git+https://github.com/vaam-apps/adam-stream?rev=bad341895923e9c046ca1ba0732ce44f4e2ba532#bad341895923e9c046ca1ba0732ce44f4e2ba532"
 dependencies = [
  "ciborium",
  "ring",
@@ -102,12 +102,12 @@ dependencies = [
 [[package]]
 name = "adam-llm-stream"
 version = "0.4.0"
-source = "git+https://github.com/vaam-apps/adam-stream?rev=714059f44968f0173a14744c2de4294bab8f8498#714059f44968f0173a14744c2de4294bab8f8498"
+source = "git+https://github.com/vaam-apps/adam-stream?rev=bad341895923e9c046ca1ba0732ce44f4e2ba532#bad341895923e9c046ca1ba0732ce44f4e2ba532"
 
 [[package]]
 name = "adam-request-verify"
 version = "0.1.0"
-source = "git+https://github.com/vaam-apps/adam-stream?rev=714059f44968f0173a14744c2de4294bab8f8498#714059f44968f0173a14744c2de4294bab8f8498"
+source = "git+https://github.com/vaam-apps/adam-stream?rev=bad341895923e9c046ca1ba0732ce44f4e2ba532#bad341895923e9c046ca1ba0732ce44f4e2ba532"
 dependencies = [
  "adam-cose-stream",
  "async-trait",
