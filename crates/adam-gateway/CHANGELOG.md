@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.9.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.8.0...adam-gateway-v4.9.0) (2026-12-05)
+
+
+### Features
+
+* backport conversation routing, per-provider adapters, cache-write usage and the context breakdown to 4.x ([#73](https://github.com/vaam-apps/adam-gateway/issues/73)) ([c391c9f](https://github.com/vaam-apps/adam-gateway/commit/c391c9fd9b18ec0e4b1fa7c89fc01d42297d23df))
+* **debit:** backport the cache-write meter and the Apache-2.0 licence to 4.x ([#77](https://github.com/vaam-apps/adam-gateway/issues/77)) ([803b63c](https://github.com/vaam-apps/adam-gateway/commit/803b63cdfa33a6964932515699e752f94dd49003))
+
 ## [4.8.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.7.0...adam-gateway-v4.8.0) (2026-12-05)
 
 
