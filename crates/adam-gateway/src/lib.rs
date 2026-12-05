@@ -68,6 +68,7 @@ pub mod responses;
 pub mod responses_ws;
 pub mod routing;
 pub mod signed_agents;
+pub mod signed_refusal;
 pub mod sse;
 pub mod store;
 pub mod telemetry;

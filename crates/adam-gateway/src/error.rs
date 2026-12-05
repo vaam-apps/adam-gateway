@@ -7,6 +7,8 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+use adam_llm_stream::ErrorClass;
+
 use crate::limits::LimitScope;
 use crate::provider::ProviderError;
 use crate::signed_agents::SignedRefusal;
@@ -512,12 +514,54 @@ impl GatewayError {
     pub fn into_anthropic_response(self) -> Response {
         let (status, _, code, _, message) = self.parts();
         let retry_after = self.retry_after();
+        let refusal = self.refusal();
         let mut response =
             (status, Json(anthropic_body(status, &message, Some(code)))).into_response();
         if let Some(value) = retry_after {
             response.headers_mut().insert(header::RETRY_AFTER, value);
         }
+        response.extensions_mut().insert(refusal);
         response
+    }
+}
+
+/// A refusal in structured form. It rides on the response beside its JSON body (as an extension, never a header), so the
+/// signed-agent path, which never answers JSON, can write it in the compact form without reading the body back
+/// ([`crate::signed_refusal`]).
+#[derive(Clone, Debug)]
+pub struct Refusal {
+    /// The status of the response.
+    pub status: StatusCode,
+    /// The gateway's own code (`prompt_expired`, `budget_exhausted`, ...).
+    pub code: String,
+    /// The fixed message the JSON body carries.
+    pub message: String,
+    /// The class of the stream's error item (`adam-llm-stream`) for a caller that asked for the stream.
+    pub class: ErrorClass,
+    /// Whether a retry may work: a rate limit, the shed, an upstream that did not answer.
+    pub retryable: bool,
+}
+
+impl GatewayError {
+    /// This refusal in structured form.
+    #[must_use]
+    pub fn refusal(&self) -> Refusal {
+        let (status, _, code, _, message) = self.parts();
+        let class = match self {
+            Self::Upstream(ProviderError::Timeout) => ErrorClass::Silent,
+            Self::Upstream(ProviderError::Interrupted) => ErrorClass::Closed,
+            Self::Upstream(ProviderError::Unreachable | ProviderError::UpgradeRefused) => {
+                ErrorClass::Provider
+            }
+            _ => ErrorClass::Gateway,
+        };
+        Refusal {
+            status,
+            code: code.to_owned(),
+            message,
+            class,
+            retryable: matches!(status.as_u16(), 429 | 502 | 503 | 504),
+        }
     }
 }
 
@@ -546,10 +590,12 @@ impl IntoResponse for GatewayError {
         let (status, ..) = self.parts();
         let retry_after = self.retry_after();
         let body = self.openai_body();
+        let refusal = self.refusal();
         let mut response = (status, Json(body)).into_response();
         if let Some(value) = retry_after {
             response.headers_mut().insert(header::RETRY_AFTER, value);
         }
+        response.extensions_mut().insert(refusal);
         response
     }
 }
