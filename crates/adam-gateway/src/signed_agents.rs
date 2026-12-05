@@ -26,14 +26,15 @@
 //!    gateway's own audience, the replay claim and the key's rate limit. A refusal is 401 `signature_refused`, 415
 //!    `unsupported_media_type`, 429 `rate_limited`, 413 `request_too_large` or 503 `signature_unavailable`; the reason (for
 //!    a signed body: also `config_mismatch` and `missing_config`) goes to the log, never to the caller. The record's kind is
-//!    `agent`: else 403 `agent_key_required`.
+//!    one of [`WORKLOAD_KINDS`], `agent` (the chat agent) or `orchestrator` (the orchestrator's workload leaf): else 403
+//!    `agent_key_required`.
 //! 5. The envelope's `kid` names a sealed record of purpose `prompt`, issued by the devices' class, of kind `phone`,
 //!    `desktop`, `web` or `webhook`, inside its validity, with neither the key nor the person denylisted: else 403
 //!    `prompt_signature_invalid` (503 `signature_unavailable` when Redis does not answer).
 //! 6. The envelope's signature verifies under that key, for use 2 and `prompt.audience`: else 403 `prompt_signature_invalid`.
 //!
 //! The caller is then the person: `account_id` is the prompt record's `sub`, and `azp` is the workload record's `device`
-//! (`chat`, `orchestrator`). The thread and the message the binding names go to the log and the usage event. The identity
+//! (`chat` for the agent; `<namespace>/<serviceaccount>` for the orchestrator's leaf). The thread and the message the binding names go to the log and the usage event. The identity
 //! headers a request carries (`x-edge-*`, `x-account-id`), the run id and both prompt headers are removed before the call
 //! goes on, so the provider never sees them.
 //!
@@ -71,10 +72,23 @@ pub const PROMPT_SIGNATURE: &str = "prompt-user-signature";
 pub const PROMPT_BINDING: &str = "prompt-binding";
 /// The run id the agent sends for correlation. It names nobody, and it is removed before the call goes on.
 pub const RUN_ID: &str = "x-run-id";
-/// The client kind a workload key must have to sign a call here.
-pub const AGENT: &str = "agent";
+/// The kinds of workload key that may sign a call here: the chat agent's (`agent`) and the orchestrator's workload leaf
+/// (`orchestrator`). A closed list, as the record's `kind` is a word of the identity provider's; any other kind is refused.
+pub const WORKLOAD_KINDS: [&str; 2] = ["agent", "orchestrator"];
 /// The kinds of key that may sign a prompt envelope. A closed list, as the record's `kind` is a word of the identity provider's.
 const PROMPT_KINDS: [&str; 4] = ["phone", "desktop", "web", "webhook"];
+/// Whether a workload's name may go into a log line and a usage event: an id's characters ([`crate::identity::usable`]),
+/// or a `<namespace>/<serviceaccount>` name, as the orchestrator's leaf has, with its one slash.
+fn workload_name_usable(name: &str) -> bool {
+    match name.split_once('/') {
+        None => crate::identity::usable(name),
+        Some((namespace, account)) => {
+            crate::identity::usable(namespace)
+                && crate::identity::usable(account)
+                && name.len() <= 128
+        }
+    }
+}
 /// The longest `Prompt-User-Signature` read (base64url characters). An envelope is about 180.
 const MAX_ENVELOPE_B64: usize = 1024;
 /// The longest `Prompt-Binding` read (base64url characters): [`MAX_BINDING`] bytes.
@@ -220,15 +234,15 @@ impl SignedAgents {
                 return (Err(SignedRefusal::Unavailable), Bytes::new(), None);
             }
         };
-        if identity.kind != AGENT {
+        if !WORKLOAD_KINDS.contains(&identity.kind.as_str()) {
             tracing::info!(
                 reason = "kind",
-                "a signed call was refused: the key is not an agent's"
+                "a signed call was refused: the key is not a workload's"
             );
             return (Err(SignedRefusal::NotAnAgent), Bytes::new(), None);
         }
         // An unusable workload name is the workload's fault, never the person's.
-        if !crate::identity::usable(&identity.device) {
+        if !workload_name_usable(&identity.device) {
             tracing::warn!(
                 reason = "id",
                 "a signed call was refused: the workload's record names an id that cannot be logged"

@@ -36,7 +36,7 @@ identity:
   #   prompt:
   #     audience: https://api.example.invalid   # the API origin the person's device signs for (the orchestrator's publicOrigin)
   #     maxAgeSecs: 86400                       # the oldest envelope accepted (default 24 h); older is 403 prompt_expired
-  #     anyAgentWorkloads: [orchestrator]      # workloads that may carry any agent's envelope; any other must be the binding's agent
+  #     anyAgentWorkloads: [orchestrator]      # workloads (the record's name: an agent's, or <namespace>/<serviceaccount> of the orchestrator's leaf) that may carry any agent's envelope; any other must be the binding's agent
 
 # enforce (the default): before each model call the gateway asks adam-treasury's `getAllowed` whether the caller's
 # account may spend (ADR-0058, slice 3). Refused (no credit, past the debt limit, past a member cap) is a 402; no answer

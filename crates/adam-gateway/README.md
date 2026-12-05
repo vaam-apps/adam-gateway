@@ -160,6 +160,11 @@ workload key through `another-signer`, straight to this port, and the person's d
 (`Prompt-User-Signature`, `Prompt-Binding`) says who pays. The envelope must be the calling agent's. Details: signed
 agents.
 
+A call is signed by a workload key of kind `agent` (the chat agent) or `orchestrator` (the orchestrator's 24-hour workload
+leaf, named `<namespace>/<serviceaccount>`). The list is closed: a record of any other kind is `403 agent_key_required`.
+`azp` is the workload record's name. `prompt.anyAgentWorkloads` names workloads by that same name, so an orchestrator leaf
+that carries another agent's envelope is listed as `<namespace>/<serviceaccount>`.
+
 The signed body is `application/vnd.another.cose+cbor-seq; v=1` and nothing else: one `COSE_Sign1` for a body of at most
 4096 bytes (no `Stream-Header`), a stream for a larger one (`Stream-Header` holds the configuration item and the header
 item). A call with no body keeps `Request-Signature`. The gateway hands the provider the inner body and the inner content

@@ -171,7 +171,7 @@ async fn world_built(
             max_age_secs: MAX_AGE,
             max_body: 1 << 20,
             verify_timeout: Duration::from_secs(2),
-            any_agent_workloads: vec!["orchestrator".to_owned()],
+            any_agent_workloads: vec!["orchestrator".to_owned(), "ns/sa".to_owned()],
         },
     );
     let mut options = Options {
@@ -839,6 +839,46 @@ async fn the_orchestrators_workload_may_carry_any_agents_envelope() {
     let events = world.harness.usage.wait_for(1).await;
     assert_eq!(events[0].account_id, PERSON);
     assert_eq!(events[0].azp.as_deref(), Some("orchestrator"));
+}
+
+#[tokio::test]
+async fn the_orchestrators_workload_leaf_of_kind_orchestrator_is_accepted() {
+    let world = world().await;
+    // The identity provider's workload leaf: kind `orchestrator`, named `<namespace>/<serviceaccount>`.
+    let leaf = world
+        .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
+        .await;
+    let device = world.device("web").await;
+    // The envelope is bound to `chat`: the leaf's name is on the list of workloads that may carry another's.
+    let (status, body) = answer(with(world.called(&leaf, &ask()), &prompt(&device, NOW))).await;
+    assert_eq!(status, 200, "{body}");
+    let events = world.harness.usage.wait_for(1).await;
+    assert_eq!(events[0].account_id, PERSON);
+    assert_eq!(events[0].azp.as_deref(), Some("ns/sa"));
+}
+
+#[tokio::test]
+async fn a_leaf_of_another_kind_or_a_name_with_two_slashes_is_not_a_workload_here() {
+    let world = world().await;
+    let device = world.device("web").await;
+    for (name, kind) in [
+        ("ns/sa", "phone"),
+        ("ns/sa", "web"),
+        ("ns/sa", "Orchestrator"),
+        ("ns/sa", "workload"),
+        ("a/b/c", "orchestrator"),
+        ("/sa", "orchestrator"),
+        ("ns/", "orchestrator"),
+    ] {
+        let key = world.workload("orchestrator:x", name, kind).await;
+        assert_refused(
+            &world,
+            with(world.called(&key, &ask()), &prompt(&device, NOW)),
+            403,
+            "agent_key_required",
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
