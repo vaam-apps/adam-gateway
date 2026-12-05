@@ -82,6 +82,20 @@ adam-treasury runs in its headers mode (`auth.mode: headers`, adam-treasury ADR 
 - **How long.** One timeout bounds the check: `budget.treasury.timeoutMs`, default 2000, from 100 to 10000. Nothing is retried.
 - **No cache.** Every call asks again, so a refusal holds from the next call.
 
+**Calls in flight.** The check answers before the call's cost is known, and the debit lands after the call, so every call a person starts before their first debit lands sees the same balance. `budget.maxInFlight` (default 4, from 1 to 1000; ADR-AG-0004) caps how many metered calls one person has open at once. It is checked after the rate limit and before `getAllowed`:
+
+| The person's calls in flight | The call |
+|---|---|
+| Fewer than `maxInFlight` | Takes a slot and goes on to the balance check |
+| `maxInFlight` | `429`, `error.code` `too_many_in_flight`, `Retry-After: 1`; adam-treasury and the provider are not asked |
+| The count cannot be read | `503`, `error.code` `rate_limit_unavailable` (fail closed, as the rate limits) |
+
+- **What counts.** Every metered call: a Responses create (streamed, whole, compact, or `background: true` until its task ends), a Messages or Chat Completions call, and each `response.create` of the WebSocket mode. The model list, an input token count, and a read or cancel of a stored response take no slot.
+- **When a slot is free.** When the call's usage event, and with it the debit, has gone to the debit queue. A call that ends with no debit frees its slot when it ends: a refused balance, a provider error, a cut stream, a caller that left, a cancelled or stopped background response.
+- **Where it is counted.** In the Redis of the rate limits (`limits.redis`), one sorted set per person, `<keyPrefix>inflight:{<account>}`, each call a member with a 60-second lease that the call renews while it runs. A replica that dies leaks its slots for at most one lease.
+- **When it is off.** With `mode: off`, and without `limits`: then there is no Redis to count in, and the process warns at start. A file that sets `maxInFlight` without `limits` does not load.
+- **What it does not bound.** One long call can still cost more than the balance. The cap bounds the overdraft to the cost of `maxInFlight` calls.
+
 The section was called `budget.openbilling` before the service was renamed adam-treasury. The gateway still reads that key when `budget.treasury` is absent, and refuses a file that sets both. Without `budget.treasury`, `enforce` has no source and every metered call is a `503`. The process warns at start. `off` loads only with `identity.mode: open`.
 
 A deployment adds, in its own configuration repository:
@@ -96,7 +110,7 @@ With `budget.treasury.debit` the gateway takes the balance down: after each mete
 
 ## One model, several providers
 
-A model can name `upstreams` instead of `provider` and `providerModel`: several providers, each with a `weight` in percent, summing to 100. Each call to the model goes to one upstream. Over any 100 calls on one replica, each upstream serves exactly its weight, and the upstreams take turns. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.
+A model can name `upstreams` instead of `provider` and `providerModel`: a list of a provider, its name for a model and a `weight` in percent, summing to 100. One provider can serve several of its models, for example two models on Bedrock and one on Vertex AI. A second account or region is another provider. Each call to the model goes to one upstream. Over any 100 calls on one replica, each upstream serves exactly its weight, and the upstreams take turns. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.
 
 A call that continues a stored response (`previous_response_id`) can land on another upstream than the one before. The gateway then sends the whole stored history instead of the upstream's own chain, as it does for any provider that keeps no responses. The example file has one such model, `example-shared-model`.
 
@@ -106,7 +120,7 @@ A call that continues a stored response (`previous_response_id`) can land on ano
 
 ## Rate limits
 
-`limits` caps each model's calls per window, per person and in total, counted in Redis. **Absent, the gateway limits nothing.** Over a limit: `429` with `Retry-After`; counters unreadable: `503`. Details: rate limits.
+`limits` caps each model's calls per window, per person and in total, counted in Redis. **Absent, the gateway limits nothing.** Over a limit: `429` with `Retry-After`; counters unreadable: `503`. The same Redis counts each person's calls in flight (`budget.maxInFlight`, in "The balance check"), so without `limits` that cap is off too. Details: rate limits.
 
 ## Input token counts
 

@@ -16,6 +16,7 @@ use adam_gateway::config::{
 use adam_gateway::debit::{DebitQueue, DebitingSink};
 use adam_gateway::debit_outbox::{Outbox, OutboxStore, RedisOutbox, Resender};
 use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
+use adam_gateway::in_flight::{InFlight, RedisInFlight};
 use adam_gateway::limits::ModelLimits;
 use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode, UpstreamWire};
 use adam_gateway::provider_anthropic::AnthropicMessages;
@@ -267,9 +268,26 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         Some(settings) => Some(Arc::new(signed_agents(settings).await?)),
         None => None,
     };
-    let limits = match &config.limits {
-        Some(settings) => Some(model_limits(settings, telemetry.clone()).await?),
-        None => None,
+    // The rate limits and the cap on calls in flight (ADR-AG-0004) count in the same Redis, over one connection.
+    let (limits, in_flight) = match &config.limits {
+        Some(settings) => {
+            let redis = limits_redis(settings).await?;
+            let in_flight = config
+                .max_in_flight
+                .map(|max| in_flight(settings, redis.clone(), max));
+            (
+                Some(model_limits(settings, redis, telemetry.clone())),
+                in_flight,
+            )
+        }
+        None => {
+            if config.budget_mode == BudgetMode::Enforce {
+                tracing::warn!(
+                    "limits is not set, so budget.maxInFlight has no Redis to count in: a person's metered calls in flight are not capped"
+                );
+            }
+            (None, None)
+        }
     };
     let responses = config
         .responses
@@ -283,6 +301,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         identity,
         signed_agents,
         limits,
+        in_flight,
         responses,
         budget: BudgetGate::new(config.budget_mode, budget, telemetry.clone()),
         usage,
@@ -312,9 +331,9 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     served
 }
 
-/// The per-model rate limits (`limits`): the edge's fixed-window counters, in the gateway's own Redis.
-async fn model_limits(settings: &LimitsSettings, telemetry: Telemetry) -> Result<ModelLimits> {
-    let store = RedisStore::connect(
+/// The gateway's own Redis of `limits`: the rate limits' counters and the calls in flight.
+async fn limits_redis(settings: &LimitsSettings) -> Result<RedisStore> {
+    RedisStore::connect(
         settings.redis_url.expose(),
         &settings.redis_prefix,
         settings.redis_timeout,
@@ -322,19 +341,35 @@ async fn model_limits(settings: &LimitsSettings, telemetry: Telemetry) -> Result
         settings.redis_cluster,
     )
     .await
-    .map_err(|_| anyhow!("the limits' Redis did not answer at start (limits.redis)"))?;
+    .map_err(|_| anyhow!("the limits' Redis did not answer at start (limits.redis)"))
+}
+
+/// The per-model rate limits (`limits`): the edge's fixed-window counters, in the gateway's own Redis.
+fn model_limits(settings: &LimitsSettings, store: RedisStore, telemetry: Telemetry) -> ModelLimits {
     tracing::info!(
         window_secs = settings.window_secs,
         "limits is on: each model's calls are counted per account and in total, in Redis"
     );
-    Ok(ModelLimits::new(
+    ModelLimits::new(
         settings.window_secs,
         settings.default,
         settings.models.clone(),
         Arc::new(store),
         Arc::new(SystemClock),
         telemetry,
-    ))
+    )
+}
+
+/// The cap on a person's metered calls in flight (`budget.maxInFlight`, ADR-AG-0004), in the same Redis as the limits.
+fn in_flight(settings: &LimitsSettings, store: RedisStore, max: u64) -> InFlight {
+    tracing::info!(
+        "budget.maxInFlight is on: a person's metered calls in flight are capped at {max}, counted in the limits' Redis"
+    );
+    InFlight::new(
+        max,
+        Arc::new(RedisInFlight::new(store, settings.redis_prefix.clone())),
+        Arc::new(SystemClock),
+    )
 }
 
 /// The store of the Responses API's state (`responses.store`, ADR-AG-0001): the gateway's own Redis (`redis`, connected by

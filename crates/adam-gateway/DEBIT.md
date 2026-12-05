@@ -11,6 +11,7 @@ After each metered answer, whole or streamed, on both surfaces, the gateway puts
 - **When adam-treasury is down for long.** The queue (`queueCapacity`, 10000 by default) fills. A new debit no longer fits: the gateway counts it as `llm_debit_total{outcome="spilled"}`, logs its `event_id`, and writes it to the outbox, due at once.
 - **On a stop.** The gateway waits up to `flushSecs` for the queue. What is still queued then, and a debit a worker holds between two retries, goes to the outbox before the process exits (up to 5 seconds more). A crash still loses what the queue held at that moment. The usage log has it, and an operator can send it again, because adam-treasury takes an event once by its id.
 - **What is not debited.** Only what the usage log meters. A provider error and a stream the provider cut are not (ADR-0058 decision 6); a stream the caller left is, because the provider billed it.
+- **Calls in flight.** A debit lands after its call, so the balance check cannot see the cost of the calls a person still has running. `budget.maxInFlight` (ADR-AG-0004) caps those calls per person, and a call holds its slot until its debit is on the queue. The cap bounds what a person can spend before their debits land to the cost of that many calls. See the README, "The balance check".
 
 ## The outbox
 

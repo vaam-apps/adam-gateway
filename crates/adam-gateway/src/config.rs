@@ -15,6 +15,7 @@
 //! budget:
 //!   mode: enforce
 //!   treasury: { url: http://adam-treasury.billing.svc.cluster.local:8080 }
+//!   maxInFlight: 4                     # a person's metered calls at once (ADR-AG-0004), counted in limits.redis
 //! limits:                              # off when absent: no model is limited
 //!   windowSecs: 60                     # a fixed window, default 60
 //!   redis: { url: { file: /secrets/limits-redis/url } }   # shared by every replica; fails closed
@@ -814,6 +815,10 @@ pub struct BudgetSection {
     /// The former name of `treasury`, from before the service was renamed adam-treasury. Still read when `treasury`
     /// is absent, so a deployment moves to the new key when it next changes its file. Both at once are refused.
     pub openbilling: Option<TreasurySection>,
+    /// The most metered calls one person has in flight at once, 1 to 1000 (default 4; ADR-AG-0004). A call over it is a 429
+    /// `too_many_in_flight`. Counted in the Redis of `limits` (`limits.redis`), so it needs that section; without it the cap
+    /// is off and the process warns at start. `mode: off` counts nothing.
+    pub max_in_flight: Option<u64>,
 }
 
 impl BudgetSection {
@@ -953,6 +958,32 @@ fn debit_rules(section: &DebitSection, errors: &mut Vec<FileError>) {
 /// An http(s) URL.
 fn http_url(value: &str) -> bool {
     value.starts_with("https://") || value.starts_with("http://")
+}
+
+/// The rules of `budget.maxInFlight` (ADR-AG-0004).
+fn in_flight_rules(file: &FileConfig, max: u64, errors: &mut Vec<FileError>) {
+    let key = "budget.maxInFlight";
+    if !(1..=crate::in_flight::MAX_IN_FLIGHT_LIMIT).contains(&max) {
+        errors.push(FileError::rule(
+            key,
+            format!(
+                "expected a whole number from 1 to {}",
+                crate::in_flight::MAX_IN_FLIGHT_LIMIT
+            ),
+        ));
+    }
+    if BudgetModeSetting::parse(file.budget.mode.as_deref()) == Ok(BudgetModeSetting::Off) {
+        errors.push(FileError::rule(
+            key,
+            "`mode: off` counts nothing; remove it or use `enforce`",
+        ));
+    }
+    if file.limits.is_none() {
+        errors.push(FileError::rule(
+            key,
+            "is counted in the Redis of the rate limits: add `limits` with its `redis`, or remove it",
+        ));
+    }
 }
 
 /// The rules of `budget.treasury`.
@@ -1191,7 +1222,7 @@ pub struct ModelSection {
     /// The provider's name for it. Leave it out when `upstreams` names the providers.
     pub provider_model: Option<String>,
     /// Several providers that serve the model, each with its share of the calls in percent, instead of `provider` and
-    /// `providerModel`. The weights sum to 100 and a provider is named once.
+    /// `providerModel`. The weights sum to 100. A provider can serve several of its models; each pair is named once.
     #[serde(default)]
     pub upstreams: Vec<UpstreamSection>,
     /// Unix seconds shown as `created` (default 0).
@@ -1332,10 +1363,11 @@ impl ModelSection {
                     "must not be empty",
                 ));
             }
-            if !seen.insert(upstream.provider.as_str()) {
+            if !seen.insert((upstream.provider.as_str(), upstream.provider_model.trim())) {
                 errors.push(FileError::rule(
-                    format!("{at}.provider"),
-                    "names a provider a second time",
+                    format!("{at}.providerModel"),
+                    "names this provider and model a second time: add their weights together, or name another \
+                     provider for another account or region",
                 ));
             }
             if !known(&upstream.provider) {
@@ -1617,6 +1649,9 @@ impl Rules for FileConfig {
         }
         if let Some(section) = self.budget.treasury_section() {
             treasury_rules(section, self.budget.mode.as_deref(), &mut errors);
+        }
+        if let Some(max) = self.budget.max_in_flight {
+            in_flight_rules(self, max, &mut errors);
         }
         if let Some(section) = &self.identity.signed_agents {
             signed_agents_rules(section, &mut errors);
@@ -2055,6 +2090,9 @@ pub struct Config {
     pub responses: Option<ResponsesSettings>,
     /// The balance check's mode.
     pub budget_mode: BudgetMode,
+    /// The cap on a person's metered calls in flight (`budget.maxInFlight`, ADR-AG-0004): `None` when it is off, because
+    /// the budget is off or the file has no `limits` and so no Redis to count in.
+    pub max_in_flight: Option<u64>,
     /// Where the balance is read; `None` leaves `enforce` with no source (every call a 503).
     pub treasury: Option<TreasurySettings>,
     /// The usage destination.
@@ -2455,6 +2493,14 @@ impl Config {
                 BudgetModeSetting::Off => BudgetMode::Off,
                 BudgetModeSetting::Enforce => BudgetMode::Enforce,
             },
+            max_in_flight: (BudgetModeSetting::parse(file.budget.mode.as_deref())
+                == Ok(BudgetModeSetting::Enforce)
+                && file.limits.is_some())
+            .then(|| {
+                file.budget
+                    .max_in_flight
+                    .unwrap_or(crate::in_flight::DEFAULT_MAX_IN_FLIGHT)
+            }),
             treasury,
             usage: match (&file.usage.sink, &file.usage.file) {
                 (UsageSinkSetting::File, Some(path)) => UsageDestination::File(path.clone()),
