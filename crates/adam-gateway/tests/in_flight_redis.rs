@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adam_gateway::in_flight::{InFlight, InFlightStore, RedisInFlight};
+use adam_gateway::redis_store::RedisStore;
 use adam_request_verify::ports::{Lease, SystemClock};
-use adam_request_verify::redis_store::RedisStore;
 use common::{Options, start};
 use serde_json::json;
 

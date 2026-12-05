@@ -10,8 +10,8 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use adam_gateway::redis_store::RedisStore;
 use adam_gateway::store::{Marker, RedisResponseStore, ResponseStore, StoredResponse};
-use adam_request_verify::redis_store::RedisStore;
 use common::{Options, entry, start};
 use serde_json::{Value, json};
 

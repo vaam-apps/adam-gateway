@@ -27,6 +27,8 @@ adam-context = { workspace = true, features = ["tiktoken", "serde"] }
 adam-request-verify.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+# The Redis adapter of the verifier's ports and the gateway's own stores (`src/redis_store.rs`), one node or a cluster.
+redis = { workspace = true, features = ["cluster-async"] }
 # RFC 3339 dates in the Anthropic model list (`created_at`).
 chrono.workspace = true
 # `ws`: the Responses WebSocket mode served downstream (ADR-AG-0002).

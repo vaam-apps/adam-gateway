@@ -1,17 +1,20 @@
 //! The Redis adapter of [`CredentialStore`] and [`ReplayStore`] (ADR-0034 B9 and the replay set), for one node or a Redis
 //! cluster (the owner's production default, row 338).
 //!
+//! The key names are `adam_request_verify::keys::KeyPrefixes`'s (`<records>` is the prefix given to `connect`, `<replay>` is the same
+//! unless `with_replay_prefix` sets another).
+//!
 //! | Key | Value |
 //! |---|---|
-//! | `<prefix>cert:{<kid hex>}` | the identity provider's sealed record |
-//! | `<prefix>deny:{<sub>}:kid:<kid hex>` | present when the key is revoked (in the person's slot, since 2026-12-01) |
-//! | `<prefix>deny:sub:{<sub>}` | present when the person is blocked |
-//! | `<prefix>replay:{<sub>}:<id hex>` | `SET NX EX`: one claim, as long as the credential could be replayed |
-//! | `<prefix>rl:key:{<sub>}:<kid hex>:<window>` | `INCR`, `EXPIRE`: requests of one key in one fixed window |
-//! | `<prefix>rl:addr:{<bucket>}:<window>` | `INCR`, `EXPIRE`: requests of one address (an IPv6 one as its /64) in one window |
-//! | `<prefix>rl:acct:{<sub>}:<route>:<window>` | `INCR`, `EXPIRE`: requests of one person on one route in one window (ADR-0077) |
-//! | `<prefix>ws:key:{<sub>}:<kid hex>` | a sorted set: the key's open WebSocket connections, member the connection id, score the lease's end |
-//! | `<prefix>ws:sub:{<sub>}` | the same for all of the person's connections |
+//! | `<records>cert:{<kid hex>}` | the identity provider's sealed record |
+//! | `<records>deny:{<sub>}:kid:<kid hex>` | present when the key is revoked (in the person's slot, since 2026-12-01) |
+//! | `<records>deny:sub:{<sub>}` | present when the person is blocked |
+//! | `<replay>replay:{<sub>}:<id hex>` | `SET NX EX`: one claim, as long as the credential could be replayed |
+//! | `<replay>rl:key:{<sub>}:<kid hex>:<window>` | `INCR`, `EXPIRE`: requests of one key in one fixed window |
+//! | `<replay>rl:addr:{<bucket>}:<window>` | `INCR`, `EXPIRE`: requests of one address (an IPv6 one as its /64) in one window |
+//! | `<replay>rl:acct:{<sub>}:<route>:<window>` | `INCR`, `EXPIRE`: requests of one person on one route in one window (ADR-0077) |
+//! | `<replay>ws:key:{<sub>}:<kid hex>` | a sorted set: the key's open WebSocket connections, member the connection id, score the lease's end |
+//! | `<replay>ws:sub:{<sub>}` | the same for all of the person's connections |
 //!
 //! The model gateway keeps keys of its own here too, under its own prefix, through the general methods below: its stored
 //! responses (`set_ex`, `push_ex`) and its lease sets (`take_lease`, `renew_lease`, `drop_lease`), a sorted set whose members
@@ -30,8 +33,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 
-use crate::error::StoreError;
-use crate::ports::{
+use adam_request_verify::error::StoreError;
+use adam_request_verify::keys::KeyPrefixes;
+use adam_request_verify::ports::{
     Claim, CredentialStore, KeyHit, Lease, Lookup, Opened, RateStore, ReplayStore, Seat,
     TicketClaim, Window,
 };
@@ -90,7 +94,7 @@ enum Conn {
 #[derive(Clone)]
 pub struct RedisStore {
     conn: Conn,
-    prefix: String,
+    prefixes: KeyPrefixes,
     open: redis::Script,
     take_lease: redis::Script,
 }
@@ -148,69 +152,79 @@ impl RedisStore {
         };
         Ok(Self {
             conn,
-            prefix: prefix.to_owned(),
+            prefixes: KeyPrefixes::new(prefix),
             open: redis::Script::new(OPEN),
             take_lease: redis::Script::new(TAKE_LEASE),
         })
     }
 
-    /// `<prefix>cert:{<kid hex>}`.
+    /// Keep this store's replay claims, rate counters and WebSocket seats under `replay` instead of the records' prefix (the
+    /// default), so a verifier writes only its own keys. The records and the deny lists stay under the prefix given to
+    /// [`RedisStore::connect`].
+    #[must_use]
+    pub fn with_replay_prefix(mut self, replay: &str) -> Self {
+        self.prefixes = self.prefixes.with_replay(replay);
+        self
+    }
+
+    /// The two prefixes of the verifier's keys.
+    #[must_use]
+    pub fn prefixes(&self) -> &KeyPrefixes {
+        &self.prefixes
+    }
+
+    /// `<records>cert:{<kid hex>}`.
     #[must_use]
     pub fn cert_key(&self, kid: &[u8]) -> String {
-        format!("{}cert:{{{}}}", self.prefix, hex::encode(kid))
+        self.prefixes.cert_key(kid)
     }
 
-    /// `<prefix>deny:{<sub>}:kid:<kid hex>`: a key's revocation, in the person's slot, with their claims and counters.
+    /// `<records>deny:{<sub>}:kid:<kid hex>`: a key's revocation, in the person's slot, with their claims and counters.
     #[must_use]
     pub fn deny_kid_key(&self, sub: &str, kid: &[u8]) -> String {
-        format!("{}deny:{{{sub}}}:kid:{}", self.prefix, hex::encode(kid))
+        self.prefixes.deny_kid_key(sub, kid)
     }
 
-    /// `<prefix>deny:sub:{<sub>}`.
+    /// `<records>deny:sub:{<sub>}`.
     #[must_use]
     pub fn deny_sub_key(&self, sub: &str) -> String {
-        format!("{}deny:sub:{{{sub}}}", self.prefix)
+        self.prefixes.deny_sub_key(sub)
     }
 
-    /// `<prefix>replay:{<sub>}:<id hex>`: in the person's slot, with their denial.
+    /// `<replay>replay:{<sub>}:<id hex>`: in the person's slot, with their denial.
     #[must_use]
     pub fn replay_key(&self, id: &[u8], sub: &str) -> String {
-        format!("{}replay:{{{sub}}}:{}", self.prefix, hex::encode(id))
+        self.prefixes.replay_key(id, sub)
     }
 
-    /// `<prefix>rl:key:{<sub>}:<kid hex>:<window>`: in the person's slot, with their claims.
+    /// `<replay>rl:key:{<sub>}:<kid hex>:<window>`: in the person's slot, with their claims.
     #[must_use]
     pub fn key_rate_key(&self, sub: &str, kid: &[u8], window: Window) -> String {
-        format!(
-            "{}rl:key:{{{sub}}}:{}:{}",
-            self.prefix,
-            hex::encode(kid),
-            window.index
-        )
+        self.prefixes.key_rate_key(sub, kid, window)
     }
 
-    /// `<prefix>rl:addr:{<bucket>}:<window>`.
+    /// `<replay>rl:addr:{<bucket>}:<window>`.
     #[must_use]
     pub fn address_rate_key(&self, bucket: &str, window: Window) -> String {
-        format!("{}rl:addr:{{{bucket}}}:{}", self.prefix, window.index)
+        self.prefixes.address_rate_key(bucket, window)
     }
 
-    /// `<prefix>rl:acct:{<sub>}:<route>:<window>`: one person's requests on one route, in the person's slot.
+    /// `<replay>rl:acct:{<sub>}:<route>:<window>`: one person's requests on one route, in the person's slot.
     #[must_use]
     pub fn account_rate_key(&self, sub: &str, route: &str, window: Window) -> String {
-        format!("{}rl:acct:{{{sub}}}:{route}:{}", self.prefix, window.index)
+        self.prefixes.account_rate_key(sub, route, window)
     }
 
-    /// `<prefix>ws:key:{<sub>}:<kid hex>`: the key's open WebSocket connections, in the person's slot.
+    /// `<replay>ws:key:{<sub>}:<kid hex>`: the key's open WebSocket connections, in the person's slot.
     #[must_use]
     pub fn key_connections_key(&self, sub: &str, kid: &[u8]) -> String {
-        format!("{}ws:key:{{{sub}}}:{}", self.prefix, hex::encode(kid))
+        self.prefixes.key_connections_key(sub, kid)
     }
 
-    /// `<prefix>ws:sub:{<sub>}`: all of the person's open WebSocket connections.
+    /// `<replay>ws:sub:{<sub>}`: all of the person's open WebSocket connections.
     #[must_use]
     pub fn account_connections_key(&self, sub: &str) -> String {
-        format!("{}ws:sub:{{{sub}}}", self.prefix)
+        self.prefixes.account_connections_key(sub)
     }
 
     /// `SET key value EX secs`: a value that expires (the model gateway's stored responses).

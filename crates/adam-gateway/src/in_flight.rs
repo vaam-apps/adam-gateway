@@ -26,9 +26,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::redis_store::RedisStore;
 use adam_request_verify::error::StoreError;
 use adam_request_verify::ports::{Clock, Lease};
-use adam_request_verify::redis_store::RedisStore;
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 

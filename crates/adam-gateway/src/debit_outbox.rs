@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::redis_store::RedisStore;
 use adam_billing::{Billing, ErrorClass};
-use adam_request_verify::redis_store::RedisStore;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;

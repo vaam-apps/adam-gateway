@@ -65,6 +65,7 @@ pub mod provider_openrouter;
 pub mod provider_together;
 pub mod provider_vertex;
 pub mod provider_ws;
+pub mod redis_store;
 pub mod responses;
 pub mod responses_ws;
 pub mod routing;

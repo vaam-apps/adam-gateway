@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/adam-billing", "crates/adam-context", "crates/adam-gateway", "crates/adam-llm-load", "crates/adam-request-verify", "crates/adam-service"]
+members = ["crates/adam-billing", "crates/adam-context", "crates/adam-gateway", "crates/adam-llm-load", "crates/adam-service"]
 
 [workspace.package]
 edition = "2024"
@@ -27,10 +27,11 @@ await_holding_refcell_ref = "deny"
 adam-billing = { path = "crates/adam-billing" }
 # The context breakdown's rules (ADR-AG-0007). The gateway turns on `serde` for its answer.
 adam-context = { path = "crates/adam-context", default-features = false }
-# The stream crates live in vaam-apps/adam-stream, pinned to a full sha: a wire change lands there first, then this pin moves.
-adam-cose-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "5ffd71cf13bca6ecd1475b0c32c6bab62a7f837e" }
-adam-llm-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "5ffd71cf13bca6ecd1475b0c32c6bab62a7f837e" }
-adam-request-verify = { path = "crates/adam-request-verify" }
+# The stream crates and the request verifier live in vaam-apps/adam-stream, pinned to one full sha: a wire change lands there first, then this pin moves.
+adam-cose-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "714059f44968f0173a14744c2de4294bab8f8498" }
+adam-llm-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "714059f44968f0173a14744c2de4294bab8f8498" }
+# The request verifier lives beside the codec (ADR-0004 there); its Redis adapter stays here, in `crates/adam-gateway/src/redis_store.rs`.
+adam-request-verify = { git = "https://github.com/vaam-apps/adam-stream", rev = "714059f44968f0173a14744c2de4294bab8f8498" }
 adam-service = { path = "crates/adam-service", default-features = false }
 anyhow = "1"
 async-stream = "0.3"
