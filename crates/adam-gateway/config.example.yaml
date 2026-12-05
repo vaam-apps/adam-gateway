@@ -208,8 +208,8 @@ reconcile:
     # The collector's `awss3` exporter writes `{prefix}/{partition}/{filePrefix}logs_{id}.json.gz`: gzip OTLP JSON. These
     # three are its `s3_base_prefix`/`s3_prefix`, `s3_partition_format` and `s3_partition_timezone` (set that one to UTC),
     # and its `file_prefix`. The job lists the partition days of the window, so the format should start with date directories.
-    prefix: usage
-    partitionFormat: "year=%Y/month=%m/day=%d/hour=%H/minute=%M"   # the exporter's default
+    prefix: llm-usage
+    partitionFormat: "year=%Y/month=%m/day=%d/hour=%H"   # the default: hourly. Add "/minute=%M" if the exporter writes it
     partitionTimezone: UTC
     # filePrefix: ""
     # pathStyle: true          # {endpoint}/{bucket}/{key}; false: {bucket}.{host}
