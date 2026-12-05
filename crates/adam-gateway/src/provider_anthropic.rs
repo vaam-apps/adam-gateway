@@ -138,40 +138,7 @@ impl ModelProvider for AnthropicMessages {
             .send()
             .await
             .map_err(classify)?;
-        let status = response.status().as_u16();
-        if !response.status().is_success() {
-            // Anthropic's error body is its own shape; the front door speaks OpenAI's.
-            let bytes = response.bytes().await.map_err(classify)?;
-            let body = error_to_openai(&bytes).map_or(bytes, |v| Bytes::from(v.to_string()));
-            return Ok(UpstreamResponse {
-                status,
-                content_type: Some("application/json".to_owned()),
-                transport: UpstreamTransport::Sse,
-                body: UpstreamBody::Full(body),
-            });
-        }
-        let bytes: BoxStream<'static, Result<Bytes, ProviderError>> = response
-            .bytes_stream()
-            .map(|chunk| chunk.map_err(classify))
-            .boxed();
-        if streaming {
-            Ok(UpstreamResponse {
-                status,
-                content_type: Some("text/event-stream".to_owned()),
-                transport: UpstreamTransport::Sse,
-                body: UpstreamBody::Stream(
-                    translated_chunks(bytes, model, body, MessagesDecoder::new()).boxed(),
-                ),
-            })
-        } else {
-            let whole = collect_response(bytes, &model, &body, MessagesDecoder::new()).await?;
-            Ok(UpstreamResponse {
-                status,
-                content_type: Some("application/json".to_owned()),
-                transport: UpstreamTransport::Sse,
-                body: UpstreamBody::Full(Bytes::from(whole.to_string())),
-            })
-        }
+        answer(response, streaming, model, body).await
     }
 
     /// Translates the request as a call is, keeps what `POST {baseUrl}/messages/count_tokens` takes (`model`,
@@ -236,5 +203,50 @@ impl ModelProvider for AnthropicMessages {
             error_to_openai(&bytes).map_or(bytes, |v| Bytes::from(v.to_string()))
         };
         Ok(Some(CountAnswer { status, body }))
+    }
+}
+
+/// The answer to a Messages call, as the gateway hands it on: an error body reshaped as OpenAI's, a stream translated to
+/// the gateway's chunks, or (for a caller that did not stream) the whole Responses object. Shared with the Vertex AI
+/// transport ([`crate::provider_vertex`]), which carries the same Messages body and events.
+pub(crate) async fn answer(
+    response: reqwest::Response,
+    streaming: bool,
+    model: String,
+    body: serde_json::Map<String, Value>,
+) -> Result<UpstreamResponse, ProviderError> {
+    let status = response.status().as_u16();
+    if !response.status().is_success() {
+        // Anthropic's error body is its own shape; the front door speaks OpenAI's.
+        let bytes = response.bytes().await.map_err(classify)?;
+        let body = error_to_openai(&bytes).map_or(bytes, |v| Bytes::from(v.to_string()));
+        return Ok(UpstreamResponse {
+            status,
+            content_type: Some("application/json".to_owned()),
+            transport: UpstreamTransport::Sse,
+            body: UpstreamBody::Full(body),
+        });
+    }
+    let bytes: BoxStream<'static, Result<Bytes, ProviderError>> = response
+        .bytes_stream()
+        .map(|chunk| chunk.map_err(classify))
+        .boxed();
+    if streaming {
+        Ok(UpstreamResponse {
+            status,
+            content_type: Some("text/event-stream".to_owned()),
+            transport: UpstreamTransport::Sse,
+            body: UpstreamBody::Stream(
+                translated_chunks(bytes, model, body, MessagesDecoder::new()).boxed(),
+            ),
+        })
+    } else {
+        let whole = collect_response(bytes, &model, &body, MessagesDecoder::new()).await?;
+        Ok(UpstreamResponse {
+            status,
+            content_type: Some("application/json".to_owned()),
+            transport: UpstreamTransport::Sse,
+            body: UpstreamBody::Full(Bytes::from(whole.to_string())),
+        })
     }
 }

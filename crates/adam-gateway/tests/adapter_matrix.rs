@@ -10,6 +10,7 @@ use adam_gateway::chat::{ChatFlavour, to_chat_request};
 use adam_gateway::gemini::{GeminiSettings, to_gemini_request};
 use adam_gateway::matrix::{self, Endpoint, Field, Handling, UNSUPPORTED};
 use adam_gateway::provider::{ResponsesEndpoint, UpstreamWire};
+use adam_gateway::provider_bedrock::{AnthropicBedrock, BedrockSettings, to_invoke_body};
 use common::{Options, entry, start};
 use serde_json::{Map, Value, json};
 
@@ -108,12 +109,14 @@ fn body(extra: Value) -> Map<String, Value> {
 fn carries(wire: UpstreamWire, body: &Map<String, Value>) -> bool {
     match wire {
         UpstreamWire::ChatCompletions => to_chat_request(body, ChatFlavour::default()).is_ok(),
-        UpstreamWire::AnthropicMessages => {
+        // Vertex AI carries the same Messages body: the same translation decides.
+        UpstreamWire::AnthropicMessages | UpstreamWire::AnthropicVertex => {
             to_messages_request(body, &AnthropicSettings::default()).is_ok()
         }
         UpstreamWire::GeminiGenerateContent => {
             to_gemini_request(body, GeminiSettings::default()).is_ok()
         }
+        UpstreamWire::AnthropicBedrock => to_invoke_body(body, &BedrockSettings::default()).is_ok(),
         UpstreamWire::Responses => true,
     }
 }
@@ -199,6 +202,37 @@ async fn the_refusal_codes_are_the_ones_the_matrix_names() {
                 ..Options::default()
             },
             UpstreamWire::GeminiGenerateContent,
+        ),
+        (
+            Options {
+                // Each refusal comes before a call, so the provider's address is never reached.
+                provider: Some(std::sync::Arc::new(
+                    AnthropicBedrock::new(
+                        "stub".to_owned(),
+                        "http://127.0.0.1:9",
+                        vec![adam_gateway::wire::Wire::Responses],
+                        Some("key".to_owned()),
+                        "aws.bedrock".to_owned(),
+                        std::time::Duration::from_secs(10),
+                        BedrockSettings::default(),
+                    )
+                    .unwrap(),
+                )),
+                ..Options::default()
+            },
+            UpstreamWire::AnthropicBedrock,
+        ),
+        (
+            Options {
+                // As for Bedrock: each refusal comes before the token is asked for, so nothing listens there.
+                provider: Some(common::vertex_provider(
+                    "127.0.0.1:9".parse().unwrap(),
+                    "global",
+                    AnthropicSettings::default(),
+                )),
+                ..Options::default()
+            },
+            UpstreamWire::AnthropicVertex,
         ),
     ] {
         let harness = start(Options {

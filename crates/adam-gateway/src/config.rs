@@ -76,6 +76,7 @@ use crate::catalogue::{
 use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
 use crate::gemini::{GeminiSettings, GeminiThinking};
 use crate::provider::{ResponsesEndpoint, TransportMode, UpstreamWire};
+use crate::provider_bedrock::{BEDROCK_VERSION, BedrockSettings, is_region};
 use crate::wire::Wire;
 
 /// The default port.
@@ -1004,8 +1005,10 @@ pub struct HeaderSection {
 pub struct ProviderSection {
     /// The name models refer to.
     pub id: String,
-    /// The base URL of its OpenAI-compatible API, below which `/responses` is.
-    pub base_url: String,
+    /// The base URL of its OpenAI-compatible API, below which `/responses` is. Required, except with
+    /// `upstreamWire: anthropic_vertex`, where it defaults to the Vertex AI API root of `vertex.region`.
+    #[serde(default)]
+    pub base_url: Option<String>,
     /// The wires it speaks as they are. The first slice passes a call through only to a provider that speaks its wire.
     pub wires: Vec<Wire>,
     /// Its bearer key: `{ file: PATH }`. Absent for a provider that takes none.
@@ -1027,10 +1030,45 @@ pub struct ProviderSection {
     pub supports: Vec<ResponsesEndpoint>,
     /// What differs between Chat Completions providers. Only with `upstreamWire: chat_completions`.
     pub chat: Option<ChatSection>,
-    /// What differs per Anthropic provider. Only with `upstreamWire: anthropic_messages`.
+    /// What differs per Anthropic provider. Only with `upstreamWire: anthropic_messages` or `anthropic_vertex` (there
+    /// without `version` and `auth`).
     pub anthropic: Option<AnthropicSection>,
     /// What differs per Gemini provider. Only with `upstreamWire: gemini_generate_content`.
     pub gemini: Option<GeminiSection>,
+    /// What an Amazon Bedrock provider needs. Required with `upstreamWire: anthropic_bedrock`, refused otherwise.
+    pub bedrock: Option<BedrockSection>,
+    /// Where an Anthropic model on Vertex AI is, and the service account that calls it. Required with, and only with,
+    /// `upstreamWire: anthropic_vertex`.
+    pub vertex: Option<VertexSection>,
+}
+
+/// What an Anthropic provider on Google Cloud Vertex AI needs (epic #50, story 3; facts in `provider_vertex.rs`).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct VertexSection {
+    /// The Google Cloud project id.
+    pub project: String,
+    /// The location: `global`, a multi-region (`us`, `eu`) or a region (`us-east5`). It chooses the host.
+    pub region: String,
+    /// The service account key, the JSON file Google issues: `{ file: PATH }`.
+    pub credentials: SecretRef,
+    /// The body's `anthropic_version` (default `vertex-2023-10-16`).
+    pub anthropic_version: Option<String>,
+}
+
+/// What an Anthropic-on-Amazon-Bedrock provider needs (`upstreamWire: anthropic_bedrock`). Its `baseUrl` is the Bedrock
+/// Runtime endpoint, `https://bedrock-runtime.{region}.amazonaws.com`, and its `apiKey` an Amazon Bedrock API key.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BedrockSection {
+    /// The AWS region (`us-east-1`). Required. When `baseUrl` is an `amazonaws.com` host, it must name this region.
+    pub region: String,
+    /// The body's `anthropic_version` (default `bedrock-2023-05-31`, the value AWS's Claude request page requires).
+    pub anthropic_version: Option<String>,
+    /// `max_tokens` when a call names none: the Messages body requires it (default 8192).
+    pub default_max_tokens: Option<u64>,
+    /// `default` (no `thinking` field) or `adaptive` (summarized thinking when the call asks for an effort).
+    pub thinking: Option<Thinking>,
 }
 
 /// What a Gemini provider needs that the others do not (ADR-0058, amended 2026-12-02).
@@ -1324,6 +1362,137 @@ fn only_files(errors: &mut Vec<FileError>, key: String, reference: &SecretRef) {
     }
 }
 
+/// `providers[].vertex`: present exactly with `upstreamWire: anthropic_vertex`, and well formed. The credential file itself
+/// is read in [`Config::from_file`].
+fn vertex_rules(
+    key: &str,
+    provider: &ProviderSection,
+    wire: UpstreamWire,
+    errors: &mut Vec<FileError>,
+) {
+    let on_vertex = wire == UpstreamWire::AnthropicVertex;
+    match (&provider.vertex, on_vertex) {
+        (None, true) => errors.push(FileError::rule(
+            format!("{key}.vertex"),
+            "`upstreamWire: anthropic_vertex` needs a `vertex` section: project, region and credentials",
+        )),
+        (Some(_), false) => errors.push(FileError::rule(
+            format!("{key}.vertex"),
+            "only with `upstreamWire: anthropic_vertex`",
+        )),
+        _ => {}
+    }
+    if on_vertex {
+        if provider.api_key.is_some() {
+            errors.push(FileError::rule(
+                format!("{key}.apiKey"),
+                "an `anthropic_vertex` provider authenticates with `vertex.credentials`, not a key",
+            ));
+        }
+        if let Some(section) = &provider.anthropic {
+            if section.version.is_some() {
+                errors.push(FileError::rule(
+                    format!("{key}.anthropic.version"),
+                    "Vertex AI takes the version in the body: set `vertex.anthropicVersion`",
+                ));
+            }
+            if section.auth.is_some() {
+                errors.push(FileError::rule(
+                    format!("{key}.anthropic.auth"),
+                    "Vertex AI takes an OAuth2 token made from `vertex.credentials`",
+                ));
+            }
+        }
+    }
+    let Some(section) = &provider.vertex else {
+        return;
+    };
+    if !crate::provider_vertex::project_is_valid(&section.project) {
+        errors.push(FileError::rule(
+            format!("{key}.vertex.project"),
+            "expected a Google Cloud project id: lowercase letters, digits and hyphens, starting with a letter",
+        ));
+    }
+    if !crate::provider_vertex::region_is_valid(&section.region) {
+        errors.push(FileError::rule(
+            format!("{key}.vertex.region"),
+            "expected `global`, `us`, `eu` or a region such as `us-east5`",
+        ));
+    }
+    only_files(
+        errors,
+        format!("{key}.vertex.credentials"),
+        &section.credentials,
+    );
+    if section
+        .anthropic_version
+        .as_deref()
+        .is_some_and(|v| v.trim().is_empty())
+    {
+        errors.push(FileError::rule(
+            format!("{key}.vertex.anthropicVersion"),
+            "expected a version, such as `vertex-2023-10-16`",
+        ));
+    }
+}
+
+/// `providers[].bedrock`: required with `upstreamWire: anthropic_bedrock` and refused with any other wire; a region
+/// shaped like one, and the one an `amazonaws.com` `baseUrl` names.
+fn bedrock_rules(
+    key: &str,
+    provider: &ProviderSection,
+    wire: UpstreamWire,
+    errors: &mut Vec<FileError>,
+) {
+    let bedrock = wire == UpstreamWire::AnthropicBedrock;
+    let Some(section) = &provider.bedrock else {
+        if bedrock {
+            errors.push(FileError::rule(
+                format!("{key}.bedrock"),
+                "required with `upstreamWire: anthropic_bedrock`: write `bedrock: {{ region: us-east-1 }}`",
+            ));
+        }
+        return;
+    };
+    if !bedrock {
+        errors.push(FileError::rule(
+            format!("{key}.bedrock"),
+            "only with `upstreamWire: anthropic_bedrock`",
+        ));
+    }
+    if !is_region(&section.region) {
+        errors.push(FileError::rule(
+            format!("{key}.bedrock.region"),
+            "expected an AWS region such as `us-east-1`",
+        ));
+    } else if let Ok(url) = reqwest::Url::parse(provider.base_url.as_deref().unwrap_or_default())
+        && let Some(host) = url.host_str()
+        && host.ends_with(".amazonaws.com")
+        && !host.contains(&format!(".{}.", section.region))
+    {
+        errors.push(FileError::rule(
+            format!("{key}.baseUrl"),
+            "an amazonaws.com host of another region than bedrock.region",
+        ));
+    }
+    if section
+        .anthropic_version
+        .as_deref()
+        .is_some_and(|v| v.trim().is_empty())
+    {
+        errors.push(FileError::rule(
+            format!("{key}.bedrock.anthropicVersion"),
+            format!("must not be empty (default `{BEDROCK_VERSION}`)"),
+        ));
+    }
+    if section.default_max_tokens == Some(0) {
+        errors.push(FileError::rule(
+            format!("{key}.bedrock.defaultMaxTokens"),
+            "expected at least 1",
+        ));
+    }
+}
+
 impl Rules for FileConfig {
     fn rules(&self) -> Vec<FileError> {
         let mut errors = self.catalog.rules("catalog");
@@ -1436,14 +1605,21 @@ impl Rules for FileConfig {
                     "must be non-empty and unique",
                 ));
             }
-            if !(provider.base_url.starts_with("https://")
-                || provider.base_url.starts_with("http://"))
-            {
-                errors.push(FileError::rule(
+            let wire = provider.upstream_wire.unwrap_or_default();
+            match &provider.base_url {
+                Some(url) if !(url.starts_with("https://") || url.starts_with("http://")) => {
+                    errors.push(FileError::rule(
+                        format!("{key}.baseUrl"),
+                        "expected an http(s) URL",
+                    ));
+                }
+                None if wire != UpstreamWire::AnthropicVertex => errors.push(FileError::rule(
                     format!("{key}.baseUrl"),
-                    "expected an http(s) URL",
-                ));
+                    "required (only `upstreamWire: anthropic_vertex` derives it from `vertex.region`)",
+                )),
+                _ => {}
             }
+            vertex_rules(&key, provider, wire, &mut errors);
             if provider.wires.is_empty() {
                 errors.push(FileError::rule(
                     format!("{key}.wires"),
@@ -1459,7 +1635,6 @@ impl Rules for FileConfig {
             if let Some(reference) = &provider.api_key {
                 only_files(&mut errors, format!("{key}.apiKey"), reference);
             }
-            let wire = provider.upstream_wire.unwrap_or_default();
             let chat = wire == UpstreamWire::ChatCompletions;
             if provider.gemini.is_some() && wire != UpstreamWire::GeminiGenerateContent {
                 errors.push(FileError::rule(
@@ -1467,10 +1642,15 @@ impl Rules for FileConfig {
                     "only with `upstreamWire: gemini_generate_content`",
                 ));
             }
-            if provider.anthropic.is_some() && wire != UpstreamWire::AnthropicMessages {
+            if provider.anthropic.is_some()
+                && !matches!(
+                    wire,
+                    UpstreamWire::AnthropicMessages | UpstreamWire::AnthropicVertex
+                )
+            {
                 errors.push(FileError::rule(
                     format!("{key}.anthropic"),
-                    "only with `upstreamWire: anthropic_messages`",
+                    "only with `upstreamWire: anthropic_messages` or `anthropic_vertex`",
                 ));
             }
             if provider
@@ -1484,6 +1664,7 @@ impl Rules for FileConfig {
                     "expected at least 1",
                 ));
             }
+            bedrock_rules(&key, provider, wire, &mut errors);
             if provider.chat.is_some() && !chat {
                 errors.push(FileError::rule(
                     format!("{key}.chat"),
@@ -1667,6 +1848,19 @@ pub struct ProviderSettings {
     pub anthropic: AnthropicSettings,
     /// The Gemini differences.
     pub gemini: GeminiSettings,
+    /// The Amazon Bedrock settings (the defaults for a provider of another wire).
+    pub bedrock: BedrockSettings,
+    /// With `upstreamWire: anthropic_vertex`: where the model is, and the service account read from its file.
+    pub vertex: Option<VertexProvider>,
+}
+
+/// `providers[].vertex`, resolved: the settings and the service account key, read and checked at start.
+#[derive(Clone, Debug)]
+pub struct VertexProvider {
+    /// Project, region and the body's version.
+    pub settings: crate::provider_vertex::VertexSettings,
+    /// The key. Prints its email and token endpoint, never the key.
+    pub account: std::sync::Arc<crate::provider_vertex::ServiceAccount>,
 }
 
 /// Where usage events go, resolved.
@@ -1833,6 +2027,7 @@ impl Config {
                     None
                 }
             };
+        let mut late_errors = Vec::new();
         let providers: Vec<_> = file
             .providers
             .iter()
@@ -1842,9 +2037,40 @@ impl Config {
                     .api_key
                     .as_ref()
                     .and_then(|r| resolve(format!("providers[{index}].apiKey"), r));
+                let vertex = provider.vertex.as_ref().and_then(|section| {
+                    let at = format!("providers[{index}].vertex.credentials");
+                    let text = resolve(at.clone(), &section.credentials)?;
+                    match crate::provider_vertex::ServiceAccount::from_json(text.expose()) {
+                        Ok(account) => Some(VertexProvider {
+                            settings: crate::provider_vertex::VertexSettings {
+                                project: section.project.clone(),
+                                region: section.region.clone(),
+                                anthropic_version: section
+                                    .anthropic_version
+                                    .clone()
+                                    .unwrap_or_else(|| {
+                                        crate::provider_vertex::DEFAULT_ANTHROPIC_VERSION.to_owned()
+                                    }),
+                            },
+                            account: std::sync::Arc::new(account),
+                        }),
+                        Err(reason) => {
+                            late_errors.push(FileError::Secret {
+                                key: at,
+                                reason: format!("{}: {reason}", section.credentials),
+                            });
+                            None
+                        }
+                    }
+                });
                 ProviderSettings {
                     id: provider.id.clone(),
-                    base_url: provider.base_url.clone(),
+                    base_url: provider.base_url.clone().unwrap_or_else(|| {
+                        provider.vertex.as_ref().map_or_else(String::new, |v| {
+                            crate::provider_vertex::default_base_url(&v.region)
+                        })
+                    }),
+                    vertex,
                     wires: provider.wires.clone(),
                     key,
                     genai_name: provider
@@ -1874,6 +2100,20 @@ impl Config {
                                 .and_then(|a| a.default_max_tokens)
                                 .unwrap_or(default.default_max_tokens),
                             thinking: section.and_then(|a| a.thinking).unwrap_or_default(),
+                        }
+                    },
+                    bedrock: {
+                        let section = provider.bedrock.as_ref();
+                        let default = BedrockSettings::default();
+                        BedrockSettings {
+                            region: section.map_or(default.region, |b| b.region.clone()),
+                            anthropic_version: section
+                                .and_then(|b| b.anthropic_version.clone())
+                                .unwrap_or(default.anthropic_version),
+                            default_max_tokens: section
+                                .and_then(|b| b.default_max_tokens)
+                                .unwrap_or(default.default_max_tokens),
+                            thinking: section.and_then(|b| b.thinking).unwrap_or_default(),
                         }
                     },
                     chat: {
@@ -1936,7 +2176,6 @@ impl Config {
                         }
                     }),
             });
-        let mut late_errors = Vec::new();
         let signed_agents = file.identity.signed_agents.as_ref().and_then(|section| {
             let key = "identity.signedAgents";
             let redis_url = resolve(format!("{key}.redis.url"), &section.redis.url);

@@ -162,11 +162,13 @@ impl Field {
 }
 
 /// The wires of the table, in its column order.
-pub const WIRES: [UpstreamWire; 4] = [
+pub const WIRES: [UpstreamWire; 6] = [
     UpstreamWire::Responses,
     UpstreamWire::ChatCompletions,
     UpstreamWire::AnthropicMessages,
     UpstreamWire::GeminiGenerateContent,
+    UpstreamWire::AnthropicBedrock,
+    UpstreamWire::AnthropicVertex,
 ];
 
 /// The name of a wire in the table.
@@ -177,6 +179,8 @@ pub fn wire_name(wire: UpstreamWire) -> &'static str {
         UpstreamWire::ChatCompletions => "Chat Completions",
         UpstreamWire::AnthropicMessages => "Anthropic Messages",
         UpstreamWire::GeminiGenerateContent => "Gemini",
+        UpstreamWire::AnthropicBedrock => "Anthropic on Bedrock",
+        UpstreamWire::AnthropicVertex => "Anthropic on Vertex AI",
     }
 }
 
@@ -187,7 +191,10 @@ pub const UNSUPPORTED: &str = "unsupported_for_model";
 #[must_use]
 pub fn endpoint(wire: UpstreamWire, endpoint: Endpoint) -> Cell {
     use Handling::{Emulate, Pass};
-    use UpstreamWire::{AnthropicMessages, ChatCompletions, GeminiGenerateContent, Responses};
+    use UpstreamWire::{
+        AnthropicBedrock, AnthropicMessages, AnthropicVertex, ChatCompletions,
+        GeminiGenerateContent, Responses,
+    };
     match (endpoint, wire) {
         (Endpoint::Create, Responses) => cell(Pass, "as it is"),
         (Endpoint::Create, _) => cell(Pass, "translated to the upstream's wire"),
@@ -204,7 +211,7 @@ pub fn endpoint(wire: UpstreamWire, endpoint: Endpoint) -> Cell {
             note: "the catalogue's tokenizer; refuse `input_tokens_unsupported` without one",
             pass_with: Some(ResponsesEndpoint::InputTokens),
         },
-        (Endpoint::InputTokens, ChatCompletions) => cell(
+        (Endpoint::InputTokens, ChatCompletions | AnthropicBedrock | AnthropicVertex) => cell(
             Emulate,
             "the catalogue's tokenizer; refuse `input_tokens_unsupported` without one",
         ),

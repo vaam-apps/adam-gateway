@@ -3,7 +3,8 @@
 //! the same Responses request at the gateway's edge. A third, **legacy** one is OpenAI's Chat Completions wire
 //! (`POST /openai/v1/chat/completions`, [`completions`]), for old clients; the Responses API is its successor. Behind it, one internal event stream comes from each provider wire: OpenAI Responses (over
 //! SSE or WebSocket, [`provider`], [`provider_ws`]), Chat Completions for the OpenAI-compatible providers ([`provider_chat`]),
-//! Anthropic Messages ([`provider_anthropic`]) and Gemini ([`provider_gemini`]). It serves the rich model list, reads each
+//! Anthropic Messages ([`provider_anthropic`]), Anthropic on Amazon Bedrock ([`provider_bedrock`]), Anthropic on Vertex AI
+//! ([`provider_vertex`]) and Gemini ([`provider_gemini`]). It serves the rich model list, reads each
 //! call's token usage, cache writes included, and emits the usage facts; it prices nothing (the OpenTelemetry Collector
 //! does). The balance check asks adam-treasury's `getAllowed` ([`budget_treasury`]) when the file names adam-treasury; without
 //! it an enforced budget answers 503 `budget_unavailable`. With `budget.treasury.debit` it also hands adam-treasury each metered
@@ -40,6 +41,7 @@ pub mod config;
 pub mod debit;
 pub mod error;
 pub mod event;
+pub mod eventstream;
 pub mod gemini;
 pub mod identity;
 pub mod input_tokens;
@@ -48,8 +50,10 @@ pub mod matrix;
 pub mod messages;
 pub mod provider;
 pub mod provider_anthropic;
+pub mod provider_bedrock;
 pub mod provider_chat;
 pub mod provider_gemini;
+pub mod provider_vertex;
 pub mod provider_ws;
 pub mod responses;
 pub mod responses_ws;

@@ -12,6 +12,8 @@ Who counts depends on the provider:
 | Anthropic Messages | The request is translated as a call is and sent to `POST {baseUrl}/messages/count_tokens`. `input_tokens` is mapped back. |
 | Gemini | The request is translated as a call is and sent to `POST {baseUrl}/models/{model}:countTokens` as a `generateContentRequest`. `totalTokens` is mapped back. |
 | Chat Completions | Counted here. |
+| Anthropic on Bedrock | Counted here. |
+| Anthropic on Vertex AI | Counted here. Vertex's own count endpoint is not used. |
 
 A provider's own error comes back in OpenAI's error shape, as it does for a model call.
 

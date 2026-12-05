@@ -51,14 +51,18 @@ tokio.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-webpki-roots"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
 webpki-roots.workspace = true
+# `upstreamWire: anthropic_vertex`: the RS256 signature of a service account's token request (provider_vertex.rs). The ring
+# that rustls already links here, so no new crate.
+ring.workspace = true
 tiktoken-rs.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# tests/signed_agents.rs: the identity provider's seal key, made up for the test.
-ring.workspace = true
+# tests/signed_agents.rs uses ring (a normal dependency above) for the identity provider's seal key. tests/anthropic_vertex.rs
+# and provider_vertex.rs make up a service account's RSA key with aws-lc-rs.
+aws-lc-rs.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["rt-tokio", "testing"] }
 adam-service = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
