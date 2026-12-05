@@ -181,6 +181,11 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
             "/responses/{response_id}/input_items",
             get(crate::responses::input_items),
         )
+        // ADR-AG-0007: the context breakdown of a stored conversation.
+        .route(
+            "/responses/{response_id}/context",
+            get(crate::context::context),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(gateway)
 }
