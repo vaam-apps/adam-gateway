@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.0.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.0.0...adam-gateway-v6.0.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **gateway:** install the rustls provider at start and answer a provider's refusal with a status, a short reason and a code ([#81](https://github.com/vaam-apps/adam-gateway/issues/81)) ([a86ee80](https://github.com/vaam-apps/adam-gateway/commit/a86ee8019748fad4dcac2fc43bacdf8967b7cef5))
+
 ## [6.0.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v5.3.0...adam-gateway-v6.0.0) (2026-12-05)
 
 
