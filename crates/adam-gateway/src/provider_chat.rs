@@ -1,11 +1,13 @@
-//! The Chat Completions adapter (ADR-0058, amended 2026-12-02): one adapter for every provider that speaks
-//! `POST {baseUrl}/chat/completions` (DeepInfra, Fireworks, Together, OpenRouter, llama.cpp, Mistral, OpenAI),
-//! with the differences in [`ChatFlavour`], set per provider in the configuration. It serves the Responses
-//! front door by translating at the edge (`chat.rs`): the request in, the events out. The call always goes
-//! upstream streamed; a caller that did not ask for a stream gets the collected Responses object.
+//! The Chat Completions upstreams (ADR-0058, amended 2026-12-02; ADR-AG-0005): every provider that speaks
+//! `POST {baseUrl}/chat/completions`. One HTTP transport, [`ChatUpstream`], carries each provider's own adapter
+//! ([`ChatAdapter`]): DeepInfra, OpenRouter, Fireworks AI, Together AI and Mistral AI each have one, and
+//! [`ChatCompletions`] is the `chat_completions` wire for a self-hosted server (llama.cpp, vLLM), with the differences in
+//! its `chat` block. It serves the Responses front door by translating at the edge (`chat.rs`): the request in, the
+//! events out. The call always goes upstream streamed; a caller that did not ask for a stream gets the collected
+//! Responses object.
 //!
 //! No provider read on 2026-12-02 documents a WebSocket mode for Chat Completions (OpenAI's is for the
-//! Responses API; Fireworks, Together and Mistral have WebSockets for audio only), so this adapter is SSE only.
+//! Responses API; Fireworks, Together and Mistral have WebSockets for audio only), so these adapters are SSE only.
 
 use std::time::Duration;
 
@@ -16,7 +18,7 @@ use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt as _};
 use serde_json::{Map, Value};
 
-use crate::chat::{ChatDecoder, ChatFlavour, ResponsesRenderer, to_chat_request};
+use crate::chat::{ChatAdapter, ChatDecoder, ChatFlavour, ResponsesRenderer, SelfHosted};
 use crate::event::{Chunk, WireDecoder};
 use crate::provider::{
     ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest, UpstreamResponse,
@@ -25,19 +27,22 @@ use crate::provider::{
 use crate::sse::SseReader;
 use crate::wire::Wire;
 
-/// A provider that speaks Chat Completions at `base_url` and takes a bearer key.
-pub struct ChatCompletions {
+/// A provider that speaks Chat Completions at `base_url` and takes a bearer key, read through adapter `A`.
+pub struct ChatUpstream<A> {
     id: String,
     base_url: String,
     wires: Vec<Wire>,
     key: Option<String>,
-    flavour: ChatFlavour,
+    adapter: A,
     target: ProviderTarget,
     client: reqwest::Client,
 }
 
+/// The `chat_completions` wire: a self-hosted OpenAI-compatible server, its differences in the `chat` block.
+pub type ChatCompletions = ChatUpstream<SelfHosted>;
+
 impl ChatCompletions {
-    /// A provider. `read_timeout` bounds the wait for each piece of the answer.
+    /// A self-hosted provider. `read_timeout` bounds the wait for each piece of the answer.
     ///
     /// # Errors
     /// When the HTTP client cannot be built.
@@ -49,6 +54,32 @@ impl ChatCompletions {
         genai_name: String,
         read_timeout: Duration,
         flavour: ChatFlavour,
+    ) -> Result<Self, reqwest::Error> {
+        Self::with_adapter(
+            id,
+            base_url,
+            wires,
+            key,
+            genai_name,
+            read_timeout,
+            SelfHosted { flavour },
+        )
+    }
+}
+
+impl<A: ChatAdapter> ChatUpstream<A> {
+    /// A provider read through `adapter`. `read_timeout` bounds the wait for each piece of the answer.
+    ///
+    /// # Errors
+    /// When the HTTP client cannot be built.
+    pub fn with_adapter(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+        adapter: A,
     ) -> Result<Self, reqwest::Error> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -74,7 +105,7 @@ impl ChatCompletions {
             base_url: base_url.trim_end_matches('/').to_owned(),
             wires,
             key,
-            flavour,
+            adapter,
             target,
             client,
         })
@@ -180,7 +211,7 @@ where
 }
 
 #[async_trait]
-impl ModelProvider for ChatCompletions {
+impl<A: ChatAdapter> ModelProvider for ChatUpstream<A> {
     fn id(&self) -> &str {
         &self.id
     }
@@ -194,7 +225,7 @@ impl ModelProvider for ChatCompletions {
     }
 
     fn upstream_wire(&self) -> UpstreamWire {
-        UpstreamWire::ChatCompletions
+        self.adapter.wire()
     }
 
     async fn send(
@@ -211,7 +242,10 @@ impl ModelProvider for ChatCompletions {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let chat = to_chat_request(&body, self.flavour).map_err(ProviderError::Unsupported)?;
+        let chat = self
+            .adapter
+            .request(&body)
+            .map_err(ProviderError::Unsupported)?;
         let mut call = self
             .client
             .post(format!("{}/chat/completions", self.base_url))
@@ -227,35 +261,43 @@ impl ModelProvider for ChatCompletions {
         }
         let response = call.body(chat.to_string()).send().await.map_err(classify)?;
         let status = response.status().as_u16();
-        // A provider's own error (`{"error": {...}}`, the same shape as Responses') goes on as it is.
+        // A provider's own error keeps its status. Its body becomes OpenAI's shape when the adapter knows the provider's
+        // own; the `chat_completions` wire passes it on as it is.
         if !response.status().is_success() {
             let content_type = response
                 .headers()
                 .get(axum::http::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
+            let bytes = response.bytes().await.map_err(classify)?;
+            let (content_type, bytes) = match self.adapter.error_body(status, &bytes) {
+                Some(error) => (
+                    Some("application/json".to_owned()),
+                    Bytes::from(error.to_string()),
+                ),
+                None => (content_type, bytes),
+            };
             return Ok(UpstreamResponse {
                 status,
                 content_type,
                 transport: UpstreamTransport::Sse,
-                body: UpstreamBody::Full(response.bytes().await.map_err(classify)?),
+                body: UpstreamBody::Full(bytes),
             });
         }
         let bytes: BoxStream<'static, Result<Bytes, ProviderError>> = response
             .bytes_stream()
             .map(|chunk| chunk.map_err(classify))
             .boxed();
+        let decoder = ChatDecoder::with(self.adapter.clone());
         if streaming {
             Ok(UpstreamResponse {
                 status,
                 content_type: Some("text/event-stream".to_owned()),
                 transport: UpstreamTransport::Sse,
-                body: UpstreamBody::Stream(
-                    translated_chunks(bytes, model, body, ChatDecoder::new()).boxed(),
-                ),
+                body: UpstreamBody::Stream(translated_chunks(bytes, model, body, decoder).boxed()),
             })
         } else {
-            let whole = collect_response(bytes, &model, &body, ChatDecoder::new()).await?;
+            let whole = collect_response(bytes, &model, &body, decoder).await?;
             Ok(UpstreamResponse {
                 status,
                 content_type: Some("application/json".to_owned()),

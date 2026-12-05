@@ -3,8 +3,11 @@
 //! becomes the gateway's [`Event`]s; the events become the Responses SSE stream (or the whole Responses
 //! object) the front door answers with. Nothing translates one provider wire to another directly.
 //!
-//! Provider facts (field names, usage, reasoning) were read on 2026-12-02 from each provider's docs and are
-//! in ADR-0058 with their sources. The differences that matter are config, not code: [`ChatFlavour`].
+//! This module is the shared library below the adapters (ADR-AG-0005, decision 2): the request every provider takes
+//! ([`base_chat_request`]), the chunk decoder ([`ChatDecoder`]) and the Responses rendering ([`ResponsesRenderer`]). What
+//! one provider does differently is its [`ChatAdapter`]: `provider_deepinfra`, `provider_openrouter`, `provider_fireworks`,
+//! `provider_together` and `provider_mistral`. [`SelfHosted`] is the `chat_completions` wire, for a self-hosted server,
+//! whose differences stay in its `chat` block ([`ChatFlavour`]).
 
 use std::collections::BTreeMap;
 
@@ -13,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::event::{Chunk, Ending, Event, WireDecoder};
+use crate::provider::UpstreamWire;
 use crate::tokens::{ResponseMeta, Usage};
 
 /// How a provider takes the reasoning effort.
@@ -92,8 +96,9 @@ fn content_text(parts: &[Value]) -> Result<Value, Unsupported> {
     }
 }
 
-/// A Responses request as a Chat Completions request (always streamed: the gateway collects the stream for a
-/// caller that did not ask for one).
+/// A Responses request as a self-hosted server's Chat Completions request (always streamed: the gateway collects the
+/// stream for a caller that did not ask for one): [`base_chat_request`] and the [`ChatFlavour`]'s names for the effort,
+/// the output limit and the usage option.
 ///
 /// # Errors
 /// [`Unsupported`] for what Chat Completions has no place for: server-held state, hosted tools, odd parts.
@@ -101,6 +106,55 @@ pub fn to_chat_request(
     body: &Map<String, Value>,
     flavour: ChatFlavour,
 ) -> Result<Value, Unsupported> {
+    let mut out = base_chat_request(body)?;
+    if flavour.include_usage {
+        out.insert("stream_options".into(), json!({"include_usage": true}));
+    }
+    if let Some(limit) = max_output_tokens(body) {
+        let name = match flavour.max_tokens {
+            MaxTokensParam::MaxTokens => "max_tokens",
+            MaxTokensParam::MaxCompletionTokens => "max_completion_tokens",
+        };
+        out.insert(name.into(), limit);
+    }
+    if let Some(effort) = reasoning_effort(body) {
+        match flavour.reasoning {
+            ReasoningParam::ReasoningEffort => {
+                out.insert("reasoning_effort".into(), json!(effort));
+            }
+            ReasoningParam::ReasoningObject => {
+                out.insert("reasoning".into(), json!({"effort": effort}));
+            }
+            ReasoningParam::None => {}
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+/// The create's `max_output_tokens`, when it sets one.
+#[must_use]
+pub fn max_output_tokens(body: &Map<String, Value>) -> Option<Value> {
+    body.get("max_output_tokens")
+        .filter(|v| !v.is_null())
+        .cloned()
+}
+
+/// The create's `reasoning.effort`, when it sets one.
+#[must_use]
+pub fn reasoning_effort(body: &Map<String, Value>) -> Option<&str> {
+    body.get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .and_then(Value::as_str)
+}
+
+/// What every Chat Completions request has, whoever serves it (ADR-AG-0005, decision 2): the model, the messages, the
+/// stream switch, `temperature`, `top_p`, `parallel_tool_calls`, the function tools, `tool_choice` and
+/// `response_format`. The output limit, the reasoning effort and the stream's usage option are named differently by
+/// each provider, so its adapter adds them.
+///
+/// # Errors
+/// [`Unsupported`] for what Chat Completions has no place for: server-held state, hosted tools, odd parts.
+pub fn base_chat_request(body: &Map<String, Value>) -> Result<Map<String, Value>, Unsupported> {
     for key in ["previous_response_id", "conversation", "background"] {
         if body
             .get(key)
@@ -187,34 +241,9 @@ pub fn to_chat_request(
     );
     out.insert("messages".into(), Value::Array(messages));
     out.insert("stream".into(), Value::Bool(true));
-    if flavour.include_usage {
-        out.insert("stream_options".into(), json!({"include_usage": true}));
-    }
     for key in ["temperature", "top_p", "parallel_tool_calls"] {
         if let Some(value) = body.get(key).filter(|v| !v.is_null()) {
             out.insert(key.into(), value.clone());
-        }
-    }
-    if let Some(limit) = body.get("max_output_tokens").filter(|v| !v.is_null()) {
-        let name = match flavour.max_tokens {
-            MaxTokensParam::MaxTokens => "max_tokens",
-            MaxTokensParam::MaxCompletionTokens => "max_completion_tokens",
-        };
-        out.insert(name.into(), limit.clone());
-    }
-    if let Some(effort) = body
-        .get("reasoning")
-        .and_then(|r| r.get("effort"))
-        .and_then(Value::as_str)
-    {
-        match flavour.reasoning {
-            ReasoningParam::ReasoningEffort => {
-                out.insert("reasoning_effort".into(), json!(effort));
-            }
-            ReasoningParam::ReasoningObject => {
-                out.insert("reasoning".into(), json!({"effort": effort}));
-            }
-            ReasoningParam::None => {}
         }
     }
     if let Some(tools) = body.get("tools").and_then(Value::as_array) {
@@ -270,7 +299,7 @@ pub fn to_chat_request(
             _ => {}
         }
     }
-    Ok(Value::Object(out))
+    Ok(out)
 }
 
 #[derive(Default)]
@@ -282,10 +311,208 @@ struct PendingCall {
     whole: bool,
 }
 
-/// Reads a Chat Completions chunk stream into [`Event`]s. Holds one answer's state: the tool calls still
-/// being assembled, the finish reason, the usage.
-#[derive(Default)]
-pub struct ChatDecoder {
+/// How an answer ended, as a provider's finish reason says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// It ended, this way.
+    Ended(Ending),
+    /// The provider failed it.
+    Failed,
+}
+
+/// One upstream wire's Chat Completions dialect (ADR-AG-0005): how a Responses create becomes its request, how its chunks
+/// read, how its usage, finish reasons and error bodies read. The common code ([`base_chat_request`], [`ChatDecoder`],
+/// [`ResponsesRenderer`]) stays below the adapters; what differs lives in the adapter, never in configuration.
+///
+/// The default methods are OpenAI's Chat Completions as its reference documents it.
+pub trait ChatAdapter: Clone + Send + Sync + 'static {
+    /// The wire, `providers[].upstreamWire`.
+    fn wire(&self) -> UpstreamWire;
+
+    /// A Responses create as this provider's request.
+    ///
+    /// # Errors
+    /// [`Unsupported`] for what the provider's wire cannot carry.
+    fn request(&self, body: &Map<String, Value>) -> Result<Value, Unsupported>;
+
+    /// The answer text and the reasoning text of one chunk's `delta`, as events, in order.
+    fn delta_text(&self, delta: &Value, events: &mut Vec<Event>);
+
+    /// The finish reason a chunk carries, when it carries one.
+    fn finish_reason(&self, chunk: &Value) -> Option<String> {
+        first_choice(chunk)
+            .and_then(|c| c.get("finish_reason"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }
+
+    /// What a finish reason means, and the name the telemetry records for it (`gen_ai.response.finish_reasons`).
+    fn finish(&self, reason: &str) -> (Finish, &'static str) {
+        match reason {
+            "stop" => (Finish::Ended(Ending::Completed), "stop"),
+            "tool_calls" => (Finish::Ended(Ending::Completed), "tool_calls"),
+            "length" => (Finish::Ended(Ending::Length), "length"),
+            "content_filter" => (Finish::Ended(Ending::Incomplete), "content_filter"),
+            _ => (Finish::Ended(Ending::Incomplete), "incomplete"),
+        }
+    }
+
+    /// The `usage` object of a chunk.
+    fn usage(&self, usage: &Value) -> Option<Usage> {
+        Usage::from_chat(usage)
+    }
+
+    /// Whether a chunk reports that the answer failed after the `200` (a top-level `error` object).
+    fn failed(&self, chunk: &Value) -> bool {
+        chunk.get("error").is_some_and(Value::is_object)
+    }
+
+    /// Whether a tool call's `arguments` may come as a JSON object, and two calls may both say `index: 0` (Mistral's
+    /// schema). Otherwise `index` alone tells the calls apart and `arguments` is a string, as in OpenAI's.
+    fn loose_tool_calls(&self) -> bool {
+        false
+    }
+
+    /// The provider's error answer (a status other than 2xx) as OpenAI's error body, `{"error": {"message", "type",
+    /// "param", "code"}}`, the shape the Responses front door speaks. `None` passes the body on as it came.
+    fn error_body(&self, _status: u16, _body: &[u8]) -> Option<Value> {
+        None
+    }
+}
+
+/// The first choice of a chunk.
+#[must_use]
+pub fn first_choice(chunk: &Value) -> Option<&Value> {
+    chunk.get("choices").and_then(|c| c.get(0))
+}
+
+/// `delta.content` when it is a string.
+pub fn push_text(delta: &Value, events: &mut Vec<Event>) {
+    if let Some(Value::String(text)) = delta.get("content")
+        && !text.is_empty()
+    {
+        events.push(Event::Text(text.clone()));
+    }
+}
+
+/// `delta.content` as Mistral's array of typed chunks: `text` (answer text) and `thinking` (reasoning, a string or a list
+/// of `text` chunks).
+pub fn push_typed_content(parts: &[Value], events: &mut Vec<Event>) {
+    for part in parts {
+        match part.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(text) = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty())
+                {
+                    events.push(Event::Text(text.to_owned()));
+                }
+            }
+            Some("thinking") => match part.get("thinking") {
+                Some(Value::String(text)) if !text.is_empty() => {
+                    events.push(Event::Reasoning(text.clone()));
+                }
+                Some(Value::Array(pieces)) => {
+                    for piece in pieces {
+                        if let Some(text) = piece
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .filter(|t| !t.is_empty())
+                        {
+                            events.push(Event::Reasoning(text.to_owned()));
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// The first of `keys` in `delta` that holds reasoning text. `true` when one did.
+pub fn push_reasoning(delta: &Value, keys: &[&str], events: &mut Vec<Event>) -> bool {
+    let text = keys.iter().find_map(|k| {
+        delta
+            .get(*k)
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+    });
+    if let Some(text) = text {
+        events.push(Event::Reasoning(text.to_owned()));
+    }
+    text.is_some()
+}
+
+/// OpenRouter's `delta.reasoning_details`: the `text` of a `reasoning.text` item and the `summary` of a `reasoning.summary`
+/// one. A `reasoning.encrypted` item has neither and adds nothing.
+pub fn push_reasoning_details(delta: &Value, events: &mut Vec<Event>) {
+    if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
+        for item in details {
+            let text = item
+                .get("text")
+                .or_else(|| item.get("summary"))
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty());
+            if let Some(text) = text {
+                events.push(Event::Reasoning(text.to_owned()));
+            }
+        }
+    }
+}
+
+/// The adapter of the `chat_completions` wire: a self-hosted OpenAI-compatible server (llama.cpp, vLLM), with the
+/// differences set in its `chat` block ([`ChatFlavour`]). It reads every field the named providers use, so a server
+/// that answers like one of them is still read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelfHosted {
+    /// The `chat` block.
+    pub flavour: ChatFlavour,
+}
+
+impl ChatAdapter for SelfHosted {
+    fn wire(&self) -> UpstreamWire {
+        UpstreamWire::ChatCompletions
+    }
+
+    fn request(&self, body: &Map<String, Value>) -> Result<Value, Unsupported> {
+        to_chat_request(body, self.flavour)
+    }
+
+    fn delta_text(&self, delta: &Value, events: &mut Vec<Event>) {
+        match delta.get("content") {
+            Some(Value::Array(parts)) => push_typed_content(parts, events),
+            _ => push_text(delta, events),
+        }
+        // Reasoning text: `reasoning_content` (llama.cpp, vLLM) or `reasoning`; `reasoning_details` beside a `reasoning`
+        // string is read only when no string came (never twice).
+        if !push_reasoning(delta, &["reasoning_content", "reasoning"], events) {
+            push_reasoning_details(delta, events);
+        }
+    }
+
+    fn finish(&self, reason: &str) -> (Finish, &'static str) {
+        match reason {
+            "error" => (Finish::Failed, "error"),
+            "model_length" | "length" => (Finish::Ended(Ending::Length), "length"),
+            "stop" => (Finish::Ended(Ending::Completed), "stop"),
+            "tool_calls" => (Finish::Ended(Ending::Completed), "tool_calls"),
+            "function_call" => (Finish::Ended(Ending::Completed), "incomplete"),
+            "content_filter" => (Finish::Ended(Ending::Incomplete), "content_filter"),
+            _ => (Finish::Ended(Ending::Incomplete), "incomplete"),
+        }
+    }
+
+    fn loose_tool_calls(&self) -> bool {
+        true
+    }
+}
+
+/// Reads a Chat Completions chunk stream into [`Event`]s, the way adapter `A` says. Holds one answer's state: the tool
+/// calls still being assembled, the finish reason, the usage.
+pub struct ChatDecoder<A: ChatAdapter = SelfHosted> {
+    adapter: A,
     started: bool,
     id: Option<String>,
     model: Option<String>,
@@ -303,11 +530,35 @@ fn short(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-impl ChatDecoder {
-    /// A decoder that has seen nothing.
+impl ChatDecoder<SelfHosted> {
+    /// A decoder of the `chat_completions` wire that has seen nothing.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::with(SelfHosted::default())
+    }
+}
+
+impl Default for ChatDecoder<SelfHosted> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<A: ChatAdapter> ChatDecoder<A> {
+    /// A decoder for `adapter`'s wire that has seen nothing.
+    #[must_use]
+    pub fn with(adapter: A) -> Self {
+        Self {
+            adapter,
+            started: false,
+            id: None,
+            model: None,
+            tier: None,
+            calls: BTreeMap::new(),
+            finish: None,
+            usage: None,
+            done: false,
+        }
     }
 
     /// Whether the answer has ended (`Done` or `Failed` was produced).
@@ -329,8 +580,7 @@ impl ChatDecoder {
         let Ok(chunk) = serde_json::from_slice::<Value>(data) else {
             return events;
         };
-        // A mid-stream error: a chunk with a top-level `error` (OpenRouter sends it after a 200).
-        if chunk.get("error").is_some_and(Value::is_object) {
+        if self.adapter.failed(&chunk) {
             self.done = true;
             events.push(Event::Failed {
                 meta: ResponseMeta::default(),
@@ -355,125 +605,62 @@ impl ChatDecoder {
         if let Some(usage) = chunk
             .get("usage")
             .filter(|u| u.is_object())
-            .and_then(Usage::from_chat)
+            .and_then(|u| self.adapter.usage(u))
         {
             self.usage = Some(usage);
         }
-        // The usage chunk has no choice (OpenAI, llama.cpp, Fireworks) or one with an empty delta (OpenRouter).
-        let Some(choice) = chunk.get("choices").and_then(|c| c.get(0)) else {
-            return events;
-        };
-        if let Some(delta) = choice.get("delta") {
-            self.delta(delta, &mut events);
+        if let Some(delta) = first_choice(&chunk).and_then(|c| c.get("delta")) {
+            self.adapter.delta_text(delta, &mut events);
+            self.tool_calls(delta);
         }
-        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-            self.finish = Some(reason.to_owned());
+        if let Some(reason) = self.adapter.finish_reason(&chunk) {
+            self.finish = Some(reason);
         }
         events
     }
 
-    fn delta(&mut self, delta: &Value, events: &mut Vec<Event>) {
-        match delta.get("content") {
-            Some(Value::String(text)) if !text.is_empty() => {
-                events.push(Event::Text(text.clone()));
+    fn tool_calls(&mut self, delta: &Value) {
+        let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) else {
+            return;
+        };
+        let loose = self.adapter.loose_tool_calls();
+        for (position, call) in calls.iter().enumerate() {
+            let mut index = call
+                .get("index")
+                .and_then(Value::as_u64)
+                .unwrap_or(position as u64);
+            // Mistral's `index` defaults to 0 and `id` is optional: two calls that both say index 0 are told apart by
+            // their ids, never merged into one call with two names.
+            if loose
+                && let Some(id) = call.get("id").and_then(Value::as_str)
+                && self
+                    .calls
+                    .get(&index)
+                    .is_some_and(|held| !held.id.is_empty() && held.id != id)
+            {
+                index = self.calls.keys().next_back().map_or(0, |last| last + 1);
             }
-            // Mistral: an array of typed chunks, `text` and `thinking` (verified 2026-12-02).
-            Some(Value::Array(parts)) => {
-                for part in parts {
-                    match part.get("type").and_then(Value::as_str) {
-                        Some("text") => {
-                            if let Some(text) = part
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .filter(|t| !t.is_empty())
-                            {
-                                events.push(Event::Text(text.to_owned()));
-                            }
-                        }
-                        Some("thinking") => match part.get("thinking") {
-                            Some(Value::String(text)) if !text.is_empty() => {
-                                events.push(Event::Reasoning(text.clone()));
-                            }
-                            Some(Value::Array(pieces)) => {
-                                for piece in pieces {
-                                    if let Some(text) = piece
-                                        .get("text")
-                                        .and_then(Value::as_str)
-                                        .filter(|t| !t.is_empty())
-                                    {
-                                        events.push(Event::Reasoning(text.to_owned()));
-                                    }
-                                }
-                            }
-                            _ => {}
-                        },
-                        _ => {}
-                    }
-                }
+            let pending = self.calls.entry(index).or_default();
+            // `id` and `name` come on the first piece only, `arguments` in pieces.
+            if let Some(id) = call.get("id").and_then(Value::as_str) {
+                pending.id = id.to_owned();
             }
-            _ => {}
-        }
-        // Reasoning text: `reasoning_content` (Fireworks, llama.cpp, some Together models) or `reasoning`
-        // (other Together models); OpenRouter sends `reasoning_details` beside a `reasoning` string, so the
-        // details are read only when no string came (never twice).
-        let string = ["reasoning_content", "reasoning"].iter().find_map(|k| {
-            delta
-                .get(*k)
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-        });
-        if let Some(text) = string {
-            events.push(Event::Reasoning(text.to_owned()));
-        } else if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
-            for item in details {
-                let text = item
-                    .get("text")
-                    .or_else(|| item.get("summary"))
-                    .and_then(Value::as_str)
-                    .filter(|t| !t.is_empty());
-                if let Some(text) = text {
-                    events.push(Event::Reasoning(text.to_owned()));
+            if let Some(function) = call.get("function") {
+                if let Some(name) = function.get("name").and_then(Value::as_str) {
+                    pending.name.push_str(name);
                 }
-            }
-        }
-        if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
-            for (position, call) in calls.iter().enumerate() {
-                let mut index = call
-                    .get("index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(position as u64);
-                // Mistral's `index` defaults to 0 and `id` is optional (read 2026-12-02): two calls that both say
-                // index 0 are told apart by their ids, never merged into one call with two names.
-                if let Some(id) = call.get("id").and_then(Value::as_str)
-                    && self
-                        .calls
-                        .get(&index)
-                        .is_some_and(|held| !held.id.is_empty() && held.id != id)
-                {
-                    index = self.calls.keys().next_back().map_or(0, |last| last + 1);
-                }
-                let pending = self.calls.entry(index).or_default();
-                // `id` and `name` come on the first piece only (llama.cpp), `arguments` in pieces.
-                if let Some(id) = call.get("id").and_then(Value::as_str) {
-                    pending.id = id.to_owned();
-                }
-                if let Some(function) = call.get("function") {
-                    if let Some(name) = function.get("name").and_then(Value::as_str) {
-                        pending.name.push_str(name);
+                match function.get("arguments") {
+                    Some(Value::String(arguments)) if !pending.whole => {
+                        pending.arguments.push_str(arguments);
                     }
-                    match function.get("arguments") {
-                        Some(Value::String(arguments)) if !pending.whole => {
-                            pending.arguments.push_str(arguments);
-                        }
-                        // Mistral's schema allows the arguments as a JSON object, not a string (read 2026-12-02).
-                        // It is taken only as the first piece of a call, so it never replaces string pieces already
-                        // held, and string pieces after it are not appended onto serialized JSON.
-                        Some(arguments @ Value::Object(_)) if pending.arguments.is_empty() => {
-                            pending.arguments = arguments.to_string();
-                            pending.whole = true;
-                        }
-                        _ => {}
+                    // Mistral's schema allows the arguments as a JSON object, not a string. It is taken only as the
+                    // first piece of a call, so it never replaces string pieces already held, and string pieces after
+                    // it are not appended onto serialized JSON.
+                    Some(arguments @ Value::Object(_)) if loose && pending.arguments.is_empty() => {
+                        pending.arguments = arguments.to_string();
+                        pending.whole = true;
                     }
+                    _ => {}
                 }
             }
         }
@@ -511,41 +698,22 @@ impl ChatDecoder {
                 }
             });
         }
+        let (finish, recorded) = self.adapter.finish(&reason);
         let meta = ResponseMeta {
             usage: self.usage,
             id: self.id.clone(),
             model: self.model.clone(),
             service_tier: self.tier.clone(),
-            finish_reasons: vec![
-                match reason.as_str() {
-                    "model_length" => "length",
-                    "stop" | "tool_calls" | "length" | "content_filter" | "error" => {
-                        reason.as_str()
-                    }
-                    _ => "incomplete",
-                }
-                .to_owned(),
-            ],
+            finish_reasons: vec![recorded.to_owned()],
         };
-        events.push(match reason.as_str() {
-            "error" => Event::Failed { meta },
-            "length" | "model_length" => Event::Done {
-                ending: Ending::Length,
-                meta,
-            },
-            "stop" | "tool_calls" | "function_call" => Event::Done {
-                ending: Ending::Completed,
-                meta,
-            },
-            _ => Event::Done {
-                ending: Ending::Incomplete,
-                meta,
-            },
+        events.push(match finish {
+            Finish::Failed => Event::Failed { meta },
+            Finish::Ended(ending) => Event::Done { ending, meta },
         });
     }
 }
 
-impl WireDecoder for ChatDecoder {
+impl<A: ChatAdapter> WireDecoder for ChatDecoder<A> {
     fn feed(&mut self, data: &[u8]) -> Vec<Event> {
         Self::feed(self, data)
     }
@@ -555,6 +723,105 @@ impl WireDecoder for ChatDecoder {
     fn is_done(&self) -> bool {
         Self::is_done(self)
     }
+}
+
+/// OpenAI's error body: `{"error": {"message", "type", "param", "code"}}`. The message is cut to 1024 characters.
+#[must_use]
+pub fn openai_error(message: &str, kind: &str, param: Value, code: Value) -> Value {
+    let message: String = message.chars().take(1024).collect();
+    json!({"error": {"message": message, "type": kind, "param": param, "code": code}})
+}
+
+/// The error `type` for a status when the provider names none.
+#[must_use]
+pub fn status_error_type(status: u16) -> &'static str {
+    match status {
+        401 => "authentication_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        429 => "rate_limit_error",
+        500..=599 => "api_error",
+        _ => "invalid_request_error",
+    }
+}
+
+/// The message of a body that says nothing the gateway can read.
+pub const NO_MESSAGE: &str = "The provider failed the call.";
+
+/// An OpenAI-shaped body, `{"error": {"message", "type", "param", "code"}}`, with `type` filled from the status when it
+/// is missing; or `{"error": "text"}`. `None` when the body has no `error`.
+#[must_use]
+pub fn nested_error(status: u16, body: &Value) -> Option<Value> {
+    match body.get("error")? {
+        Value::Object(error) => Some(openai_error(
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or(NO_MESSAGE),
+            error
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| status_error_type(status)),
+            error.get("param").cloned().unwrap_or(Value::Null),
+            error
+                .get("code")
+                .filter(|c| c.is_string() || c.is_null())
+                .cloned()
+                .unwrap_or(Value::Null),
+        )),
+        Value::String(message) => Some(openai_error(
+            message,
+            status_error_type(status),
+            Value::Null,
+            Value::Null,
+        )),
+        _ => None,
+    }
+}
+
+/// A FastAPI-style body: `{"detail": "text"}` or a validation error, `{"detail": [{"loc": [...], "msg", "type"}]}`, whose
+/// first item's `msg` becomes the message and the last part of its `loc` the `param`. `None` when the body has no `detail`.
+#[must_use]
+pub fn detail_error(status: u16, body: &Value) -> Option<Value> {
+    match body.get("detail")? {
+        Value::String(message) => Some(openai_error(
+            message,
+            status_error_type(status),
+            Value::Null,
+            Value::Null,
+        )),
+        Value::Array(items) => {
+            let first = items.first();
+            let message = first
+                .and_then(|i| i.get("msg"))
+                .and_then(Value::as_str)
+                .unwrap_or(NO_MESSAGE);
+            let param = first
+                .and_then(|i| i.get("loc"))
+                .and_then(Value::as_array)
+                .and_then(|loc| loc.last())
+                .and_then(Value::as_str)
+                .map_or(Value::Null, |p| json!(p));
+            Some(openai_error(
+                message,
+                "invalid_request_error",
+                param,
+                Value::Null,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The body when nothing in it can be read (not JSON, an HTML page from a proxy): OpenAI's shape with a fixed message.
+#[must_use]
+pub fn unreadable_error(status: u16) -> Value {
+    openai_error(
+        NO_MESSAGE,
+        status_error_type(status),
+        Value::Null,
+        Value::Null,
+    )
 }
 
 /// The settings of a create that a Responses object repeats, each with the value OpenAI shows when the create left it out.

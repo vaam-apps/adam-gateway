@@ -63,17 +63,28 @@ fn the_example_loads_and_the_keys_are_read_from_their_files() {
     );
     assert_eq!(config.providers[0].key.as_ref().unwrap().expose(), KEY);
     assert!(config.providers[0].supports.is_empty());
-    // The Chat Completions provider of the example: its wire and its flavour are read.
+    // The named Chat Completions providers of the example, each on its own wire (ADR-AG-0005).
     let fireworks = &config.providers[1];
     assert_eq!(fireworks.id, "fireworks");
     assert_eq!(
         fireworks.upstream_wire,
-        adam_gateway::provider::UpstreamWire::ChatCompletions
+        adam_gateway::provider::UpstreamWire::Fireworks
     );
-    assert!(fireworks.chat.include_usage);
     let mistral = &config.providers[2];
     assert_eq!(mistral.id, "mistral");
-    assert!(!mistral.chat.include_usage);
+    assert_eq!(
+        mistral.upstream_wire,
+        adam_gateway::provider::UpstreamWire::Mistral
+    );
+    // The self-hosted Chat Completions server: the generic wire, and its `chat` block is read.
+    let vllm = &config.providers[6];
+    assert_eq!(vllm.id, "vllm");
+    assert_eq!(
+        vllm.upstream_wire,
+        adam_gateway::provider::UpstreamWire::ChatCompletions
+    );
+    assert!(vllm.chat.include_usage);
+    assert!(vllm.key.is_none());
     let anthropic = &config.providers[3];
     assert_eq!(
         anthropic.upstream_wire,
@@ -265,12 +276,20 @@ fn the_chat_block_and_a_websocket_need_the_right_wire() {
         "{}",
         errors_of(&text)
     );
+    // A named Chat Completions wire takes no `chat` block, and no WebSocket either.
+    let text = base.replace(
+        "    upstreamWire: fireworks",
+        "    upstreamWire: fireworks\n    chat: { includeUsage: false }\n    transport: websocket",
+    );
+    let errors = errors_of(&text);
+    assert!(errors.contains("providers[1].chat"), "{errors}");
+    assert!(errors.contains("providers[1].transport"), "{errors}");
     let text = base.replace(
         "    upstreamWire: chat_completions",
         "    upstreamWire: chat_completions\n    transport: websocket",
     );
     assert!(
-        errors_of(&text).contains("providers[1].transport"),
+        errors_of(&text).contains("providers[6].transport"),
         "{}",
         errors_of(&text)
     );
