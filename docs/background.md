@@ -19,8 +19,9 @@ reads it, follows it as a stream, or cancels it. It needs `responses.store`. Wit
   - Another account's id is `404` `response_not_found`, as for every read.
 - **A stop.** When a replica stops (a rollout, a scale-down), it first stops taking calls. Then it gives the running tasks
   `responses.background.drainOnStop` to end. It stops the ones still running as a cancel does: it drops the upstream stream, so the
-  tokens used so far are metered, and writes `failed` with `error.code` `server_error` at once. Then the debits are flushed. Keep
-  `drainOnStop` plus `budget.debit.flushSecs` under the pod's termination grace period (30 seconds unless the chart sets one).
+  tokens used so far are metered, and writes `failed` with `error.code` `server_error` at once. Then the debits are flushed, and
+  what is left goes to the debit outbox, for up to 5 seconds more. Keep `drainOnStop` plus `budget.debit.flushSecs` plus 5 seconds
+  under the pod's termination grace period (30 seconds unless the chart sets one).
 - **A task that died.** The task writes a heartbeat every second. A reader that finds a heartbeat older than
   `responses.background.staleAfter` sees the response as `failed` with `error.code` `server_error`, and writes that state, so the answer
   does not change after that.

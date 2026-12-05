@@ -677,7 +677,11 @@ fn limits_rules(file: &FileConfig, section: &LimitsSection, errors: &mut Vec<Fil
         // A model that lists neither is unlimited, even under a default.
         one_limit(errors, format!("{key}.models.{id}"), limit, true);
     }
-    if section.default.is_none() && section.models.is_empty() {
+    // With the budget enforcing, the section's Redis also counts the in-flight cap (ADR-AG-0004), so a section with
+    // only `redis` is the cap alone. Without it, such a section counts nothing.
+    let caps =
+        BudgetModeSetting::parse(file.budget.mode.as_deref()) == Ok(BudgetModeSetting::Enforce);
+    if section.default.is_none() && section.models.is_empty() && !caps {
         errors.push(FileError::rule(
             key,
             "limits nothing: give `default` or `models`, or remove the section",
@@ -858,8 +862,77 @@ pub struct DebitSection {
     pub initial_backoff_ms: Option<u64>,
     /// The longest wait before a debit is sent again, in milliseconds (the first wait to 600000, default 60000).
     pub max_backoff_ms: Option<u64>,
-    /// How long a stop waits for the queue to empty, in seconds (0 to 120, default 20).
+    /// How long a stop waits for the queue to empty, in seconds (0 to 120, default 20). What is left then goes to the
+    /// outbox.
     pub flush_secs: Option<u64>,
+    /// The outbox (ADR-AG-0003): where a debit that leaves the queue unsent waits to be sent again, in the response
+    /// store's Redis. On by default when `responses.store.redis` is set; without that Redis there is no outbox.
+    pub outbox: Option<OutboxSection>,
+}
+
+/// `budget.treasury.debit.outbox`. Every key is optional.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OutboxSection {
+    /// The switch: `false` drops what leaves the queue unsent, as before the outbox (default true).
+    pub enabled: Option<bool>,
+    /// How many days a debit is sent again before it is given up and counted `expired` (1 to 90, default 7).
+    pub park_days: Option<u64>,
+    /// The prefix of the outbox's keys (default `gw:debits:`). It must not start the store's prefix, nor start with it.
+    pub key_prefix: Option<String>,
+}
+
+impl OutboxSection {
+    fn on(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+}
+
+/// The rules of `budget.treasury.debit.outbox`, which needs the response store's Redis.
+fn outbox_rules(file: &FileConfig, errors: &mut Vec<FileError>) {
+    let key = "budget.treasury.debit.outbox";
+    let Some(section) = file
+        .budget
+        .treasury_section()
+        .and_then(|t| t.debit.as_ref())
+        .and_then(|d| d.outbox.as_ref())
+    else {
+        return;
+    };
+    if section.park_days.is_some_and(|d| !(1..=90).contains(&d)) {
+        errors.push(FileError::rule(
+            format!("{key}.parkDays"),
+            "expected a whole number from 1 to 90",
+        ));
+    }
+    let prefix = section
+        .key_prefix
+        .as_deref()
+        .unwrap_or(crate::debit_outbox::DEFAULT_PREFIX);
+    if !adam_service::edge_store::valid_key_prefix(prefix) || prefix.is_empty() {
+        errors.push(FileError::rule(
+            format!("{key}.keyPrefix"),
+            adam_service::edge_store::KEY_PREFIX_RULE,
+        ));
+    }
+    if !section.on() {
+        return;
+    }
+    match file.responses.store.as_ref().and_then(|s| s.redis.as_ref()) {
+        None => errors.push(FileError::rule(
+            key,
+            "the outbox lives in the response store's Redis: set `responses.store.redis`, or `enabled: false`",
+        )),
+        // The store's purge scans `{prefix}{account}:*`: neither prefix may start the other, or one would reach the
+        // other's keys.
+        Some(redis) if prefix.starts_with(&redis.key_prefix) || redis.key_prefix.starts_with(prefix) => {
+            errors.push(FileError::rule(
+                format!("{key}.keyPrefix"),
+                "must not start the response store's keyPrefix, nor start with it",
+            ));
+        }
+        Some(_) => {}
+    }
 }
 
 /// The rules of `budget.treasury.debit`.
@@ -1591,6 +1664,7 @@ impl Rules for FileConfig {
             limits_rules(self, section, &mut errors);
         }
         responses_rules(&self.responses, &mut errors);
+        outbox_rules(self, &mut errors);
         match (self.usage.sink, &self.usage.file) {
             (UsageSinkSetting::File, None) => {
                 errors.push(FileError::rule("usage.file", "`sink: file` needs a file"))
@@ -1916,6 +1990,8 @@ pub struct TreasurySettings {
     pub timeout: Duration,
     /// The debit, when the file turns it on.
     pub debit: Option<crate::debit::DebitSettings>,
+    /// The debit's outbox (ADR-AG-0003), when the debit is on and the response store is a Redis: it lives there.
+    pub outbox: Option<crate::debit_outbox::OutboxSettings>,
 }
 
 /// `identity.signedAgents`, resolved.
@@ -2212,6 +2288,27 @@ impl Config {
                                 .flush_secs
                                 .map_or(defaults.flush_timeout, Duration::from_secs),
                         }
+                    }),
+                outbox: section
+                    .debit
+                    .as_ref()
+                    .filter(|d| d.enabled.unwrap_or(true))
+                    .and_then(|d| {
+                        let outbox = d.outbox.as_ref();
+                        if outbox.is_some_and(|o| !o.on()) {
+                            return None;
+                        }
+                        // The outbox lives in the response store's Redis; without it there is none.
+                        file.responses.store.as_ref()?.redis.as_ref()?;
+                        let days = outbox
+                            .and_then(|o| o.park_days)
+                            .unwrap_or(crate::debit_outbox::DEFAULT_PARK_DAYS);
+                        Some(crate::debit_outbox::OutboxSettings {
+                            park: Duration::from_secs(days.saturating_mul(24 * 60 * 60)),
+                            prefix: outbox
+                                .and_then(|o| o.key_prefix.clone())
+                                .unwrap_or_else(|| crate::debit_outbox::DEFAULT_PREFIX.to_owned()),
+                        })
                     }),
             });
         let signed_agents = file.identity.signed_agents.as_ref().and_then(|section| {
