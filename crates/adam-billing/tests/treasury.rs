@@ -777,6 +777,42 @@ async fn usage_is_recorded_raw_with_the_persons_headers_no_token_no_currency_and
 }
 
 #[tokio::test]
+async fn a_sender_with_its_own_key_prefix_sends_that_key_and_the_live_key_is_unchanged() {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "recordRawUsage",
+            200,
+            json!({"accepted": 1, "replayed": 0, "answers": []}),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    let events = [metered("e7:input", "tokens.input", 5)];
+    billing
+        .record_usage_keyed(
+            &edge("u1", "u1"),
+            &events,
+            "adam-gateway:reconcile:2026-12-05:",
+        )
+        .await
+        .unwrap();
+    billing
+        .record_usage(&edge("u1", "u1"), &events)
+        .await
+        .unwrap();
+    let seen = stand.seen().await;
+    assert_eq!(
+        seen[0].3.as_deref(),
+        Some("adam-gateway:reconcile:2026-12-05:e7:input")
+    );
+    assert_eq!(
+        seen[1].3.as_deref(),
+        Some("adam-gateway:record-usage:e7:input"),
+        "the live debit's key, byte for byte"
+    );
+}
+
+#[tokio::test]
 async fn no_events_is_no_call() {
     let stand = Stand::default();
     let billing = adapter(&serve(&stand).await);

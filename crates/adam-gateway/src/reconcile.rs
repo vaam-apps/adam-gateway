@@ -10,8 +10,8 @@
 //!
 //! * **The source.** The collector's `awss3` exporter writes gzip OTLP JSON: `resourceLogs[].scopeLogs[].logRecords[]`.
 //!   The key is `{prefix}/{partition}/{filePrefix}logs_{random}.json.gz`, the partition being `s3_partition_format` (the
-//!   exporter's default is `year=%Y/month=%m/day=%d/hour=%H/minute=%M`) in `s3_partition_timezone` (default: the
-//!   collector's local time), taken when the object is *written*, not when the call happened. So the objects of a
+//!   default here is `year=%Y/month=%m/day=%d/hour=%H`; the exporter's own adds `/minute=%M`) in `s3_partition_timezone`
+//!   (default here: `UTC`), taken when the object is *written*, not when the call happened. So the objects of a
 //!   window are the ones under the partition days from the window's start to now ([`Partition::day_prefixes`]).
 //! * **The window.** From `now - lookbackDays` to `now - settleMinutes` ([`Window`]). The near end leaves the live debit
 //!   its time (queue, retries, a stop's flush). The far end must stay below the intake window, the age past which
@@ -50,8 +50,9 @@ pub const DEFAULT_SETTLE_MINUTES: u64 = 120;
 /// `reconcile.intakeWindowDays`: the age, in days, past which adam-treasury no longer takes a usage event in. The reconciler
 /// sends events up to `lookbackDays` old, so `lookbackDays` must stay below it.
 pub const DEFAULT_INTAKE_WINDOW_DAYS: u64 = 7;
-/// The `awss3` exporter's default `s3_partition_format`.
-pub const DEFAULT_PARTITION_FORMAT: &str = "year=%Y/month=%m/day=%d/hour=%H/minute=%M";
+/// The default `s3_partition_format`: hourly, with no minute directory. The collector's own default adds `/minute=%M`, so
+/// set `partitionFormat` when the exporter keeps it.
+pub const DEFAULT_PARTITION_FORMAT: &str = "year=%Y/month=%m/day=%d/hour=%H";
 /// A record whose only time is the log's (no `occurred_at` attribute) is not sent this close to a UTC midnight.
 pub const MIDNIGHT_GUARD_SECS: u32 = 10;
 
@@ -508,8 +509,31 @@ struct Tally {
     unreached: u64,
 }
 
+/// The idempotency-key prefix of a reconcile run: `adam-gateway:reconcile:{run date}:`, the date being the run's UTC day.
+///
+/// The key of a batch is this and its first event's id (ADR-AG-0008). Two things need it to differ from the live debit's
+/// `adam-gateway:record-usage:{id}`, and from the key of another day's run:
+///
+/// * adam-treasury stores the first response of an Idempotency-Key for 24 hours and replays it, namespaced by the caller
+///   (the Authorization header, or else the peer IP). A resend that shares a namespace with the live call (the same source
+///   IP through SNAT, or a reused pod IP) would get the live call's stored `accepted` back and never reach the ledger. The
+///   run would read that as a missed debit and the alert would fire falsely. With its own key, adam-treasury runs the
+///   batch and the ledger answers per event: `replayed` for what it holds.
+/// * The reconciler runs daily and resends the same call on each run, and a stored response lives 24 hours. A second run
+///   less than 24 hours after the first, under the same key, would get the first run's stored answer. That answer was
+///   right when it was given, but if it was `accepted` (the debit was lost and the first run booked it) the second run
+///   would see `accepted` again and alert twice. The run's UTC date in the key gives each day's run its own key, so
+///   every run is answered by the ledger.
+///
+/// The ledger takes an event once by its id and day whatever the key, so a different key never charges twice.
+#[must_use]
+pub fn key_prefix(run_date: NaiveDate) -> String {
+    format!("adam-gateway:reconcile:{run_date}:")
+}
+
 async fn send(
     billing: &dyn Billing,
+    key_prefix: &str,
     batch: &Batch,
     telemetry: &Telemetry,
     options: &Options,
@@ -522,7 +546,7 @@ async fn send(
     let mut tally = Tally::default();
     loop {
         tries += 1;
-        match billing.record_usage(&who, &events).await {
+        match billing.record_usage_keyed(&who, &events, key_prefix).await {
             Ok(recorded) => {
                 if recorded.answers.len() == events.len() {
                     for answer in &recorded.answers {
@@ -605,6 +629,7 @@ pub async fn run(
     let window = Window::new(now, lookback_days, settle_minutes, intake_window_days)?;
     let mut summary = Summary::default();
     let mut seen: HashSet<String> = HashSet::new();
+    let key_prefix = key_prefix(now.date_naive());
     for prefix in partition.day_prefixes(&window, now) {
         let keys = match source.list(&prefix).await {
             Ok(keys) => keys,
@@ -659,7 +684,7 @@ pub async fn run(
             }
             summary.batches += batches.len() as u64;
             let mut sent = futures_util::stream::iter(batches.iter())
-                .map(|batch| send(billing, batch, telemetry, options))
+                .map(|batch| send(billing, &key_prefix, batch, telemetry, options))
                 .buffer_unordered(options.concurrency.max(1));
             while let Some(tally) = sent.next().await {
                 summary.replayed += tally.replayed;
@@ -704,6 +729,22 @@ fn near_midnight(time: DateTime<Utc>) -> bool {
 mod tests {
     use super::*;
     use crate::debit::{METER_CACHE_WRITE, METER_INPUT};
+
+    #[test]
+    fn the_reconcile_key_prefix_has_the_run_date_and_the_live_prefix_is_unchanged() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(key_prefix(day), "adam-gateway:reconcile:2026-12-05:");
+        let next = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        assert_ne!(
+            key_prefix(day),
+            key_prefix(next),
+            "each day's run has its own key"
+        );
+        assert_eq!(
+            adam_billing::LIVE_USAGE_KEY_PREFIX,
+            "adam-gateway:record-usage:"
+        );
+    }
     use crate::usage::UsageEvent;
     use serde_json::json;
 
