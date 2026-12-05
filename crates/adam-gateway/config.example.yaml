@@ -311,3 +311,17 @@ models:
     inputModalities: [text, image, video]
     supportedParameters: [tools, tool_choice, temperature, top_p, top_k, max_tokens, stop, seed, reasoning]
     displayPricing: { inputNanoPerMillion: 1000000000, cachedInputNanoPerMillion: 100000000, outputNanoPerMillion: 2000000000 }
+  # A model that several providers serve: `upstreams` instead of `provider` and `providerModel`. Each upstream
+  # serves its `weight` of the calls, in percent: over any 100 calls on one replica, exactly that many. The weights
+  # sum to 100 and a provider is named once. The list, the price and the limits are the model's, whichever upstream
+  # serves a call; the usage record names the provider that did.
+  - id: example-shared-model
+    name: Example Shared Model
+    upstreams:
+      - { provider: anthropic, providerModel: example-model-a, weight: 50 }
+      - { provider: gemini, providerModel: example-model-b, weight: 30 }
+      - { provider: deepinfra, providerModel: example-org/example-model, weight: 20 }
+    contextLength: 200000
+    maxCompletionTokens: 64000
+    supportedParameters: [tools, tool_choice, temperature, max_tokens, stop]
+    displayPricing: { inputNanoPerMillion: 3000000000, cachedInputNanoPerMillion: 300000000, outputNanoPerMillion: 15000000000 }

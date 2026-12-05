@@ -94,6 +94,12 @@ A deployment adds, in its own configuration repository:
 
 With `budget.treasury.debit` the gateway takes the balance down: after each metered answer it hands adam-treasury the call's tokens (`recordRawUsage`), once, off the answer's path, retried while adam-treasury is down. ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy and the metrics: [DEBIT.md](DEBIT.md).
 
+## One model, several providers
+
+A model can name `upstreams` instead of `provider` and `providerModel`: several providers, each with a `weight` in percent, summing to 100. Each call to the model goes to one upstream. Over any 100 calls on one replica, each upstream serves exactly its weight, and the upstreams take turns. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.
+
+A call that continues a stored response (`previous_response_id`) can land on another upstream than the one before. The gateway then sends the whole stored history instead of the upstream's own chain, as it does for any provider that keeps no responses. The example file has one such model, `example-shared-model`.
+
 ## The WebSocket mode
 
 `GET /openai/v1/responses` with an upgrade is OpenAI's WebSocket mode (ADR-AG-0002). It runs the same steps as a `POST` create, and continues from the response store when one is configured. Details: [the WebSocket mode](../../docs/websocket-mode.md).

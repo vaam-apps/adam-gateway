@@ -38,6 +38,11 @@
 //!     provider: deepinfra
 //!     providerModel: example-org/example-model
 //!     ...
+//!   - id: example-shared-model         # served by several providers, each its share of the calls
+//!     upstreams:                       # instead of provider and providerModel; the weights sum to 100
+//!       - { provider: deepinfra, providerModel: example-org/example-model, weight: 70 }
+//!       - { provider: other, providerModel: example-model, weight: 30 }
+//!     ...
 //! ```
 //!
 //! There is no API key, no JWT and no JWKS setting here, on purpose: the gateway checks no token (ADR-0058). The one
@@ -66,7 +71,7 @@ use crate::api::Surfaces;
 use crate::budget::BudgetMode;
 use crate::catalogue::{
     CountTokenizer, DisplayPrice, ModelEntry, ModelExtras, REASONING_EFFORTS, Reasoning,
-    RequestLimits,
+    RequestLimits, Upstream,
 };
 use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
 use crate::gemini::{GeminiSettings, GeminiThinking};
@@ -1074,10 +1079,14 @@ pub struct ModelSection {
     pub id: String,
     /// A display name (default the id).
     pub name: Option<String>,
-    /// `providers[].id`.
-    pub provider: String,
-    /// The provider's name for it.
-    pub provider_model: String,
+    /// `providers[].id`. Leave it out when `upstreams` names the providers.
+    pub provider: Option<String>,
+    /// The provider's name for it. Leave it out when `upstreams` names the providers.
+    pub provider_model: Option<String>,
+    /// Several providers that serve the model, each with its share of the calls in percent, instead of `provider` and
+    /// `providerModel`. The weights sum to 100 and a provider is named once.
+    #[serde(default)]
+    pub upstreams: Vec<UpstreamSection>,
     /// Unix seconds shown as `created` (default 0).
     pub created: Option<u64>,
     /// The context window in tokens.
@@ -1127,6 +1136,115 @@ pub struct ModelSection {
     pub knowledge_cutoff: Option<String>,
     /// OpenRouter's `is_open_weight` (default false).
     pub is_open_weight: Option<bool>,
+}
+
+/// One provider of a model that several providers serve (`models[].upstreams[]`).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpstreamSection {
+    /// `providers[].id`.
+    pub provider: String,
+    /// The provider's name for the model.
+    pub provider_model: String,
+    /// Its share of the model's calls, in percent: a whole number from 1 to 100.
+    pub weight: u32,
+}
+
+impl ModelSection {
+    /// The providers that serve the model, with their weights: `upstreams`, or `provider` alone at 100.
+    fn upstreams(&self) -> Vec<Upstream> {
+        if self.upstreams.is_empty() {
+            vec![Upstream {
+                provider: self.provider.clone().unwrap_or_default(),
+                provider_model: self.provider_model.clone().unwrap_or_default(),
+                weight: 100,
+            }]
+        } else {
+            self.upstreams
+                .iter()
+                .map(|u| Upstream {
+                    provider: u.provider.clone(),
+                    provider_model: u.provider_model.clone(),
+                    weight: u.weight,
+                })
+                .collect()
+        }
+    }
+
+    /// The rules of `provider`, `providerModel` and `upstreams`, under `key` (`models[i]`).
+    fn upstream_rules(
+        &self,
+        key: &str,
+        providers: &[ProviderSection],
+        errors: &mut Vec<FileError>,
+    ) {
+        let known = |id: &str| providers.iter().any(|p| p.id == id);
+        if self.upstreams.is_empty() {
+            match (&self.provider, &self.provider_model) {
+                (Some(provider), Some(model)) => {
+                    if !known(provider) {
+                        errors.push(FileError::rule(
+                            format!("{key}.provider"),
+                            "names no provider of this file",
+                        ));
+                    }
+                    if model.trim().is_empty() {
+                        errors.push(FileError::rule(
+                            format!("{key}.providerModel"),
+                            "must not be empty",
+                        ));
+                    }
+                }
+                _ => errors.push(FileError::rule(
+                    key.to_owned(),
+                    "name `provider` and `providerModel`, or `upstreams`",
+                )),
+            }
+            return;
+        }
+        if self.provider.is_some() || self.provider_model.is_some() {
+            errors.push(FileError::rule(
+                key.to_owned(),
+                "name `upstreams` or `provider` and `providerModel`, not both",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        let mut total: u64 = 0;
+        for (index, upstream) in self.upstreams.iter().enumerate() {
+            let at = format!("{key}.upstreams[{index}]");
+            total += u64::from(upstream.weight);
+            if !(1..=100).contains(&upstream.weight) {
+                errors.push(FileError::rule(
+                    format!("{at}.weight"),
+                    "expected a whole number from 1 to 100",
+                ));
+            }
+            if upstream.provider_model.trim().is_empty() {
+                errors.push(FileError::rule(
+                    format!("{at}.providerModel"),
+                    "must not be empty",
+                ));
+            }
+            if !seen.insert(upstream.provider.as_str()) {
+                errors.push(FileError::rule(
+                    format!("{at}.provider"),
+                    "names a provider a second time",
+                ));
+            }
+            if !known(&upstream.provider) {
+                errors.push(FileError::rule(
+                    format!("{at}.provider"),
+                    "names no provider of this file",
+                ));
+            }
+        }
+        if total != 100 {
+            errors.push(FileError::rule(
+                format!("{key}.upstreams"),
+                format!("the weights sum to {total}, not 100"),
+            ));
+        }
+    }
 }
 
 /// A model's per-request limits.
@@ -1393,12 +1511,7 @@ impl Rules for FileConfig {
                     "must be non-empty and unique",
                 ));
             }
-            if !provider_ids.contains(model.provider.as_str()) {
-                errors.push(FileError::rule(
-                    format!("{key}.provider"),
-                    "names no provider of this file",
-                ));
-            }
+            model.upstream_rules(&key, &self.providers, &mut errors);
             if model.context_length == 0 || model.max_completion_tokens == 0 {
                 errors.push(FileError::rule(
                     key.clone(),
@@ -1684,8 +1797,10 @@ pub struct Config {
     pub telemetry: TelemetrySettings,
     /// The providers.
     pub providers: Vec<ProviderSettings>,
-    /// The catalogue's models.
+    /// The catalogue's models. A model that several providers serve has its first upstream here.
     pub models: Vec<ModelEntry>,
+    /// The models that several providers serve, by id, with each upstream's weight (`models[].upstreams`).
+    pub upstreams: BTreeMap<String, Vec<Upstream>>,
     /// The answer of `/.well-known/api-catalog` (ADR-0070), built from `catalog`.
     pub catalog: Catalog,
     /// The Responses WebSocket mode's limits (`responses.websocket`).
@@ -2032,8 +2147,8 @@ impl Config {
                 .map(|m| ModelEntry {
                     id: m.id.clone(),
                     name: m.name.clone().unwrap_or_else(|| m.id.clone()),
-                    provider: m.provider.clone(),
-                    provider_model: m.provider_model.clone(),
+                    provider: m.upstreams().swap_remove(0).provider,
+                    provider_model: m.upstreams().swap_remove(0).provider_model,
                     created: m.created.unwrap_or(0),
                     context_length: m.context_length,
                     input_modalities: strings(m.input_modalities.as_ref()),
@@ -2081,6 +2196,12 @@ impl Config {
                         is_open_weight: m.is_open_weight.unwrap_or(false),
                     },
                 })
+                .collect(),
+            upstreams: file
+                .models
+                .iter()
+                .filter(|m| !m.upstreams.is_empty())
+                .map(|m| (m.id.clone(), m.upstreams()))
                 .collect(),
         })
     }
