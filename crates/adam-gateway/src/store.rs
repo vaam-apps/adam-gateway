@@ -76,6 +76,10 @@ pub struct StoredResponse {
     /// gateway's own, so a later `previous_response_id` never passes it to the upstream as it is.
     #[serde(default)]
     pub background: bool,
+    /// The create's `previous_response_id`: the response this one continues. An emulated continuation walks the chain
+    /// through it, since each response keeps only its own input items. Absent for a response that continues none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
 }
 
 impl StoredResponse {

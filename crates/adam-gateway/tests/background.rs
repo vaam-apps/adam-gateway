@@ -629,6 +629,7 @@ async fn a_task_that_stopped_beating_reads_as_failed_and_is_written_so() {
         model: "m-json".to_owned(),
         provider: "stub".to_owned(),
         background: true,
+        previous: None,
     };
     store
         .put("acc_a", "resp_stale", &record, &[json!({"id": "msg_1"})])

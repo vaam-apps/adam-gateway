@@ -431,11 +431,11 @@ pub(crate) async fn admit(
             .get("instructions")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        if let Some(previous) = object
+        let previous_id = object
             .get("previous_response_id")
             .and_then(Value::as_str)
-            .map(str::to_owned)
-        {
+            .map(str::to_owned);
+        if let Some(previous) = previous_id.clone() {
             crate::responses::continue_from(
                 store.as_ref(),
                 &gateway.telemetry,
@@ -461,6 +461,7 @@ pub(crate) async fn admit(
                 instructions,
                 model: entry.id.clone(),
                 provider: entry.provider.clone(),
+                previous: previous_id,
             });
         }
     }
