@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.1.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v5.0.0...adam-gateway-v5.1.0) (2026-12-05)
+
+
+### Features
+
+* **provider:** Anthropic on Amazon Bedrock as an upstream wire ([#54](https://github.com/vaam-apps/adam-gateway/issues/54)) ([d18c419](https://github.com/vaam-apps/adam-gateway/commit/d18c4198bf59ed94a382dba3d38f0e003772ed1a)), closes [#50](https://github.com/vaam-apps/adam-gateway/issues/50)
+* **provider:** Anthropic on Vertex AI as an upstream wire ([#55](https://github.com/vaam-apps/adam-gateway/issues/55)) ([9afc137](https://github.com/vaam-apps/adam-gateway/commit/9afc1373ccfbc85ee7b8d363162c461e59eb8432))
+
 ## [5.0.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.6.0...adam-gateway-v5.0.0) (2026-12-05)
 
 
