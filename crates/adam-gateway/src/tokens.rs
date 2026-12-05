@@ -103,7 +103,9 @@ impl Usage {
         })
     }
 
-    /// This usage as a Responses `usage` object. An unknown reasoning count is left out, not zero.
+    /// This usage as a Responses `usage` object. An unknown reasoning count is left out, not zero. A cache-write count
+    /// is carried as `input_tokens_details.cache_write_tokens` (the name OpenRouter's Responses usage uses, and the one
+    /// `from_openai` reads back), so the usage record of a translated call shows it. No write, no key.
     #[must_use]
     pub fn to_responses_json(&self) -> Value {
         let mut value = serde_json::json!({
@@ -112,6 +114,10 @@ impl Usage {
             "total_tokens": self.total_tokens,
             "input_tokens_details": {"cached_tokens": self.cached_tokens},
         });
+        if self.cache_write_tokens > 0 {
+            value["input_tokens_details"]["cache_write_tokens"] =
+                serde_json::json!(self.cache_write_tokens);
+        }
         if let Some(reasoning) = self.reasoning_tokens {
             value["output_tokens_details"] = serde_json::json!({"reasoning_tokens": reasoning});
         }
@@ -254,6 +260,24 @@ mod tests {
                 .expect("usage")
                 .cache_write_tokens,
             20
+        );
+    }
+
+    #[test]
+    fn a_cache_write_count_survives_the_responses_rendering_and_none_is_invented() {
+        let usage = Usage::from_chat(&json!({"prompt_tokens": 100, "completion_tokens": 5,
+            "prompt_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 30}}))
+        .expect("usage");
+        let rendered = usage.to_responses_json();
+        assert_eq!(rendered["input_tokens_details"]["cache_write_tokens"], 30);
+        assert_eq!(Usage::from_openai(&rendered), Some(usage));
+        let none = Usage::from_chat(&json!({"prompt_tokens": 100, "completion_tokens": 5}))
+            .expect("usage")
+            .to_responses_json();
+        assert!(
+            none["input_tokens_details"]
+                .get("cache_write_tokens")
+                .is_none()
         );
     }
 

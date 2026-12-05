@@ -60,6 +60,12 @@ async fn the_call_goes_to_stream_raw_predict_with_the_bearer_token_and_the_verte
     let whole: Value = response.json().await.unwrap();
     assert_eq!(whole["output"][0]["content"][0]["text"], "the answer");
     assert_eq!(whole["usage"]["input_tokens"], 1000);
+    assert_eq!(
+        whole["usage"]["input_tokens_details"]["cache_write_tokens"],
+        100
+    );
+    let usage = gw.usage.wait_for(1).await;
+    assert_eq!(usage[0].cache_write_tokens, 100);
 
     let seen = gw.stub.seen.lock().await.clone();
     assert_eq!(seen.len(), 2, "{seen:?}");
