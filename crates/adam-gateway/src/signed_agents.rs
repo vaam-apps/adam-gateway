@@ -8,7 +8,9 @@
 //! body wire (`application/vnd.another.cose+cbor-seq; v=1`, the only one: a body of at most 4096 bytes is one signed message,
 //! a larger one a signed stream whose first two items are in `Stream-Header`). A call with no body keeps `Request-Signature`.
 //! The old media type, an unknown `v` and a body of another form are refused (415 `unsupported_media_type`, or 401
-//! `signature_refused`): nothing of the wire before this one is read. The edge consumes all of it and never forwards it, so a
+//! `signature_refused`): nothing of the wire before this one is read. A refusal on this path is never JSON, whoever makes it:
+//! the model's stream's error item for a caller that asks for the stream, else the wire's compact answer
+//! ([`crate::signed_refusal`]). The edge consumes all of it and never forwards it, so a
 //! request from the edge never carries it: it stays on the edge path (`x-edge-*`, [`crate::identity`]), and the prompt
 //! headers mean nothing there.
 //!
@@ -423,6 +425,8 @@ pub async fn admit(
     if !signed_request {
         return next.run(request).await;
     }
+    // the form of a refusal: the model's stream for a caller that asks for it, the wire's compact answer for the rest
+    let stream = crate::api::accepts(request.headers(), &[adam_llm_stream::MEDIA_TYPE]);
     let (mut parts, body) = request.into_parts();
     let (outcome, bytes, content_type) = signed.decide(&parts, body).await;
     let names: Vec<HeaderName> = parts
@@ -441,8 +445,11 @@ pub async fn admit(
         parts.headers.insert(header::CONTENT_TYPE, value);
     }
     parts.extensions.insert(SignedCall(outcome));
-    next.run(Request::from_parts(parts, Body::from(bytes)))
-        .await
+    let response = next
+        .run(Request::from_parts(parts, Body::from(bytes)))
+        .await;
+    // a caller on the signed wire is never answered JSON, whoever refused it (`crate::signed_refusal`)
+    crate::signed_refusal::write(response, stream).await
 }
 
 #[cfg(test)]

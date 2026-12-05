@@ -164,8 +164,20 @@ The signed body is `application/vnd.another.cose+cbor-seq; v=1` and nothing else
 4096 bytes (no `Stream-Header`), a stream for a larger one (`Stream-Header` holds the configuration item and the header
 item). A call with no body keeps `Request-Signature`. The gateway hands the provider the inner body and the inner content
 type, never the COSE framing. The old media type, an unknown `v` and a body that is not the form it names are refused:
-415 `unsupported_media_type` for a media type, 401 `signature_refused` for the rest. Answers are not signed and do not
-change: the model's answer stream is `adam-llm-stream`.
+415 `unsupported_media_type` for a media type, 401 `signature_refused` for the rest. Answers are not signed and a success
+does not change: the model's answer stream is `adam-llm-stream`.
+
+**A refusal on this path is never JSON**, whoever refuses it (the path itself, the budget, a rate limit, the request, the
+router, or the provider before any answer began). A caller that asks for the model's stream (`Accept: application/cbor-seq`)
+gets that stream's own error item, `[5, {class, retryable, message}]`, alone: class 3 for the gateway's refusals, 0, 1 or 2
+for the provider's, `retryable` for 429, 502, 503 and 504. The item has no code, so the gateway's code is the response
+header `Error-Code`. Any other caller (JSON, SSE or no `Accept`) gets the signed wire's answer form: item 0 of
+`adam-cose-stream` (`AnswerConfig::named(Kind::Bytes)`), then CrateStack's `{code, message, details: {error_code}}` in CBOR, with
+`Content-Type: application/vnd.another.cose+cbor-seq; v=1`. `code` is CrateStack's by status (`unauthenticated`,
+`permission_denied`, `not_found`, `invalid_argument`, `resource_exhausted` for 402 and 429, `unavailable`); `error_code` is
+the word the JSON body had as `error.code` (`prompt_expired`, `budget_exhausted`, ...), or the provider's own. Status and
+`Retry-After` stay. Not covered: a path no route has (an empty 404, before the layer), and the WebSocket mode's `error`
+events, which are OpenAI's protocol. The edge path keeps its JSON.
 
 ## Ports
 

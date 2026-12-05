@@ -139,6 +139,15 @@ async fn world() -> World {
 }
 
 async fn world_with(usage: Option<Arc<dyn adam_gateway::usage::UsageSink>>) -> World {
+    world_built(usage, Limits::default(), |_| {}).await
+}
+
+/// A world with the signed path's own limits, and the harness's options changed by `tweak`.
+async fn world_built(
+    usage: Option<Arc<dyn adam_gateway::usage::UsageSink>>,
+    limits: Limits,
+    tweak: impl FnOnce(&mut Options),
+) -> World {
     let rng = SystemRandom::new();
     let idp =
         Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref()).unwrap();
@@ -152,7 +161,7 @@ async fn world_with(usage: Option<Arc<dyn adam_gateway::usage::UsageSink>>) -> W
             ed25519: true,
             public: idp.public_key().as_ref().to_vec(),
         },
-        Limits::default(),
+        limits,
     );
     let signed = SignedAgents::new(
         verifier,
@@ -165,12 +174,13 @@ async fn world_with(usage: Option<Arc<dyn adam_gateway::usage::UsageSink>>) -> W
             any_agent_workloads: vec!["orchestrator".to_owned()],
         },
     );
-    let harness = start(Options {
+    let mut options = Options {
         signed_agents: Some(Arc::new(signed)),
         usage,
         ..Options::default()
-    })
-    .await;
+    };
+    tweak(&mut options);
+    let harness = start(options).await;
     World {
         harness,
         store,
@@ -182,10 +192,75 @@ fn ask() -> Value {
     json!({"model": "m-json", "input": "hi"})
 }
 
+/// The answer to a call. A refusal on the signed path is never JSON: it is read as the signed wire's compact answer (item 0,
+/// then CrateStack's `{code, message, details: {error_code}}`) and given back in the shape the JSON body had, `{"error":
+/// {"code", "message"}}`, with the gateway's own code, so each test says what it always said. A success is JSON.
 async fn answer(request: reqwest::RequestBuilder) -> (u16, Value) {
     let response = request.send().await.unwrap();
     let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    if status < 400 {
+        return (status, response.json().await.unwrap_or(Value::Null));
+    }
+    assert_eq!(
+        content_type, WIRE,
+        "a refusal of the signed path is never JSON"
+    );
+    let (code, message, error_code) = compact(&response.bytes().await.unwrap());
+    assert!(!code.is_empty());
+    (
+        status,
+        json!({"error": {"code": error_code, "message": message}}),
+    )
+}
+
+/// An answer read as JSON, whatever its status: the edge path's.
+async fn answer_json(request: reqwest::RequestBuilder) -> (u16, Value) {
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
     (status, response.json().await.unwrap_or(Value::Null))
+}
+
+/// The media type of a signed answer.
+const WIRE: &str = "application/vnd.another.cose+cbor-seq; v=1";
+
+/// A compact refusal read with the stream codec's decoder and then as CBOR: the CrateStack `code`, the `message` and the
+/// gateway's `error_code`.
+fn compact(body: &[u8]) -> (String, String, String) {
+    let mut decoder = adam_cose_stream::AnswerDecoder::new();
+    let pushed = decoder.push(body).expect("item 0 of an answer");
+    assert_eq!(
+        pushed.choice,
+        Some(adam_cose_stream::AnswerConfig::named(
+            adam_cose_stream::Kind::Bytes
+        ))
+    );
+    let mut rest = pushed.body;
+    let item: ciborium::Value = ciborium::de::from_reader(&mut rest).expect("one CBOR item");
+    assert!(rest.is_empty(), "nothing after the error");
+    let text = |v: &ciborium::Value, key: &str| -> Option<ciborium::Value> {
+        let ciborium::Value::Map(entries) = v else {
+            return None;
+        };
+        entries.iter().find_map(|(k, v)| match k {
+            ciborium::Value::Text(k) if k == key => Some(v.clone()),
+            _ => None,
+        })
+    };
+    let string = |v: Option<ciborium::Value>| match v {
+        Some(ciborium::Value::Text(s)) => s,
+        other => panic!("a text, got {other:?}"),
+    };
+    let details = text(&item, "details").expect("details");
+    (
+        string(text(&item, "code")),
+        string(text(&item, "message")),
+        string(text(&details, "error_code")),
+    )
 }
 
 async fn assert_refused(world: &World, request: reqwest::RequestBuilder, status: u16, code: &str) {
@@ -704,8 +779,9 @@ async fn the_edge_path_is_unchanged_and_ignores_the_prompt_headers() {
     assert_eq!(events[0].account_id, "acc_test");
     assert_eq!(events[0].azp.as_deref(), Some("phone"));
     assert_eq!(events[0].thread_id, None);
-    // and with no edge stamp and no signature, nobody is calling: the prompt names no one
-    let (status, body) = answer(with(
+    // and with no edge stamp and no signature, nobody is calling: the prompt names no one. This is the edge path, not the
+    // signed one: its refusal is the JSON it always was
+    let (status, body) = answer_json(with(
         world
             .harness
             .client
@@ -719,7 +795,7 @@ async fn the_edge_path_is_unchanged_and_ignores_the_prompt_headers() {
 }
 
 #[tokio::test]
-async fn a_refusal_on_the_messages_front_door_is_in_anthropics_shape() {
+async fn a_refusal_on_the_messages_front_door_is_compact_too_and_not_anthropics_json() {
     let world = world().await;
     let agent = world.key("workload-adam", "agent").await;
     let data =
@@ -728,11 +804,8 @@ async fn a_refusal_on_the_messages_front_door_is_in_anthropics_shape() {
     let signed = agent.signed_body("POST", path, "application/json", &data, NOW + 60);
     let (status, body) = answer(world.post_signed(path, &signed)).await;
     assert_eq!(status, 401, "{body}");
-    assert_eq!(body["type"], "error");
-    assert_eq!(
-        body["error"]["details"]["error_code"],
-        "prompt_signature_required"
-    );
+    // the same code the Anthropic-shaped body carried as `error.details.error_code`
+    assert_eq!(body["error"]["code"], "prompt_signature_required");
 }
 
 #[tokio::test]
@@ -848,4 +921,277 @@ async fn the_person_whose_device_signed_the_prompt_is_debited_and_never_the_agen
         adam_billing::Call::RecordUsage(_, Some(stamp)) if stamp.owner == PERSON && stamp.subject == PERSON
     ));
     let _ = billing.currencies();
+}
+
+/// A refusal as the caller sees it, read with the codecs: the status, the headers and the three words of the compact form.
+struct Refused {
+    status: u16,
+    headers: reqwest::header::HeaderMap,
+    code: String,
+    message: String,
+    error_code: String,
+}
+
+/// Send `request`, and read its refusal as the signed wire's compact answer. A JSON body, another media type or a body that
+/// does not decode fails the test.
+async fn refused(request: reqwest::RequestBuilder) -> Refused {
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    assert!(status >= 400, "a refusal, not {status}");
+    let content_type = headers.get("content-type").map(|v| v.to_str().unwrap());
+    let body = response.bytes().await.unwrap();
+    assert_eq!(
+        content_type,
+        Some(WIRE),
+        "never JSON, status {status}: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(
+        serde_json::from_slice::<Value>(&body).is_err(),
+        "never JSON, status {status}"
+    );
+    let (code, message, error_code) = compact(&body);
+    Refused {
+        status,
+        headers,
+        code,
+        message,
+        error_code,
+    }
+}
+
+#[tokio::test]
+async fn no_refusal_on_the_signed_path_is_json() {
+    use adam_gateway::budget::{BudgetDecision, BudgetMode, BudgetUnavailable};
+    use adam_gateway::testkit::FixedBudget;
+    use adam_request_verify::verify::Limits as VerifyLimits;
+
+    // the signed path's own: 401, 403, 413, 415, 503
+    let world = world().await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let honest = || with(world.called(&agent, &ask()), &prompt(&device, NOW));
+    let data = serde_json::to_vec(&ask()).unwrap();
+    let no_prompt = world.called(&agent, &ask());
+    let r = refused(no_prompt).await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.error_code.as_str()),
+        (401, "unauthenticated", "prompt_signature_required")
+    );
+    assert!(!r.message.is_empty());
+    let r = refused(with(
+        world.called(&agent, &ask()),
+        &Prompt {
+            envelope: prompt(&device, NOW).envelope,
+            binding: URL_SAFE_NO_PAD.encode(b"not a binding"),
+        },
+    ))
+    .await;
+    assert_eq!((r.status, r.code.as_str()), (403, "permission_denied"));
+    let r = refused(with(
+        world.called(&world.key("w", "phone").await, &ask()),
+        &prompt(&device, NOW),
+    ))
+    .await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.error_code.as_str()),
+        (403, "permission_denied", "agent_key_required")
+    );
+    let big = vec![b'x'; (1 << 20) + 64];
+    let signed = agent.signed_body("POST", PATH, "application/octet-stream", &big, NOW + 60);
+    let r = refused(with(
+        world.post_signed(PATH, &signed),
+        &prompt(&device, NOW),
+    ))
+    .await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.error_code.as_str()),
+        (413, "invalid_argument", "request_too_large")
+    );
+    let old = SignedBody {
+        header: None,
+        content_type: "application/vnd.another.cose+cbor-seq; v=2".to_owned(),
+        body: data.clone(),
+    };
+    let r = refused(with(world.post_signed(PATH, &old), &prompt(&device, NOW))).await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.error_code.as_str()),
+        (415, "invalid_argument", "unsupported_media_type")
+    );
+    world.store.set_down(true);
+    let r = refused(honest()).await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.error_code.as_str()),
+        (503, "unavailable", "signature_unavailable")
+    );
+
+    // the key over its rate limit: 429 with `Retry-After`
+    let world = world_built(
+        None,
+        VerifyLimits {
+            key_requests: 1,
+            ..VerifyLimits::default()
+        },
+        |_| {},
+    )
+    .await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let call = || with(world.called(&agent, &ask()), &prompt(&device, NOW));
+    assert_eq!(call().send().await.unwrap().status(), 200);
+    let r = refused(call()).await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.error_code.as_str()),
+        (429, "resource_exhausted", "rate_limited")
+    );
+
+    // the model's rate limit for the person: 429, and `Retry-After` stays
+    let world = world_built(None, VerifyLimits::default(), |options| {
+        options.limits = Some(common::LimitsSetup {
+            window_secs: 60,
+            default: None,
+            models: std::collections::BTreeMap::from([(
+                "m-json".to_owned(),
+                adam_gateway::config::ModelLimitSection {
+                    per_account: Some(1),
+                    total: None,
+                },
+            )]),
+            store: MemoryStore::new(),
+            clock: FixedClock::at(NOW),
+        });
+    })
+    .await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let call = || with(world.called(&agent, &ask()), &prompt(&device, NOW));
+    assert_eq!(call().send().await.unwrap().status(), 200);
+    let r = refused(call()).await;
+    assert_eq!((r.status, r.code.as_str()), (429, "resource_exhausted"));
+    assert!(r.headers.contains_key("retry-after"), "Retry-After stays");
+
+    // the budget: 402 for a spent balance, 503 when it cannot be read
+    for (decision, status, code, error_code) in [
+        (
+            Ok(BudgetDecision::Exhausted),
+            402,
+            "resource_exhausted",
+            "budget_exhausted",
+        ),
+        (
+            Err(BudgetUnavailable),
+            503,
+            "unavailable",
+            "budget_unavailable",
+        ),
+    ] {
+        let world = world_built(None, VerifyLimits::default(), |options| {
+            options.budget = Some((BudgetMode::Enforce, Arc::new(FixedBudget(decision))));
+        })
+        .await;
+        let agent = world.key("workload-adam", "agent").await;
+        let device = world.device("phone").await;
+        let r = refused(with(world.called(&agent, &ask()), &prompt(&device, NOW))).await;
+        assert_eq!(
+            (r.status, r.code.as_str(), r.error_code.as_str()),
+            (status, code, error_code)
+        );
+    }
+
+    // the request, the router and the provider's own refusal before any answer began
+    let world = world_with(None).await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let as_agent = |path: &str, body: &Value| {
+        let data = serde_json::to_vec(body).unwrap();
+        let signed = agent.signed_body("POST", path, "application/json", &data, NOW + 60);
+        with(world.post_signed(path, &signed), &prompt(&device, NOW))
+    };
+    let r = refused(as_agent(PATH, &json!({"model": "m-nope", "input": "hi"}))).await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.error_code.as_str()),
+        (404, "not_found", "model_not_found")
+    );
+    let r = refused(as_agent(PATH, &json!({"input": "no model"}))).await;
+    assert_eq!((r.status, r.code.as_str()), (400, "invalid_argument"));
+    // a path no route has never reaches a handler or the signed path's layer: an empty 404, which is no JSON either
+    let response = as_agent("/openai/v1/nope", &ask()).send().await.unwrap();
+    assert_eq!(response.status(), 404);
+    assert!(response.headers().get("content-type").is_none());
+    assert!(response.bytes().await.unwrap().is_empty());
+    let r = refused(as_agent("/openai/v1/models", &ask())).await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.error_code.as_str()),
+        (405, "invalid_argument", "method_not_allowed")
+    );
+    // the provider answered 429 with its own JSON; the caller gets its words in the compact form
+    let r = refused(as_agent(PATH, &json!({"model": "m-fail", "input": "hi"}))).await;
+    assert_eq!(
+        (r.status, r.code.as_str(), r.message.as_str()),
+        (429, "resource_exhausted", "slow down")
+    );
+    assert_eq!(r.error_code, "provider_error");
+}
+
+/// A caller that asks for the model's stream (`Accept: application/cbor-seq`, `adam-llm-stream`) gets the stream's own error
+/// item, which its decoder reads as it reads one that comes after the head; the gateway's code is the `Error-Code` header.
+/// Any other `Accept`, JSON and SSE included, gets the compact form.
+#[tokio::test]
+async fn a_caller_of_the_stream_gets_its_error_item_and_any_other_the_compact_form() {
+    use adam_llm_stream::{Decoder, ErrorClass, Item};
+
+    let world = world().await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let call = |accept: &str, body: &Value| {
+        let data = serde_json::to_vec(body).unwrap();
+        let signed = agent.signed_body("POST", PATH, "application/json", &data, NOW + 60);
+        with(world.post_signed(PATH, &signed), &prompt(&device, NOW)).header("accept", accept)
+    };
+    for (body, status, class, retryable, code) in [
+        (
+            json!({"model": "m-nope", "input": "hi"}),
+            404,
+            ErrorClass::Gateway,
+            false,
+            "model_not_found",
+        ),
+        (
+            json!({"model": "m-fail", "input": "hi"}),
+            429,
+            ErrorClass::Provider,
+            true,
+            "provider_error",
+        ),
+    ] {
+        let response = call("application/cbor-seq", &body).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), status);
+        assert_eq!(response.headers()["content-type"], "application/cbor-seq");
+        assert_eq!(response.headers()["another-stream"], "llm/1");
+        assert_eq!(response.headers()["error-code"], code);
+        let bytes = response.bytes().await.unwrap();
+        let mut decoder = Decoder::new();
+        let items = decoder.push(&bytes).unwrap();
+        decoder.finish().unwrap();
+        match items.as_slice() {
+            [
+                Item::Error {
+                    class: got,
+                    retryable: again,
+                    message,
+                },
+            ] => {
+                assert_eq!((*got, *again), (class, retryable));
+                assert!(!message.is_empty());
+            }
+            other => panic!("one error item, got {other:?}"),
+        }
+        // the same call, for a caller that asks for JSON or for SSE, or for nothing
+        for accept in ["application/json", "text/event-stream", "*/*"] {
+            let r = refused(call(accept, &body)).await;
+            assert_eq!(r.status, status, "{accept}");
+            assert_eq!(r.error_code, code, "{accept}");
+        }
+    }
 }

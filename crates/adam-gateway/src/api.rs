@@ -256,7 +256,7 @@ async fn call(
 
 /// Whether `Accept` lists a media range that matches one of `names` (compared whole, ignoring case) and is
 /// not refused with `q=0`.
-fn accepts(headers: &HeaderMap, names: &[&str]) -> bool {
+pub(crate) fn accepts(headers: &HeaderMap, names: &[&str]) -> bool {
     headers
         .get_all(header::ACCEPT)
         .iter()

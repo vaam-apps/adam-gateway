@@ -42,6 +42,7 @@ version = "5.2.0"
 dependencies = [
  "adam-billing",
  "adam-context",
+ "adam-cose-stream",
  "adam-llm-stream",
  "adam-request-verify",
  "adam-service",
@@ -53,6 +54,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "chrono",
+ "ciborium",
  "futures-util",
  "hex",
  "http-body-util",
