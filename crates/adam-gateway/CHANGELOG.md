@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.7.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.6.0...adam-gateway-v4.7.0) (2026-12-05)
+
+
+### Features
+
+* **catalogue:** backport one provider serving several upstreams to 4.x ([#63](https://github.com/vaam-apps/adam-gateway/issues/63)) ([7f8a8e1](https://github.com/vaam-apps/adam-gateway/commit/7f8a8e19c4a6b77f2179c6d7bfc4018763a1be2e))
+* **provider:** backport Anthropic on Bedrock and on Vertex AI to 4.x ([#58](https://github.com/vaam-apps/adam-gateway/issues/58)) ([2d88b3a](https://github.com/vaam-apps/adam-gateway/commit/2d88b3a85b67fe2912b84376948f23b185ae8472))
+
 ## [4.6.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.5.2...adam-gateway-v4.6.0) (2026-12-05)
 
 
