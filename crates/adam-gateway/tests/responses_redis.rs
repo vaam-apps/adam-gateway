@@ -21,11 +21,14 @@ fn url() -> String {
     std::env::var("ANOTHER_TEST_REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379/".to_owned())
 }
 
-/// A prefix of its own, so a run never meets another's keys.
+/// A prefix of its own, so a run never meets another's keys. The counter keeps two tests of one process apart even when
+/// they read the clock at the same instant.
 fn prefix() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     format!(
-        "gwtest-{}-{}:",
+        "gwtest-{}-{}-{}:",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -366,17 +369,41 @@ async fn the_gateway_stores_and_serves_a_response_over_redis() {
     }
 }
 
-/// The binary's `purge-account`: it reads the file, deletes the account's keys and prints how many went.
+/// The binary's `purge-account`: it reads the file, deletes the account's keys and its debits waiting in the outbox
+/// (ADR-AG-0003), and prints how many went.
 #[tokio::test]
 async fn the_purge_account_command_removes_one_accounts_keys() {
+    use adam_gateway::debit::Batch;
+    use adam_gateway::debit_outbox::{Entry, OutboxStore, Reason, RedisOutbox};
     let prefix = prefix();
     let Some(redis) = connect(&url(), &prefix, false).await else {
         return;
     };
-    let store = RedisResponseStore::new(redis, prefix.clone(), RETENTION);
+    let store = RedisResponseStore::new(redis.clone(), prefix.clone(), RETENTION);
+    // The outbox's prefix beside the store's: neither starts the other.
+    let debits = format!("{}-debits:", prefix.trim_end_matches(':'));
+    let outbox = RedisOutbox::new(redis, debits.clone());
     for account in ["acc_a", "acc_b"] {
         store
             .put(account, "resp_1", &record("resp_1"), &[])
+            .await
+            .unwrap();
+        let now = chrono::Utc::now();
+        let batch = Batch {
+            event_id: format!("ev-{account}"),
+            owner: account.to_owned(),
+            member: account.to_owned(),
+            model: "m".to_owned(),
+            occurred_at: now,
+            meters: Vec::new(),
+        };
+        outbox
+            .put(
+                &Entry::new(batch, Reason::Dropped, None, now),
+                None,
+                now,
+                Duration::from_secs(600),
+            )
             .await
             .unwrap();
     }
@@ -399,6 +426,12 @@ async fn the_purge_account_command_removes_one_accounts_keys() {
     }
     let text = include_str!("../config.example.yaml")
         .replace("/secrets/", &format!("{}/", secrets.display()));
+    let flush = "      flushSecs: 20              # how long a stop waits for the queue to empty (0 to 120)\n";
+    assert!(text.contains(flush), "the example's debit section moved");
+    let text = text.replace(
+        flush,
+        &format!("{flush}      outbox: {{ keyPrefix: '{debits}' }}\n"),
+    );
     let config = format!(
         "{text}\nresponses:\n  store: {{ redis: {{ url: {{ file: {}/responses-redis/url }}, keyPrefix: '{prefix}' }} }}\n",
         secrets.display()
@@ -432,9 +465,11 @@ async fn the_purge_account_command_removes_one_accounts_keys() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "2");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "3");
     assert!(store.get("acc_a", "resp_1").await.unwrap().is_none());
     assert!(store.get("acc_b", "resp_1").await.unwrap().is_some());
+    assert!(outbox.get("ev-acc_a").await.unwrap().is_none());
+    assert!(outbox.get("ev-acc_b").await.unwrap().is_some());
 
     // A usage mistake is exit 2, and deletes nothing.
     let usage = run(&["purge-account"]);
@@ -443,4 +478,5 @@ async fn the_purge_account_command_removes_one_accounts_keys() {
     assert_eq!(unknown.status.code(), Some(2));
     assert!(store.get("acc_b", "resp_1").await.unwrap().is_some());
     store.purge_account("acc_b").await.unwrap();
+    OutboxStore::purge_account(&outbox, "acc_b").await.unwrap();
 }

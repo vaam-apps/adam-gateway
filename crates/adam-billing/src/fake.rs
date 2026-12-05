@@ -93,6 +93,9 @@ pub struct FakeBilling {
     pub down: AtomicBool,
     /// While set, every call fails with this class (a refused token, a malformed call).
     pub failure: Mutex<Option<ErrorClass>>,
+    /// While set, every call is refused with this class and the rule it names (an unpriced model: `Invalid` and
+    /// `unpriced_model`), as adam-treasury refuses with a rule. `failure` is checked first.
+    pub rejection: Mutex<Option<(ErrorClass, String)>>,
     /// While true, a settlement answers "not settled yet" (the payment is still pending at the provider).
     pub pending: AtomicBool,
 }
@@ -195,6 +198,9 @@ impl FakeBilling {
     async fn check(&self) -> Result<(), BillingError> {
         if let Some(class) = *self.failure.lock().await {
             return Err(BillingError::Failed(class));
+        }
+        if let Some((class, rule)) = self.rejection.lock().await.clone() {
+            return Err(BillingError::Rejected { class, rule });
         }
         if self.down.load(Ordering::SeqCst) {
             return Err(BillingError::Failed(ErrorClass::Unavailable));

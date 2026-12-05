@@ -40,6 +40,7 @@ pub mod compaction;
 pub mod completions;
 pub mod config;
 pub mod debit;
+pub mod debit_outbox;
 pub mod error;
 pub mod event;
 pub mod eventstream;
