@@ -49,6 +49,12 @@ identity:
 # forwarded as adam-treasury's two headers, `x-account-id` and `x-edge-sub`; no currency is sent, adam-treasury chooses it.
 # adam-treasury runs in its headers mode (`auth.mode: headers`): the gateway holds no token or key for it, and the
 # deployment's NetworkPolicy is what admits the gateway.
+#
+# maxInFlight (ADR-AG-0004): the most metered calls one person has in flight at once, 1 to 1000, default 4. The balance
+# check cannot see the cost of calls still running, so this bounds what a person spends before their debits land. A call
+# over it is a 429 `too_many_in_flight`, before the balance check and the provider. It is counted in the Redis of `limits`
+# (`limits.redis`) and fails closed as the rate limits do (503 `rate_limit_unavailable`). Without `limits` it is off and the
+# process warns; a file that sets it without `limits` does not load. A call holds its slot until its debit is queued.
 budget:
   mode: enforce
   treasury:
@@ -124,7 +130,8 @@ catalog:
 # The rate limit of each model, per person and in total . Off when absent: nothing is limited.
 # Counted in Redis (the edge's fixed-window counters), shared by every replica, with no in-memory fallback: a Redis that
 # does not answer refuses the call 503. A refused call is 429 with `Retry-After`, before the balance check and the
-# provider. Left out of this example's file so that it loads without a Redis; a deployment adds, for instance:
+# provider. The same Redis counts each person's calls in flight (`budget.maxInFlight`); without `limits` that cap is off.
+# Left out of this example's file so that it loads without a Redis; a deployment adds, for instance:
 #
 # limits:
 #   windowSecs: 60                    # default 60

@@ -1321,3 +1321,61 @@ fn a_credentials_file_that_is_not_a_service_account_key_is_refused_without_its_c
         "{errors}"
     );
 }
+
+#[test]
+fn the_in_flight_cap_is_four_with_limits_and_off_without_them() {
+    let dir = tempfile::tempdir().unwrap();
+    // Without `limits` there is no Redis to count in: the cap is off.
+    assert_eq!(load(&example(dir.path())).unwrap().max_in_flight, None);
+    // With `limits`, it is on at its default.
+    let config = load(&with_limits(dir.path(), LIMITS)).unwrap();
+    assert_eq!(config.max_in_flight, Some(4));
+    // A value of the file's own.
+    let set = with_limits(dir.path(), LIMITS).replace(
+        "budget:\n  mode: enforce\n",
+        "budget:\n  mode: enforce\n  maxInFlight: 8\n",
+    );
+    assert_ne!(set, with_limits(dir.path(), LIMITS));
+    assert_eq!(load(&set).unwrap().max_in_flight, Some(8));
+    // A developer's machine with the budget off counts nothing.
+    let local = without_treasury(&with_limits(dir.path(), LIMITS))
+        .replace("mode: enforce", "mode: off")
+        .replace("identity:\n  mode: edge", "identity:\n  mode: open");
+    assert_eq!(load(&local).unwrap().max_in_flight, None);
+}
+
+#[test]
+fn the_in_flight_cap_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = |value: &str, text: &str| {
+        text.replace(
+            "budget:\n  mode: enforce\n",
+            &format!("budget:\n  mode: enforce\n  maxInFlight: {value}\n"),
+        )
+    };
+    let limited = with_limits(dir.path(), LIMITS);
+    for value in ["0", "1001"] {
+        let errors = errors_of(&with(value, &limited));
+        assert!(
+            errors.contains("budget.maxInFlight") && errors.contains("1 to 1000"),
+            "{value}: {errors}"
+        );
+    }
+    assert!(load(&with("1", &limited)).is_ok());
+    assert!(load(&with("1000", &limited)).is_ok());
+    // Set without `limits`: it would count nowhere, so the file does not load.
+    let errors = errors_of(&with("4", &example(dir.path())));
+    assert!(
+        errors.contains("budget.maxInFlight") && errors.contains("limits"),
+        "{errors}"
+    );
+    // Set with the budget off: it would count nothing.
+    let off = without_treasury(&with("4", &limited))
+        .replace("mode: enforce", "mode: off")
+        .replace("identity:\n  mode: edge", "identity:\n  mode: open");
+    let errors = errors_of(&off);
+    assert!(
+        errors.contains("budget.maxInFlight") && errors.contains("mode: off"),
+        "{errors}"
+    );
+}

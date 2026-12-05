@@ -20,6 +20,7 @@
 //! | `BudgetSource` | [`budget`] | `TreasuryBudget` ([`budget_treasury`], adam-treasury's `getAllowed`); `Unwired` when no source is named |
 //! | `CallerIdentity` | [`identity`] | `TrustedHeaders`, set by the edge verifier |
 //! | `RateStore` | [`limits`] | `RedisStore` of `adam-request-verify`, fixed windows in Redis (`limits`) |
+//! | `InFlightStore` | [`in_flight`] | `RedisInFlight`, a lease set per person in the Redis of `limits` (`budget.maxInFlight`, ADR-AG-0004) |
 //! | `ResponseStore` | [`store`] | `RedisResponseStore` (`responses.store.redis`) and `MemoryResponseStore` (ADR-AG-0001) |
 //!
 //! Identity comes from the edge in front (`x-edge-*`), or, with `identity.signedAgents`, from a cloud agent's signed call
@@ -44,6 +45,7 @@ pub mod event;
 pub mod eventstream;
 pub mod gemini;
 pub mod identity;
+pub mod in_flight;
 pub mod input_tokens;
 pub mod limits;
 pub mod matrix;
