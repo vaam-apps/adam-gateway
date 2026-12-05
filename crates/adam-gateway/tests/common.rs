@@ -897,12 +897,16 @@ pub struct Options {
     pub signed_agents: Option<Arc<adam_gateway::signed_agents::SignedAgents>>,
     /// The per-model rate limits (`limits`): window, default, each model's own, and the counters' store and clock.
     pub limits: Option<LimitsSetup>,
+    /// The cap on a person's metered calls in flight (`budget.maxInFlight`, ADR-AG-0004), as `main` builds it.
+    pub in_flight: Option<adam_gateway::in_flight::InFlight>,
     pub usage: Option<Arc<dyn UsageSink>>,
     /// The response store (`responses.store`), as `main` builds it.
     pub responses: Option<Arc<dyn adam_gateway::store::ResponseStore>>,
     pub pipelines: Option<Pipelines>,
     pub key_file: Option<std::path::PathBuf>,
     pub models: Option<Vec<ModelEntry>>,
+    /// The models that several providers serve (`models[].upstreams`), as `main` hands them to the catalogue.
+    pub upstreams: std::collections::BTreeMap<String, Vec<adam_gateway::catalogue::Upstream>>,
     /// The API catalogue (ADR-0070), merged as `main` does.
     pub catalog: Option<adam_service::catalog::Catalog>,
     /// `listen.basePath`, as `main` applies it (default `/`).
@@ -930,11 +934,13 @@ impl Default for Options {
             identity: None,
             signed_agents: None,
             limits: None,
+            in_flight: None,
             usage: None,
             responses: None,
             pipelines: None,
             key_file: None,
             models: None,
+            upstreams: std::collections::BTreeMap::new(),
             catalog: None,
             base_path: adam_service::base_path::BasePath::root(),
             surfaces: adam_gateway::api::Surfaces::default(),
@@ -1037,14 +1043,17 @@ pub async fn start(options: Options) -> Harness {
         .budget
         .unwrap_or((BudgetMode::Off, Arc::new(Unwired)));
     let gateway = Arc::new(Gateway {
-        catalogue: Arc::new(ConfigCatalogue::new(options.models.unwrap_or_else(|| {
-            vec![
-                entry("m-json", "json-model", &["text"]),
-                entry("m-stream", "stream-model", &["text", "image"]),
-                entry("m-fail", "fail-model", &["text"]),
-                entry("m-late-fail", "late-fail-model", &["text"]),
-            ]
-        }))),
+        catalogue: Arc::new(
+            ConfigCatalogue::new(options.models.unwrap_or_else(|| {
+                vec![
+                    entry("m-json", "json-model", &["text"]),
+                    entry("m-stream", "stream-model", &["text", "image"]),
+                    entry("m-fail", "fail-model", &["text"]),
+                    entry("m-late-fail", "late-fail-model", &["text"]),
+                ]
+            }))
+            .with_upstreams(options.upstreams),
+        ),
         providers: HashMap::from([("stub".to_owned(), provider)]),
         identity: options.identity.unwrap_or_else(trusted),
         signed_agents: options.signed_agents,
@@ -1058,6 +1067,7 @@ pub async fn start(options: Options) -> Harness {
                 telemetry.clone(),
             )
         }),
+        in_flight: options.in_flight,
         responses: options.responses,
         budget: BudgetGate::new(mode, source, telemetry.clone()),
         usage: options

@@ -284,3 +284,132 @@ impl crate::store::ResponseStore for FailingResponseStore {
         Err(crate::store::StoreError)
     }
 }
+
+/// Slots in flight, by account and slot id, each with its lease's end.
+type Leases = std::collections::HashMap<String, std::collections::HashMap<String, i64>>;
+
+/// An in-memory store of the in-flight cap's slots ([`crate::in_flight::InFlightStore`]), as the Redis adapter keeps them:
+/// a take drops the leases that ended at or before its `now`. It can be taken down, and a test can plant a slot that a
+/// replica which died left behind.
+#[derive(Debug, Default)]
+pub struct MemoryInFlight {
+    leases: Mutex<Leases>,
+    down: std::sync::atomic::AtomicBool,
+    takes: std::sync::atomic::AtomicU64,
+    renewals: std::sync::atomic::AtomicU64,
+}
+
+impl MemoryInFlight {
+    /// An empty store.
+    #[must_use]
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::default())
+    }
+
+    /// Make every call fail (`true`) or answer again (`false`).
+    pub fn set_down(&self, down: bool) {
+        self.down.store(down, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Put a slot whose lease ends at `until`, as a replica that died leaves it.
+    pub async fn plant(&self, account: &str, slot: &str, until: i64) {
+        self.leases
+            .lock()
+            .await
+            .entry(account.to_owned())
+            .or_default()
+            .insert(slot.to_owned(), until);
+    }
+
+    /// The slots of `account` whose lease has not ended at `now`.
+    pub async fn held(&self, account: &str, now: i64) -> usize {
+        self.leases.lock().await.get(account).map_or(0, |slots| {
+            slots.values().filter(|until| **until > now).count()
+        })
+    }
+
+    /// Wait (up to two seconds) until `account` holds `count` slots at `now`, and return what it holds then. A slot is
+    /// given back from a task after the call, so a test must wait for it.
+    pub async fn wait_held(&self, account: &str, now: i64, count: usize) -> usize {
+        for _ in 0..200 {
+            if self.held(account, now).await == count {
+                return count;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.held(account, now).await
+    }
+
+    /// How many takes were asked, refused ones included.
+    #[must_use]
+    pub fn takes(&self) -> u64 {
+        self.takes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many renewals were asked.
+    #[must_use]
+    pub fn renewals(&self) -> u64 {
+        self.renewals.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn check(&self) -> Result<(), adam_request_verify::error::StoreError> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(adam_request_verify::error::StoreError)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[async_trait]
+impl crate::in_flight::InFlightStore for MemoryInFlight {
+    async fn take(
+        &self,
+        account: &str,
+        slot: &str,
+        lease: adam_request_verify::ports::Lease,
+        max: u64,
+    ) -> Result<bool, adam_request_verify::error::StoreError> {
+        self.takes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.check()?;
+        let mut leases = self.leases.lock().await;
+        let slots = leases.entry(account.to_owned()).or_default();
+        slots.retain(|_, until| *until > lease.now);
+        if u64::try_from(slots.len()).unwrap_or(u64::MAX) >= max {
+            return Ok(false);
+        }
+        slots.insert(slot.to_owned(), lease.until);
+        Ok(true)
+    }
+
+    async fn renew(
+        &self,
+        account: &str,
+        slot: &str,
+        lease: adam_request_verify::ports::Lease,
+    ) -> Result<(), adam_request_verify::error::StoreError> {
+        self.renewals
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.check()?;
+        let mut leases = self.leases.lock().await;
+        if let Some(slots) = leases.get_mut(account) {
+            slots.retain(|_, until| *until > lease.now);
+            if let Some(until) = slots.get_mut(slot) {
+                *until = lease.until;
+            }
+        }
+        Ok(())
+    }
+
+    async fn release(
+        &self,
+        account: &str,
+        slot: &str,
+    ) -> Result<(), adam_request_verify::error::StoreError> {
+        self.check()?;
+        if let Some(slots) = self.leases.lock().await.get_mut(account) {
+            slots.remove(slot);
+        }
+        Ok(())
+    }
+}

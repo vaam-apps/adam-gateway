@@ -990,7 +990,7 @@ async fn messages(
             let (request, asked) =
                 to_responses_request(&value).map_err(GatewayError::InvalidRequest)?;
             ask = asked;
-            Ok(request)
+            Ok(request.into())
         },
     )
     .await;

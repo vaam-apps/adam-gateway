@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use opentelemetry::metrics::{Counter, Histogram, Meter, MeterProvider as _, UpDownCounter};
+use opentelemetry::metrics::{Counter, Gauge, Histogram, Meter, MeterProvider as _, UpDownCounter};
 use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator as _};
 use opentelemetry::trace::{
     SpanKind, Status, TraceContextExt as _, Tracer as _, TracerProvider as _,
@@ -200,12 +200,14 @@ struct Instruments {
     response_store_failures: Counter<u64>,
     response_upstream_delete_failures: Counter<u64>,
     upstream_fallbacks: Counter<u64>,
+    upstream_picks: Counter<u64>,
     budget_decisions: Counter<u64>,
     rate_limited: Counter<u64>,
     // The debit toward adam-treasury (`debit.rs`).
     debit_total: Counter<u64>,
     debit_retries: Counter<u64>,
     debit_pending: UpDownCounter<i64>,
+    debit_outbox: Gauge<u64>,
     // The Responses WebSocket mode's own (ADR-AG-0002).
     websocket_opened: Counter<u64>,
     websocket_closed: Counter<u64>,
@@ -359,6 +361,10 @@ impl Telemetry {
                 .u64_counter("llm_response_upstream_delete_failures_total")
                 .build(),
             upstream_fallbacks: m.u64_counter("llm_upstream_fallbacks_total").build(),
+            upstream_picks: m
+                .u64_counter("llm_upstream_pick_total")
+                .with_description("Calls of a model that several providers serve, by model, the provider picked and the rule that picked it (chain, cache_key, conversation or account).")
+                .build(),
             budget_decisions: m.u64_counter("llm_budget_decisions_total").build(),
             rate_limited: m
                 .u64_counter("llm_rate_limited_total")
@@ -366,7 +372,7 @@ impl Telemetry {
                 .build(),
             debit_total: m
                 .u64_counter("llm_debit_total")
-                .with_description("Debits of metered calls toward adam-treasury, by outcome: recorded, replayed, refused (not sent again) or dropped (queue full).")
+                .with_description("Debits of metered calls toward adam-treasury, by outcome: recorded, replayed, refused (each refusal), spilled (written to the outbox), expired (given up after parkDays in the outbox) or dropped (given up without the outbox).")
                 .build(),
             debit_retries: m
                 .u64_counter("llm_debit_retries_total")
@@ -375,6 +381,10 @@ impl Telemetry {
             debit_pending: m
                 .i64_up_down_counter("llm_debit_pending")
                 .with_description("Debits queued or being sent.")
+                .build(),
+            debit_outbox: m
+                .u64_gauge("llm_debit_outbox")
+                .with_description("Debits waiting in the outbox, by reason (dropped, refused, stopped). Every replica reports the same numbers.")
                 .build(),
             websocket_opened: m
                 .u64_counter("llm_websocket_opened_total")
@@ -454,12 +464,25 @@ impl Telemetry {
         );
     }
 
+    /// A call of a model that several providers serve went to `provider`, by the rule `reason` (ADR-AG-0006). The labels
+    /// are the catalogue's model id, the configured provider id and a fixed word: never the routing key.
+    pub fn upstream_pick(&self, model: &str, provider: &str, reason: crate::routing::PickReason) {
+        self.0.i.upstream_picks.add(
+            1,
+            &[
+                KeyValue::new("model", model.to_owned()),
+                KeyValue::new("provider", provider.to_owned()),
+                KeyValue::new("reason", reason.as_str()),
+            ],
+        );
+    }
+
     /// The usage sink did not keep an event.
     pub fn usage_sink_failure(&self) {
         self.0.i.usage_sink_failures.add(1, &[]);
     }
 
-    /// A debit ended, as `outcome`: `recorded`, `replayed`, `refused` or `dropped`.
+    /// A debit's outcome: `recorded`, `replayed`, `refused`, `spilled`, `expired` or `dropped`.
     pub fn debit_outcome(&self, outcome: &'static str) {
         self.0
             .i
@@ -475,6 +498,14 @@ impl Telemetry {
     /// The queue of debits grew (`1`) or shrank (`-1`).
     pub fn debit_pending(&self, delta: i64) {
         self.0.i.debit_pending.add(delta, &[]);
+    }
+
+    /// How many debits wait in the outbox for `reason` (`dropped`, `refused`, `stopped`).
+    pub fn debit_outbox(&self, reason: &'static str, waiting: u64) {
+        self.0
+            .i
+            .debit_outbox
+            .record(waiting, &[KeyValue::new("reason", reason)]);
     }
 
     /// The response store failed an `operation` (`put`, `get`, `delete`): a write is a warning and this count, never a

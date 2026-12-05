@@ -1,7 +1,7 @@
 //! The HTTP surface: the probes and two front doors, each under its own prefix ([`Surfaces`]): the OpenAI-compatible one
 //! (the model list, `POST {openai}/responses` and the legacy `POST {openai}/chat/completions`, default `/openai/v1`) and Anthropic's Messages (`messages.rs`, default
 //! `/anthropic/v1`), which shares [`forward`] with the Responses front door. Every call goes: caller (identity
-//! port) -> model (catalogue) -> provider (port) -> balance (budget gate) -> provider call -> answer
+//! port) -> model (catalogue) -> provider (port) -> rate limit -> calls in flight -> balance (budget gate) -> provider call -> answer
 //! forwarded **as it arrives**, whatever transport (SSE or WebSocket) the provider spoke (SSE as the provider wrote it, or the compact stream when the caller asks
 //! for `application/cbor-seq`) -> usage event after.
 
@@ -32,6 +32,7 @@ use crate::identity::{Caller, CallerIdentity};
 use crate::provider::{
     ModelProvider, ProviderError, ResponsesEndpoint, UpstreamBody, UpstreamRequest, UpstreamWire,
 };
+use crate::routing::{RouteKey, Routing};
 use crate::signed_agents::SignedCall;
 use crate::telemetry::{CallObs, InferenceTarget, Outcome, Telemetry};
 use crate::tokens::ResponseMeta;
@@ -58,6 +59,8 @@ pub struct Gateway {
     pub signed_agents: Option<Arc<crate::signed_agents::SignedAgents>>,
     /// The rate limit of each model (`limits`), when the file turns it on.
     pub limits: Option<crate::limits::ModelLimits>,
+    /// The cap on each person's metered calls in flight (`budget.maxInFlight`, ADR-AG-0004), when it is on.
+    pub in_flight: Option<crate::in_flight::InFlight>,
     /// Where the Responses API's state lives (`responses.store`), when the file names one. Without it, retrieve, delete and
     /// input items answer 501 and a create keeps nothing (ADR-AG-0001).
     pub responses: Option<Arc<dyn crate::store::ResponseStore>>,
@@ -325,7 +328,27 @@ pub(crate) enum Stateful {
     EmulateOnly,
 }
 
-/// A call that passed the front steps (caller, model, effort, provider, limits, balance) and is not yet sent.
+/// What a front door's `build` makes of the caller's body: the gateway's Responses request, and the caller's
+/// `prompt_cache_key` when the request does not carry it (Chat Completions leaves it out of the request it makes). The
+/// key only routes the call (ADR-AG-0006).
+pub(crate) struct Built {
+    /// The Responses request, its `model` still the caller's.
+    pub(crate) request: Value,
+    /// The caller's `prompt_cache_key`, when the front door read one that `request` does not carry.
+    pub(crate) cache_key: Option<String>,
+}
+
+impl From<Value> for Built {
+    fn from(request: Value) -> Self {
+        Self {
+            request,
+            cache_key: None,
+        }
+    }
+}
+
+/// A call that passed the front steps (caller, model, effort, provider, limits, calls in flight, balance) and is not yet
+/// sent.
 pub(crate) struct Admitted {
     caller: Caller,
     /// The Responses request, its `model` still the caller's.
@@ -334,6 +357,9 @@ pub(crate) struct Admitted {
     provider: Arc<dyn ModelProvider>,
     /// What the response store keeps of the answer, when the create is stored (ADR-AG-0001).
     keep: Option<crate::responses::Keep>,
+    /// The call's slot of the in-flight cap (ADR-AG-0004): it goes to the call's [`Recorder`], and dropping the call
+    /// anywhere before gives it back.
+    slot: Option<crate::in_flight::Slot>,
 }
 
 /// The steps every front door shares (ADR-0058): caller, model, effort, provider, balance, the provider call, and
@@ -347,7 +373,7 @@ pub(crate) async fn forward(
     operation: &'static str,
     stream: bool,
     obs: &mut CallObs,
-    build: impl FnOnce() -> Result<Value, GatewayError>,
+    build: impl FnOnce() -> Result<Built, GatewayError>,
 ) -> Result<(Answer, Arc<ModelEntry>), GatewayError> {
     let admitted = admit(gateway, headers, signed, Stateful::No, build).await?;
     dispatch(gateway, headers, admitted, operation, stream, None, obs).await
@@ -357,17 +383,24 @@ pub(crate) async fn forward(
 /// For the Responses front door (`stateful`) they include the response store (ADR-AG-0001): `previous_response_id` is
 /// resolved against the account's stored responses before the limits and the balance are asked, and the answer is
 /// written to the store after it ends, when the create's `store` is not `false`.
+///
+/// A model that several providers serve picks its upstream here, once per call, by the call's routing key
+/// (ADR-AG-0006): the upstream of the stored response it continues, its `prompt_cache_key`, its conversation's first
+/// items, or its account. The key is made and dropped here; only the rule that picked is counted.
 pub(crate) async fn admit(
     gateway: &Arc<Gateway>,
     headers: &HeaderMap,
     signed: Option<SignedCall>,
     stateful: Stateful,
-    build: impl FnOnce() -> Result<Value, GatewayError>,
+    build: impl FnOnce() -> Result<Built, GatewayError>,
 ) -> Result<Admitted, GatewayError> {
     let wire = Wire::Responses;
     let caller = caller_of(gateway, headers, signed).await?;
 
-    let mut request = build()?;
+    let Built {
+        mut request,
+        cache_key,
+    } = build()?;
     let object = request.as_object().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
     ))?;
@@ -376,10 +409,47 @@ pub(crate) async fn admit(
         .and_then(Value::as_str)
         .ok_or(GatewayError::InvalidRequest("`model` is missing"))?
         .to_owned();
-    let entry = gateway
-        .catalogue
-        .model(&asked)
-        .ok_or(GatewayError::ModelNotFound(asked))?;
+    // `previous_response_id` means something only with a store, on the doors that keep state (ADR-AG-0001).
+    let previous_id = gateway
+        .responses
+        .as_ref()
+        .filter(|_| stateful != Stateful::No)
+        .and_then(|_| object.get("previous_response_id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    // The stored response the create continues, when it was read to route the call.
+    let mut previous = None;
+    let entry = match gateway.catalogue.shared(&asked) {
+        None => gateway
+            .catalogue
+            .model(&asked)
+            .ok_or(GatewayError::ModelNotFound(asked))?,
+        Some(shared) => {
+            if let (Some(store), Some(id)) = (&gateway.responses, &previous_id) {
+                previous = Some(
+                    crate::responses::previous_of(store.as_ref(), &gateway.telemetry, &caller, id)
+                        .await?,
+                );
+            }
+            let chain = previous
+                .as_ref()
+                .and_then(|stored: &crate::store::StoredResponse| {
+                    Some((stored.provider.as_str(), stored.provider_model.as_deref()?))
+                });
+            let cache_key = cache_key
+                .as_deref()
+                .or_else(|| request.get("prompt_cache_key").and_then(Value::as_str));
+            let key = RouteKey::of(&caller.account_id, &asked, &request, cache_key);
+            let (entry, reason) = shared.pick(&Routing { chain, key });
+            gateway
+                .telemetry
+                .upstream_pick(&entry.id, &entry.provider, reason);
+            entry
+        }
+    };
+    let object = request.as_object().ok_or(GatewayError::InvalidRequest(
+        "the body is not a JSON object",
+    ))?;
 
     // The effort is the Responses API's `reasoning.effort`. Only a catalogue entry that lists efforts
     // refuses anything (ADR-0058, amended 2026-11-30).
@@ -431,17 +501,26 @@ pub(crate) async fn admit(
             .get("instructions")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let previous_id = object
-            .get("previous_response_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        if let Some(previous) = previous_id.clone() {
+        if let Some(previous_id) = &previous_id {
+            let previous = match previous.take() {
+                Some(stored) => stored,
+                None => {
+                    crate::responses::previous_of(
+                        store.as_ref(),
+                        &gateway.telemetry,
+                        &caller,
+                        previous_id,
+                    )
+                    .await?
+                }
+            };
             crate::responses::continue_from(
                 store.as_ref(),
                 &gateway.telemetry,
                 &caller,
                 object,
-                &previous,
+                previous_id,
+                previous,
                 |stored| {
                     stateful == Stateful::Yes
                         && provider.keeps_responses()
@@ -461,6 +540,7 @@ pub(crate) async fn admit(
                 instructions,
                 model: entry.id.clone(),
                 provider: entry.provider.clone(),
+                provider_model: entry.provider_model.clone(),
                 previous: previous_id,
             });
         }
@@ -470,6 +550,12 @@ pub(crate) async fn admit(
     if let Some(limits) = &gateway.limits {
         limits.admit(&caller, &entry.id).await?;
     }
+    // ADR-AG-0004: after the rate limit and before the balance, so a call over the cap costs neither. A refusal of the
+    // balance drops the slot, which gives it back.
+    let slot = match &gateway.in_flight {
+        Some(cap) => Some(cap.admit(&caller).await?),
+        None => None,
+    };
     gateway.budget.admit(&caller).await?;
 
     Ok(Admitted {
@@ -478,6 +564,7 @@ pub(crate) async fn admit(
         entry,
         provider,
         keep,
+        slot,
     })
 }
 
@@ -516,6 +603,7 @@ pub(crate) async fn dispatch(
         entry,
         provider,
         keep,
+        slot,
     } = admitted;
     let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
@@ -567,6 +655,7 @@ pub(crate) async fn dispatch(
         operation,
         status: upstream.status,
         obs: std::mem::take(obs),
+        slot,
     };
     let answer = match upstream.body {
         UpstreamBody::Full(body) => {
@@ -620,7 +709,7 @@ async fn proxy(
         if background {
             permit = Some(crate::background::admit(gateway, &request)?);
         }
-        Ok(request)
+        Ok(request.into())
     })
     .await?;
     if let Some(permit) = permit {
@@ -744,7 +833,7 @@ async fn compact_proxy(
 ) -> Result<Response, GatewayError> {
     const OPERATION: &str = "compact";
     let mut admitted = admit(gateway, headers, signed, Stateful::No, || {
-        parse_expanded(body)
+        parse_expanded(body).map(Built::from)
     })
     .await?;
     let (status, content_type, body) = if admitted.provider.supports(ResponsesEndpoint::Compact) {
@@ -802,13 +891,17 @@ struct Recorder {
     operation: &'static str,
     status: u16,
     obs: CallObs,
+    /// The call's slot of the in-flight cap (ADR-AG-0004), given back once the debit is queued, or when the call ends
+    /// without one.
+    slot: Option<crate::in_flight::Slot>,
 }
 
 impl Recorder {
     /// End the call. A 2xx answer with a usage count: hand the facts to the sink from a task of its
     /// own, so a slow sink never delays the caller. The gateway prices nothing. A 2xx answer without a
     /// count: nothing can be priced, and that is a metric and a warning, never a silent zero. A
-    /// provider's error is not metered.
+    /// provider's error is not metered. The call's slot of the in-flight cap goes back after the usage event, and so the
+    /// debit, has gone to the sink; with no event, at the end of this.
     fn finish(self, meta: ResponseMeta, error_type: Option<String>) {
         let Self {
             gateway,
@@ -818,6 +911,7 @@ impl Recorder {
             operation,
             status,
             obs,
+            slot,
         } = self;
         let trace = obs.trace_ids();
         if (200..300).contains(&status) {
@@ -848,7 +942,7 @@ impl Recorder {
                         first_token_ms,
                         trace,
                     };
-                    spawn_record(&gateway, event);
+                    spawn_record(&gateway, event, slot);
                 }
             }
         }
@@ -860,7 +954,9 @@ impl Recorder {
     }
 }
 
-fn spawn_record(gateway: &Arc<Gateway>, event: UsageEvent) {
+/// Hand `event` to the usage sink from a task of its own. `slot` is held until the sink has taken it: the debiting sink puts
+/// the debit on its queue first, so the in-flight cap counts the call until its debit is queued (ADR-AG-0004).
+fn spawn_record(gateway: &Arc<Gateway>, event: UsageEvent, slot: Option<crate::in_flight::Slot>) {
     let sink = Arc::clone(&gateway.usage);
     let telemetry = gateway.telemetry.clone();
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -873,6 +969,7 @@ fn spawn_record(gateway: &Arc<Gateway>, event: UsageEvent) {
             telemetry.usage_sink_failure();
             tracing::error!(event_id = %id, "a usage event was not kept");
         }
+        drop(slot);
     });
 }
 
