@@ -79,6 +79,8 @@ async fn usage_reads_the_cached_count_and_the_thinking_count_and_sums_candidates
         ),
         (1000, 400, 500, Some(120))
     );
+    // Gemini reports no cache-write count (explicit caches are billed by storage time): none is invented.
+    assert_eq!(usage[0].cache_write_tokens, 0);
 }
 
 #[tokio::test]
