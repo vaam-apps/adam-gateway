@@ -2,7 +2,7 @@
 //! figures depend on the network, so CI does not assert them.
 //!
 //! ```sh
-//! ANOTHER_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p adam-request-verify --test limits_cost --release -- --ignored --nocapture
+//! ANOTHER_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p adam-gateway --test limits_cost --release -- --ignored --nocapture
 //! ```
 //!
 //! It signs 3,000 requests, then times `Verifier::admit` for each (the record lookup, the signature, the claim with the key's
@@ -13,10 +13,10 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use adam_gateway::redis_store::RedisStore;
 use adam_request_verify::cose::Key;
 use adam_request_verify::ports::{Clock, SystemClock};
 use adam_request_verify::record::KeyRecord;
-use adam_request_verify::redis_store::RedisStore;
 use adam_request_verify::sign::{Signer, seal};
 use adam_request_verify::verify::{Limits, Plan, Policy, ReqView, Verifier};
 use ring::rand::SystemRandom;

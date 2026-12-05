@@ -17,10 +17,10 @@ use adam_gateway::debit_outbox::{
     CLAIM, Entry, FIRST_REFUSAL_WAIT, MemoryOutbox, Outbox, OutboxSettings, OutboxStore, Pass,
     REFUSAL_WAIT, Reason, RedisOutbox, Resender,
 };
+use adam_gateway::redis_store::RedisStore;
 use adam_gateway::telemetry::{Pipelines, Telemetry};
 use adam_gateway::testkit::MemoryUsageSink;
 use adam_gateway::usage::UsageEvent;
-use adam_request_verify::redis_store::RedisStore;
 use chrono::{DateTime, Utc};
 use common::{Options, start};
 use opentelemetry_sdk::logs::InMemoryLogExporter;

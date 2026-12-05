@@ -4,8 +4,9 @@ A model gateway. It serves OpenAI's Responses API and Anthropic's Messages API i
 lists the models with their prices, meters every call (exact token usage as OpenTelemetry records), and checks a balance
 before a call is let through. It does not price a call: the OpenTelemetry Collector does.
 
-The repository holds the gateway and the crates it shares. The two stream codecs (`adam-llm-stream`, `adam-cose-stream`) live in
-[vaam-apps/adam-stream](https://github.com/vaam-apps/adam-stream) and are pinned by commit in `Cargo.toml`:
+The repository holds the gateway and the crates it shares. The two stream codecs (`adam-llm-stream`, `adam-cose-stream`) and the request verifier (`adam-request-verify`) live in
+[vaam-apps/adam-stream](https://github.com/vaam-apps/adam-stream) and are pinned by one commit in `Cargo.toml`. The Redis adapter of the verifier's ports
+stays here, in `crates/adam-gateway/src/redis_store.rs`, because that repository's licence list does not cover the `redis` crate:
 
 | Path | What it is |
 |---|---|
@@ -13,7 +14,6 @@ The repository holds the gateway and the crates it shares. The two stream codecs
 | `crates/adam-context` | The rules of a conversation's context breakdown, shared with a desktop app ([its README](crates/adam-context/README.md)) |
 | `crates/adam-service` | Config file loading, telemetry, the edge's identity stamp, graceful serve |
 | `crates/adam-billing` | The port to the billing service and a fake for tests |
-| `crates/adam-request-verify` | The check of a COSE-signed request against the sealed records in Redis |
 | `crates/adam-llm-load` | The load test of the compact stream |
 | `charts/adam-gateway` | The Helm chart, with the Grafana dashboard in `dashboards/adam-gateway.json` |
 | `docs/adr/vectors` | The test vectors the verifiers are checked against |

@@ -4,10 +4,10 @@
 
 use std::time::Duration;
 
+use adam_gateway::redis_store::RedisStore;
 use adam_request_verify::ports::{
     Caps, CredentialStore, KeyHit, Lease, RateStore, ReplayStore, Seat, TicketClaim, Window,
 };
-use adam_request_verify::redis_store::RedisStore;
 use adam_request_verify::testkit::{AsyncSeed, MemoryStore, conformance};
 use async_trait::async_trait;
 

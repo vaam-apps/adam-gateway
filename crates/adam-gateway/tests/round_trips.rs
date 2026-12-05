@@ -2,8 +2,8 @@
 //! figures depend on the network, so CI does not assert them.
 //!
 //! ```sh
-//! ANOTHER_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p adam-request-verify --test round_trips --release -- --ignored --nocapture
-//! ANOTHER_TEST_REDIS_CLUSTER_URL=redis://127.0.0.1:7001/ cargo test -p adam-request-verify --test round_trips --release -- --ignored --nocapture
+//! ANOTHER_TEST_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p adam-gateway --test round_trips --release -- --ignored --nocapture
+//! ANOTHER_TEST_REDIS_CLUSTER_URL=redis://127.0.0.1:7001/ cargo test -p adam-gateway --test round_trips --release -- --ignored --nocapture
 //! ```
 //!
 //! It wraps the Redis store in a counter, signs 3,000 requests of one key, and times `Verifier::admit` for each, with the
@@ -15,13 +15,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use adam_gateway::redis_store::RedisStore;
 use adam_request_verify::cose::Key;
 use adam_request_verify::error::StoreError;
 use adam_request_verify::ports::{
     Claim, Clock, CredentialStore, KeyHit, Lease, Lookup, Opened, RateStore, ReplayStore, Seat,
     SystemClock, TicketClaim, Window,
 };
-use adam_request_verify::redis_store::RedisStore;
 use adam_request_verify::sign::{Signer, seal};
 use adam_request_verify::verify::{Limits, Plan, Policy, ReqView, Verifier};
 use async_trait::async_trait;

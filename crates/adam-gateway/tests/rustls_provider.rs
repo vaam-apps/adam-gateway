@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use adam_request_verify::redis_store::RedisStore;
+use adam_gateway::redis_store::RedisStore;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tls_redis_url_does_not_panic_once_the_provider_is_installed() {
