@@ -238,17 +238,16 @@ async fn each_provider_gets_its_own_names_for_the_limit_the_effort_and_the_usage
 
 #[tokio::test]
 async fn every_provider_s_answer_reads_as_the_same_text_reasoning_and_usage() {
-    // (provider, the reasoning text, the reasoning count). The cache writes DeepInfra and OpenRouter report are read by
-    // the adapter (unit tests in `tokens.rs`), but the shared Responses renderer does not carry them into the answer's
-    // `usage` yet, for any translated wire, so the record does not show them.
+    // (provider, the reasoning text, the reasoning count, the cache-write count). DeepInfra and OpenRouter report cache
+    // writes; the shared Responses renderer carries them into the answer's `usage` and so into the usage record.
     let wanted = [
-        ("deepinfra", "let me think", None),
-        ("openrouter", "let me think", Some(120)),
-        ("fireworks", "let me think", Some(120)),
-        ("together", "let me think", Some(120)),
-        ("mistral", "let me think", None),
+        ("deepinfra", "let me think", None, 100),
+        ("openrouter", "let me think", Some(120), 100),
+        ("fireworks", "let me think", Some(120), 0),
+        ("together", "let me think", Some(120), 0),
+        ("mistral", "let me think", None, 0),
     ];
-    for ((provider, gw, _), (name, thought, reasoning)) in
+    for ((provider, gw, _), (name, thought, reasoning, written)) in
         every_provider().await.into_iter().zip(wanted)
     {
         assert_eq!(provider, name);
@@ -275,6 +274,14 @@ async fn every_provider_s_answer_reads_as_the_same_text_reasoning_and_usage() {
             answer["usage"]["input_tokens_details"]["cached_tokens"], 400,
             "{provider}"
         );
+        // A provider that reports no cache write has no such key: the count is never invented.
+        assert_eq!(
+            answer["usage"]["input_tokens_details"]
+                .get("cache_write_tokens")
+                .and_then(Value::as_u64),
+            (written > 0).then_some(written),
+            "{provider}"
+        );
 
         let usage = gw.usage.wait_for(1).await;
         assert_eq!(usage.len(), 1, "{provider}");
@@ -282,10 +289,11 @@ async fn every_provider_s_answer_reads_as_the_same_text_reasoning_and_usage() {
             (
                 usage[0].prompt_tokens,
                 usage[0].cached_tokens,
+                usage[0].cache_write_tokens,
                 usage[0].completion_tokens,
                 usage[0].reasoning_tokens,
             ),
-            (1000, 400, 200, reasoning),
+            (1000, 400, written, 200, reasoning),
             "{provider}"
         );
 
