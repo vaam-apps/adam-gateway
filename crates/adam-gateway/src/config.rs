@@ -1124,15 +1124,18 @@ pub struct ProviderSection {
     /// How the gateway reaches it: `sse` (default), `websocket` (the Responses WebSocket mode; a refused
     /// upgrade fails the call) or `websocket_then_sse` (SSE only when the upgrade is refused).
     pub transport: Option<TransportMode>,
-    /// The wire it speaks upstream: `responses` (default) or `chat_completions` (DeepInfra, Fireworks,
-    /// Together, OpenRouter, llama.cpp, Mistral). The front door stays Responses; the gateway translates.
+    /// The wire it speaks upstream: `responses` (default); a named provider's own Chat Completions adapter (`deepinfra`,
+    /// `openrouter`, `fireworks`, `together`, `mistral`, ADR-AG-0005); `chat_completions` for a self-hosted server
+    /// (llama.cpp, vLLM); `anthropic_messages`, `gemini_generate_content`, `anthropic_bedrock` or `anthropic_vertex`. The
+    /// front door stays Responses; the gateway translates.
     pub upstream_wire: Option<UpstreamWire>,
     /// The optional Responses endpoints a `responses` upstream implements: `input_tokens` and `compact` (default
     /// none). A listed endpoint is passed through to `{baseUrl}/responses/<endpoint>`; any other is served by the
     /// gateway (ADR-AG-0001). The other upstream wires ignore it.
     #[serde(default)]
     pub supports: Vec<ResponsesEndpoint>,
-    /// What differs between Chat Completions providers. Only with `upstreamWire: chat_completions`.
+    /// What differs on a self-hosted Chat Completions server. Only with `upstreamWire: chat_completions`: a named
+    /// provider's differences are in its adapter, not in the file (ADR-AG-0005).
     pub chat: Option<ChatSection>,
     /// What differs per Anthropic provider. Only with `upstreamWire: anthropic_messages` or `anthropic_vertex` (there
     /// without `version` and `auth`).
@@ -1199,7 +1202,7 @@ pub struct AnthropicSection {
     pub thinking: Option<Thinking>,
 }
 
-/// What differs between providers that speak Chat Completions (ADR-0058, amended 2026-12-02).
+/// What differs on a self-hosted server that speaks Chat Completions (ADR-0058, amended 2026-12-02; ADR-AG-0005).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ChatSection {
@@ -1208,8 +1211,8 @@ pub struct ChatSection {
     pub reasoning_param: Option<ReasoningParam>,
     /// `max_tokens` (default, accepted everywhere read) or `max_completion_tokens`.
     pub max_tokens_param: Option<MaxTokensParam>,
-    /// Send `stream_options.include_usage` (default true). OpenAI and llama.cpp need it; whether
-    /// DeepInfra, Together and OpenRouter accept it is *unverified*, so set false for a provider that refuses it.
+    /// Send `stream_options.include_usage` (default true). OpenAI and llama.cpp need it; set false for a server that
+    /// refuses it.
     pub include_usage: Option<bool>,
 }
 

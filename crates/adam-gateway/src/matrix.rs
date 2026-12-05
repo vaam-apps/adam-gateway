@@ -162,9 +162,14 @@ impl Field {
 }
 
 /// The wires of the table, in its column order.
-pub const WIRES: [UpstreamWire; 6] = [
+pub const WIRES: [UpstreamWire; 11] = [
     UpstreamWire::Responses,
     UpstreamWire::ChatCompletions,
+    UpstreamWire::DeepInfra,
+    UpstreamWire::OpenRouter,
+    UpstreamWire::Fireworks,
+    UpstreamWire::Together,
+    UpstreamWire::Mistral,
     UpstreamWire::AnthropicMessages,
     UpstreamWire::GeminiGenerateContent,
     UpstreamWire::AnthropicBedrock,
@@ -176,12 +181,31 @@ pub const WIRES: [UpstreamWire; 6] = [
 pub fn wire_name(wire: UpstreamWire) -> &'static str {
     match wire {
         UpstreamWire::Responses => "Responses",
-        UpstreamWire::ChatCompletions => "Chat Completions",
+        UpstreamWire::ChatCompletions => "Chat Completions (self-hosted)",
+        UpstreamWire::DeepInfra => "DeepInfra",
+        UpstreamWire::OpenRouter => "OpenRouter",
+        UpstreamWire::Fireworks => "Fireworks AI",
+        UpstreamWire::Together => "Together AI",
+        UpstreamWire::Mistral => "Mistral AI",
         UpstreamWire::AnthropicMessages => "Anthropic Messages",
         UpstreamWire::GeminiGenerateContent => "Gemini",
         UpstreamWire::AnthropicBedrock => "Anthropic on Bedrock",
         UpstreamWire::AnthropicVertex => "Anthropic on Vertex AI",
     }
+}
+
+/// Whether `wire` speaks Chat Completions: the `chat_completions` wire or a named provider's own (ADR-AG-0005).
+#[must_use]
+pub fn is_chat(wire: UpstreamWire) -> bool {
+    matches!(
+        wire,
+        UpstreamWire::ChatCompletions
+            | UpstreamWire::DeepInfra
+            | UpstreamWire::OpenRouter
+            | UpstreamWire::Fireworks
+            | UpstreamWire::Together
+            | UpstreamWire::Mistral
+    )
 }
 
 /// The `error.code` of a request an adapter's wire cannot carry (`ProviderError::Unsupported`).
@@ -191,10 +215,7 @@ pub const UNSUPPORTED: &str = "unsupported_for_model";
 #[must_use]
 pub fn endpoint(wire: UpstreamWire, endpoint: Endpoint) -> Cell {
     use Handling::{Emulate, Pass};
-    use UpstreamWire::{
-        AnthropicBedrock, AnthropicMessages, AnthropicVertex, ChatCompletions,
-        GeminiGenerateContent, Responses,
-    };
+    use UpstreamWire::{AnthropicMessages, GeminiGenerateContent, Responses};
     match (endpoint, wire) {
         (Endpoint::Create, Responses) => cell(Pass, "as it is"),
         (Endpoint::Create, _) => cell(Pass, "translated to the upstream's wire"),
@@ -211,12 +232,13 @@ pub fn endpoint(wire: UpstreamWire, endpoint: Endpoint) -> Cell {
             note: "the catalogue's tokenizer; refuse `input_tokens_unsupported` without one",
             pass_with: Some(ResponsesEndpoint::InputTokens),
         },
-        (Endpoint::InputTokens, ChatCompletions | AnthropicBedrock | AnthropicVertex) => cell(
+        (Endpoint::InputTokens, AnthropicMessages) => cell(Pass, "`count_tokens`"),
+        (Endpoint::InputTokens, GeminiGenerateContent) => cell(Pass, "`countTokens`"),
+        // A Chat Completions upstream, Bedrock and Vertex AI: none of them has a count the gateway calls.
+        (Endpoint::InputTokens, _) => cell(
             Emulate,
             "the catalogue's tokenizer; refuse `input_tokens_unsupported` without one",
         ),
-        (Endpoint::InputTokens, AnthropicMessages) => cell(Pass, "`count_tokens`"),
-        (Endpoint::InputTokens, GeminiGenerateContent) => cell(Pass, "`countTokens`"),
         (Endpoint::Compact, Responses) => Cell {
             handling: Emulate,
             note: "a summarising call to the same model",
@@ -238,7 +260,7 @@ pub fn endpoint(wire: UpstreamWire, endpoint: Endpoint) -> Cell {
 #[must_use]
 pub fn field(wire: UpstreamWire, field: Field) -> Cell {
     use Handling::{Emulate, Pass, Refuse};
-    use UpstreamWire::{ChatCompletions, Responses};
+    use UpstreamWire::Responses;
     match (field, wire) {
         (Field::PreviousResponseId, Responses) => cell(
             Pass,
@@ -264,7 +286,9 @@ pub fn field(wire: UpstreamWire, field: Field) -> Cell {
         (Field::HostedTools, Responses) => cell(Pass, "as it is"),
         (Field::HostedTools, _) => cell(Refuse(UNSUPPORTED), ""),
         (Field::StructuredOutput, Responses) => cell(Pass, "as it is"),
-        (Field::StructuredOutput, ChatCompletions) => cell(Pass, "translated to `response_format`"),
+        (Field::StructuredOutput, chat) if is_chat(chat) => {
+            cell(Pass, "translated to `response_format`")
+        }
         (Field::StructuredOutput, _) => cell(Refuse(UNSUPPORTED), ""),
         (Field::ReasoningEffort, Responses) => cell(
             Pass,
