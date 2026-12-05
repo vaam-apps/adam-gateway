@@ -1,5 +1,16 @@
 # Changelog
 
+## [6.0.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v5.3.0...adam-gateway-v6.0.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* a caller on the signed path that parses the JSON error body of a refusal now gets CBOR.
+
+### Features
+
+* a refusal on the signed-agent path is never JSON ([#78](https://github.com/vaam-apps/adam-gateway/issues/78)) ([503365f](https://github.com/vaam-apps/adam-gateway/commit/503365f5691abc97ef05de7f378927f4a1ad4461))
+
 ## [5.3.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v5.2.0...adam-gateway-v5.3.0) (2026-12-05)
 
 
