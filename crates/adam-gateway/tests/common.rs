@@ -167,6 +167,20 @@ async fn responses(
             &json!({"error": {"message": "slow down", "type": "rate_limit"}}),
         );
     }
+    // A llama.cpp server whose model wrote a tool call that never closed its string.
+    if model.starts_with("badargs") {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error": {"code": 500, "type": "server_error", "message": "Failed to parse tool call arguments as JSON: [json.exception.parse_error.101] parse error at line 3, column 23461: syntax error while parsing value - invalid string: missing closing quote; last read: '\"SECRET-MODEL-TEXT'"}}),
+        );
+    }
+    // An error answer of 23 KB.
+    if model.starts_with("hugeerr") {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error": {"message": "x".repeat(23_000)}}),
+        );
+    }
     let usage = json!({"input_tokens": 1000, "output_tokens": 500, "total_tokens": 1500,
         "input_tokens_details": {"cached_tokens": 400}, "output_tokens_details": {"reasoning_tokens": 120}});
     // A test that stores several responses names each one's id: `metadata.stub_id`.
