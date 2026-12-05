@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.2.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.1.0...adam-gateway-v6.2.0) (2026-12-05)
+
+
+### Features
+
+* **reconcile:** add adam-gateway reconcile, a daily job that finds the debits the live path lost ([#88](https://github.com/vaam-apps/adam-gateway/issues/88)) ([8955e95](https://github.com/vaam-apps/adam-gateway/commit/8955e95ae9fe592dcd6b7ebe58950cac5e21346f))
+
+
+### Code Refactoring
+
+* **adam-request-verify:** take the verifier from adam-stream, keep the Redis adapter here ([#86](https://github.com/vaam-apps/adam-gateway/issues/86)) ([d050064](https://github.com/vaam-apps/adam-gateway/commit/d0500645c9566d953f881ebb5d96d800896e773e))
+
 ## [6.1.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.0.1...adam-gateway-v6.1.0) (2026-12-05)
 
 
