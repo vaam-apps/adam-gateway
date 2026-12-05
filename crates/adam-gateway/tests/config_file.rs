@@ -993,11 +993,30 @@ fn a_model_with_upstreams_is_checked() {
     ));
     assert!(zero.contains("models[3].upstreams[1].weight"), "{zero}");
 
+    // One provider serves two of its models: allowed, each its own share.
+    let config = load(&with(
+        "      - { provider: anthropic, providerModel: a, weight: 50 }\n      - { provider: anthropic, providerModel: b, weight: 30 }\n      - { provider: deepinfra, providerModel: a, weight: 20 }\n",
+    ))
+    .expect("one provider with two of its models loads");
+    let shared = &config.upstreams["example-shared-model"];
+    assert_eq!(
+        shared
+            .iter()
+            .map(|u| (u.provider.as_str(), u.provider_model.as_str(), u.weight))
+            .collect::<Vec<_>>(),
+        [
+            ("anthropic", "a", 50),
+            ("anthropic", "b", 30),
+            ("deepinfra", "a", 20)
+        ]
+    );
+
+    // The same provider and model twice is a mistake: the weights belong together.
     let twice = errors_of(&with(
-        "      - { provider: anthropic, providerModel: a, weight: 50 }\n      - { provider: anthropic, providerModel: b, weight: 50 }\n",
+        "      - { provider: anthropic, providerModel: a, weight: 50 }\n      - { provider: anthropic, providerModel: a, weight: 50 }\n",
     ));
     assert!(
-        twice.contains("models[3].upstreams[1].provider") && twice.contains("second time"),
+        twice.contains("models[3].upstreams[1].providerModel") && twice.contains("second time"),
         "{twice}"
     );
 

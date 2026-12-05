@@ -351,8 +351,10 @@ models:
     displayPricing: { inputNanoPerMillion: 1000000000, cachedInputNanoPerMillion: 100000000, outputNanoPerMillion: 2000000000 }
   # A model that several providers serve: `upstreams` instead of `provider` and `providerModel`. Each upstream
   # serves its `weight` of the calls, in percent: over any 100 calls on one replica, exactly that many. The weights
-  # sum to 100 and a provider is named once. The list, the price and the limits are the model's, whichever upstream
-  # serves a call; the usage record names the provider that did.
+  # sum to 100. A provider can serve several of its models (two upstreams on one provider, each with its own
+  # providerModel); a pair of provider and providerModel is named once. A second account or region of a cloud is
+  # another provider. The list, the price and the limits are the model's, whichever upstream serves a call; the usage
+  # record names the provider and the model that did.
   - id: example-shared-model
     name: Example Shared Model
     upstreams:
