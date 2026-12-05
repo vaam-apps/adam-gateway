@@ -4,6 +4,7 @@ version = "6.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "What the Another services share: env config, OpenTelemetry-aware tracing, bearer-JWT/JWKS authentication that fails closed, graceful serve"
 
 [features]

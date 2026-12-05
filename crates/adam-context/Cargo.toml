@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "How much of a model's context window a conversation uses, by category (ADR-AG-0007): the counting and scaling rules the gateway and a desktop app share"
 
 [features]
