@@ -23,7 +23,9 @@
   `order` (`asc` or `desc`, default `desc`) and `include[]`. A read is not metered, needs the identity a create needs (`401`), and
   the limits and the balance do not apply to it. A store that does not answer is `503` `response_store_unavailable`.
 - **`previous_response_id`.** With a store, an id the account does not have is `404`. A Responses provider that answered the stored
-  response gets the id as it is. Any other upstream gets the stored input items, the stored output items and the new input in
-  `input`, with the id removed. The earlier `instructions` are not carried over, and reasoning items are dropped. `conversation` is still refused on a translated upstream. Without a store, nothing changes.
+  response gets the id as it is. Any other upstream gets the input items and the output items of the whole chain, oldest first
+  (each stored response records the id it continued), then the new input, in `input`, with the id removed. A chain with a missing
+  link (expired or deleted), or longer than 4096 responses, is `404` `response_not_found` like an unknown id: the caller sends the
+  whole conversation again. The earlier `instructions` are not carried over, and reasoning items are dropped. `conversation` is still refused on a translated upstream. Without a store, nothing changes.
 - **Purge an account.** `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key under the account's prefix (`SCAN`,
   every primary on a cluster) and prints how many went. It needs a Redis store.

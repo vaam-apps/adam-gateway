@@ -55,6 +55,7 @@ fn record(id: &str) -> StoredResponse {
         model: "m".to_owned(),
         provider: "p".to_owned(),
         background: false,
+        previous: None,
     }
 }
 

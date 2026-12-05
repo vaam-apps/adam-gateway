@@ -31,6 +31,8 @@ pub(crate) struct Keep {
     pub(crate) instructions: Option<String>,
     pub(crate) model: String,
     pub(crate) provider: String,
+    /// The create's `previous_response_id`, as the caller sent it.
+    pub(crate) previous: Option<String>,
 }
 
 impl Keep {
@@ -77,6 +79,7 @@ impl Keep {
             model: self.model,
             provider: self.provider,
             background: false,
+            previous: self.previous,
         };
         if self
             .store
@@ -158,6 +161,10 @@ impl Capture {
 
 // ---- previous_response_id ----
 
+/// The most responses an emulated `previous_response_id` walks back through. A longer chain answers `response_not_found`,
+/// so the caller sends the whole conversation again and starts a new chain.
+const MAX_CHAIN: usize = 4096;
+
 /// What `previous_response_id` makes of a create, when the store holds the response.
 pub(crate) enum Continuation {
     /// The upstream keeps the response: the id goes through as it is.
@@ -196,14 +203,40 @@ pub(crate) async fn continue_from(
     if same_responses_provider(&previous) {
         return Ok(Continuation::PassThrough);
     }
-    let items = store
-        .input_items(&caller.account_id, previous_id)
-        .await
-        .map_err(unavailable)?
-        .ok_or_else(|| GatewayError::ResponseNotFound(previous_id.to_owned()))?;
-    let mut history: Vec<Value> = items;
-    if let Some(output) = previous.response.get("output").and_then(Value::as_array) {
-        history.extend(output.iter().cloned());
+    let not_found = || GatewayError::ResponseNotFound(previous_id.to_owned());
+    // Each response keeps only its own input items, so the history is every ancestor's input and output, oldest first. A
+    // chain with a missing link (expired, deleted) is not a history: the caller hears `response_not_found`, as for an
+    // unknown id, and sends the whole conversation again.
+    let mut ancestors = Vec::new();
+    let mut cursor = Some((previous_id.to_owned(), previous));
+    while let Some((id, record)) = cursor {
+        let items = store
+            .input_items(&caller.account_id, &id)
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(not_found)?;
+        let next = record.previous.clone();
+        ancestors.push((record, items));
+        cursor = match next {
+            None => None,
+            Some(_) if ancestors.len() >= MAX_CHAIN => return Err(not_found()),
+            Some(next) if !valid_response_id(&next) => return Err(not_found()),
+            Some(next) => {
+                let record = store
+                    .get(&caller.account_id, &next)
+                    .await
+                    .map_err(unavailable)?
+                    .ok_or_else(not_found)?;
+                Some((next, record))
+            }
+        };
+    }
+    let mut history: Vec<Value> = Vec::new();
+    for (record, items) in ancestors.into_iter().rev() {
+        history.extend(items);
+        if let Some(output) = record.response.get("output").and_then(Value::as_array) {
+            history.extend(output.iter().cloned());
+        }
     }
     // An id is the gateway's or another provider's: meaningless upstream. Reasoning items are tied to the provider that
     // wrote them and cannot be replayed to another.

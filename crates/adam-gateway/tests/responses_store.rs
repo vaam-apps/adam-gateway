@@ -722,6 +722,7 @@ async fn previous_response_id_passes_through_to_the_provider_that_holds_it_and_i
         model: "m-json".to_owned(),
         provider: "another".to_owned(),
         background: false,
+        previous: None,
     };
     store
         .put(
@@ -945,6 +946,7 @@ async fn limits_and_the_budget_do_not_apply_to_a_read() {
         model: "m-json".to_owned(),
         provider: "stub".to_owned(),
         background: false,
+        previous: None,
     };
     store.put("acc_a", "resp_b", &record, &[]).await.unwrap();
     let harness = start(Options {
@@ -1022,6 +1024,7 @@ async fn the_memory_store_purges_only_one_accounts_keys() {
         model: "m".to_owned(),
         provider: "p".to_owned(),
         background: false,
+        previous: None,
     };
     for account in ["acc_a", "acc_a:b", "acc_c"] {
         store.put(account, "resp_1", &record, &[]).await.unwrap();
@@ -1054,6 +1057,7 @@ async fn a_stored_response_ends_with_the_retention() {
         model: "m".to_owned(),
         provider: "p".to_owned(),
         background: false,
+        previous: None,
     };
     store.put("acc_a", "resp_1", &record, &[]).await.unwrap();
     assert!(store.get("acc_a", "resp_1").await.unwrap().is_some());
@@ -1095,6 +1099,7 @@ async fn previous_response_id_is_emulated_on_an_anthropic_and_a_gemini_upstream(
             model: "m-json".to_owned(),
             provider: "stub".to_owned(),
             background: false,
+            previous: None,
         };
         store
             .put(
@@ -1119,4 +1124,109 @@ async fn previous_response_id_is_emulated_on_an_anthropic_and_a_gemini_upstream(
         }
         assert!(!text.contains("previous_response_id"), "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_chain_of_three_turns_carries_the_whole_history_on_an_emulated_upstream() {
+    let (harness, _) = chat_upstream().await;
+    let mut previous: Option<String> = None;
+    for input in ["one", "two", "three"] {
+        let mut body = json!({"model": "m-json", "input": input});
+        if let Some(id) = &previous {
+            body["previous_response_id"] = json!(id);
+        }
+        let answer = create(&harness, "acc_a", &body).await;
+        assert_eq!(answer.status(), 200, "{input}");
+        let answer: Value = answer.json().await.unwrap();
+        let id = answer["id"].as_str().unwrap().to_owned();
+        stored(&harness, "acc_a", &id).await;
+        previous = Some(id);
+    }
+    let seen = harness.stub.seen.lock().await;
+    assert_eq!(
+        seen.last().unwrap().body["messages"],
+        json!([
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "the answer"},
+            {"role": "user", "content": "two"},
+            {"role": "assistant", "content": "the answer"},
+            {"role": "user", "content": "three"},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_chain_with_a_deleted_link_is_response_not_found_and_reaches_no_provider() {
+    let (harness, _) = chat_upstream().await;
+    let mut ids: Vec<String> = Vec::new();
+    for input in ["one", "two"] {
+        let mut body = json!({"model": "m-json", "input": input});
+        if let Some(id) = ids.last() {
+            body["previous_response_id"] = json!(id);
+        }
+        let answer: Value = create(&harness, "acc_a", &body).await.json().await.unwrap();
+        let id = answer["id"].as_str().unwrap().to_owned();
+        stored(&harness, "acc_a", &id).await;
+        ids.push(id);
+    }
+    // The first response is gone (expired or deleted): the second is no longer a whole history.
+    let deleted = call(
+        &harness,
+        reqwest::Method::DELETE,
+        &format!("{RESPONSES}/{}", ids[0]),
+        "acc_a",
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(deleted.status(), 200);
+    let calls = harness.stub.seen.lock().await.len();
+    let third = create(
+        &harness,
+        "acc_a",
+        &json!({"model": "m-json", "input": "three", "previous_response_id": ids[1]}),
+    )
+    .await;
+    assert_eq!(third.status(), 404);
+    let body: Value = third.json().await.unwrap();
+    assert_eq!(
+        error_of(&body),
+        ("response_not_found", "invalid_request_error")
+    );
+    assert_eq!(harness.stub.seen.lock().await.len(), calls);
+}
+
+#[tokio::test]
+async fn a_chain_of_three_turns_carries_the_whole_history_on_an_anthropic_upstream() {
+    let (harness, _) = gateway(Options {
+        anthropic: Some(adam_gateway::anthropic::AnthropicSettings::default()),
+        ..Options::default()
+    })
+    .await;
+    let mut previous: Option<String> = None;
+    for input in ["one", "two", "three"] {
+        let mut body = json!({"model": "m-json", "input": input});
+        if let Some(id) = &previous {
+            body["previous_response_id"] = json!(id);
+        }
+        let answer = create(&harness, "acc_a", &body).await;
+        assert_eq!(answer.status(), 200, "{input}");
+        let answer: Value = answer.json().await.unwrap();
+        let id = answer["id"].as_str().unwrap().to_owned();
+        stored(&harness, "acc_a", &id).await;
+        previous = Some(id);
+    }
+    let seen = harness.stub.seen.lock().await;
+    let text = seen.last().unwrap().body["messages"].to_string();
+    for part in ["one", "two", "three"] {
+        assert!(text.contains(part), "{part} is not in {text}");
+    }
+    assert!(
+        !seen
+            .last()
+            .unwrap()
+            .body
+            .to_string()
+            .contains("previous_response_id")
+    );
 }

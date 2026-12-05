@@ -345,6 +345,7 @@ pub(crate) async fn start(
         model: keep.model.clone(),
         provider: keep.provider.clone(),
         background: true,
+        previous: keep.previous.clone(),
     };
     let unavailable = |keep: &Keep| {
         keep.telemetry.response_store_failure("put");
@@ -499,6 +500,7 @@ impl Task {
             model: keep.model.clone(),
             provider: keep.provider.clone(),
             background: true,
+            previous: keep.previous.clone(),
         };
         if keep
             .store
