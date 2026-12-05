@@ -299,10 +299,11 @@ impl Billing for FakeBilling {
             .unwrap_or_else(|| Allowed::Refused("balance".to_owned())))
     }
 
-    async fn record_usage(
+    async fn record_usage_keyed(
         &self,
         who: &Caller,
         events: &[MeteredUsage],
+        _key_prefix: &str,
     ) -> Result<Recorded, BillingError> {
         self.state()
             .await

@@ -4,6 +4,10 @@ use chrono::{DateTime, Utc};
 
 use crate::BillingError;
 
+/// The idempotency-key prefix of the live debit's `recordRawUsage`: the key is this and the batch's first event id. It is a
+/// wire value, never changed.
+pub const LIVE_USAGE_KEY_PREFIX: &str = "adam-gateway:record-usage:";
+
 /// The person a call is for, as the edge stamps them (ADR-0071 decision 2): the two headers of adam-treasury's headers mode
 /// (`auth.mode: headers`, adam-treasury ADR 0016, *verified* 2026-12-02 in adam-treasury v0.12.0). In that mode adam-treasury
 /// verifies no token: a call that acts for a person sends these headers, and every argument that names the owner or the
@@ -280,6 +284,21 @@ pub trait Billing: Send + Sync {
         &self,
         who: &Caller,
         events: &[MeteredUsage],
+    ) -> Result<Recorded, BillingError> {
+        self.record_usage_keyed(who, events, LIVE_USAGE_KEY_PREFIX)
+            .await
+    }
+
+    /// [`Billing::record_usage`] with its own idempotency-key prefix: the key of the call is `{key_prefix}{first event's
+    /// id}`. A sender that is not the live debit uses its own prefix, so adam-treasury never answers it from the stored
+    /// response of the live call (adam-treasury keeps the first response of a key for 24 hours). The ledger still takes
+    /// each event once by its id and day, whatever the key. The prefix must end so that the whole key stays a valid
+    /// idempotency key (printable, short).
+    async fn record_usage_keyed(
+        &self,
+        who: &Caller,
+        events: &[MeteredUsage],
+        key_prefix: &str,
     ) -> Result<Recorded, BillingError>;
 
     /// Every credit booked on the owner's accounts in `currency`, newest first.
