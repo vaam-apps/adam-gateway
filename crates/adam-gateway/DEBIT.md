@@ -3,7 +3,8 @@
 With `budget.treasury.debit` the gateway takes the balance down. ADR-0058, amended on 2026-12-03 (the owner's decision: the gateway debits).
 After each metered answer, whole or streamed, on both surfaces, the gateway puts one batch on a bounded queue, and workers send it to adam-treasury's `recordRawUsage` through the same port. The answer never waits for it.
 
-- **What.** Up to three raw events: `tokens.input` (the prompt less its cached tokens), `tokens.cached` and `tokens.output` (reasoning included), each with the dimension `model` (the catalogue id). A meter with no tokens is left out. Cache writes count as input, as the collector's formula has it. The usage record carries the count apart (`cache_write_tokens`), but the debit has no meter for it: a provider's cache-write premium is not billed until the owner decides a meter name and a price-book entry, and `Batch::of` in `src/debit.rs` sends it.
+- **What.** Up to three raw events: `tokens.input` (the prompt less its cached tokens), `tokens.cached` and `tokens.output` (reasoning included), each with the dimension `model` (the catalogue id). A meter with no tokens is left out. By default cache writes count as input, as the collector's formula has it. The usage record carries the count apart (`cache_write_tokens`).
+- **The cache-write meter.** With `budget.treasury.debit.cacheWriteMeter: true` a fourth meter, `tokens.cache_write`, carries the tokens the provider wrote to its cache. It is sent only for a call that wrote some, with the event id suffix `:cache_write`, and `tokens.input` is then the prompt less the cached and the written tokens (never below zero). The switch is off by default, and off the batches are exactly as above. A batch is all-or-nothing in adam-treasury: a meter its price book lacks refuses the whole call's debit, including the input and the output. So turn the switch on only after the book prices `tokens.cache_write` for every model it may meet, and after the book's new entry is in force. A debit already in the outbox keeps the meters it was built with.
 - **Who.** The usage record's `account_id`, sent as `x-account-id` and `x-edge-sub` and as `owner` and `member`: the person for a call through the edge, and on the signed-agent path the person whose device signed the prompt, never the agent (ADR-0079).
 - **Which currency, which price.** None is sent. adam-treasury rates each event by its price book and charges the account in the currency it chooses. A model or meter with no price in that currency is refused whole, and an event for it is never charged zero.
 - **Once.** Each event id is the call's `event_id` and a meter suffix, so a send that is repeated is a replay and charges nothing twice.
@@ -33,6 +34,6 @@ ADR-AG-0003. A debit that leaves the queue without `recorded` or `replayed` wait
 
 Alert on `expired` or `dropped` above zero, on `refused` above zero (a price or an account is missing), and on `pending` or `llm_debit_outbox` that stays high.
 
-Before the first debit, adam-treasury needs a price book that prices every model and meter above in every currency it may charge.
+Before the first debit, adam-treasury needs a price book that prices every model and meter above in every currency it may charge. With `cacheWriteMeter` on, that includes `tokens.cache_write`.
 
 Back to the [gateway's README](README.md).

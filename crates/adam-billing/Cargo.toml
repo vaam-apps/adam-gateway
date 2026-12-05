@@ -4,6 +4,7 @@ version = "3.0.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "The port to adam-treasury (ADR-0052): what the Another services ask of the billing service, an adapter over the published openbilling-sdk, and a fake for tests"
 
 [dependencies]
