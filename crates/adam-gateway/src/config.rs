@@ -119,6 +119,145 @@ pub struct FileConfig {
     /// The Responses API's own settings: the state it keeps (off when it names no store) and the WebSocket mode.
     #[serde(default)]
     pub responses: ResponsesSection,
+    /// The debit reconciler, `adam-gateway reconcile` (ADR-AG-0008). Only that subcommand reads it; the serving process
+    /// ignores it.
+    pub reconcile: Option<ReconcileSection>,
+}
+
+/// `reconcile` (ADR-AG-0008): the settings of `adam-gateway reconcile`, a daily job that resends the debit of each usage
+/// record in a window to adam-treasury and reports what adam-treasury had not recorded. It needs `budget.treasury` with
+/// the debit on, and reads no provider key.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReconcileSection {
+    /// How many days back the window reaches (1 to 90, default 3). It must be below `intakeWindowDays`.
+    pub lookback_days: Option<u64>,
+    /// Records younger than this many minutes are left to the live debit (default 120). It must be below the look-back.
+    pub settle_minutes: Option<u64>,
+    /// The age, in days, past which adam-treasury no longer takes a usage event in (1 to 365, default 7): its own intake
+    /// window, set here to match. The reconciler sends events up to `lookbackDays` old, so it refuses to start when
+    /// `lookbackDays` is at or above this.
+    pub intake_window_days: Option<u64>,
+    /// The collector's archive, read-only.
+    pub s3: ReconcileS3Section,
+}
+
+/// `reconcile.s3`: where the collector's `awss3` exporter writes, and the credential that reads it. The reconciler never
+/// writes or deletes.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReconcileS3Section {
+    /// The S3-compatible endpoint's URL, such as `https://s3.example.com`. Absent: `https://s3.{region}.amazonaws.com`.
+    pub endpoint: Option<String>,
+    /// The signing region (default `us-east-1`, the exporter's own default).
+    pub region: Option<String>,
+    /// The bucket.
+    pub bucket: String,
+    /// The key prefix before the partition: the exporter's `s3_base_prefix` and `s3_prefix` joined with `/` (default none).
+    pub prefix: Option<String>,
+    /// The exporter's `s3_partition_format`, strftime (default `year=%Y/month=%m/day=%d/hour=%H/minute=%M`). Its leading
+    /// directories that name a date are what the reconciler lists by.
+    pub partition_format: Option<String>,
+    /// The exporter's `s3_partition_timezone`: `UTC` (default) or a fixed offset such as `+01:00`. Set the collector's to
+    /// `UTC`: a named zone moves with its clock changes.
+    pub partition_timezone: Option<String>,
+    /// The exporter's `file_prefix` (default none): the logs objects are named `{filePrefix}logs_{id}.json.gz`.
+    pub file_prefix: Option<String>,
+    /// `true` (default): `{endpoint}/{bucket}/{key}`, which S3-compatible stores take. `false`: `{bucket}.{host}`.
+    pub path_style: Option<bool>,
+    /// The read-only access key id: `{ file: PATH }` or `{ env: NAME }`.
+    pub access_key_id: SecretRef,
+    /// The read-only secret access key: `{ file: PATH }` or `{ env: NAME }`.
+    pub secret_access_key: SecretRef,
+    /// The longest one request to the store may take, in seconds (1 to 600, default 60).
+    pub timeout_secs: Option<u64>,
+}
+
+/// The rules of `reconcile`.
+fn reconcile_rules(file: &FileConfig, errors: &mut Vec<FileError>) {
+    let Some(section) = &file.reconcile else {
+        return;
+    };
+    let lookback = section
+        .lookback_days
+        .unwrap_or(crate::reconcile::DEFAULT_LOOKBACK_DAYS);
+    let settle = section
+        .settle_minutes
+        .unwrap_or(crate::reconcile::DEFAULT_SETTLE_MINUTES);
+    let intake = section
+        .intake_window_days
+        .unwrap_or(crate::reconcile::DEFAULT_INTAKE_WINDOW_DAYS);
+    if !(1..=90).contains(&lookback) {
+        errors.push(FileError::rule(
+            "reconcile.lookbackDays",
+            "expected a whole number of days between 1 and 90",
+        ));
+    }
+    if !(1..=365).contains(&intake) {
+        errors.push(FileError::rule(
+            "reconcile.intakeWindowDays",
+            "expected a whole number of days between 1 and 365",
+        ));
+    }
+    if (1..=90).contains(&lookback) && (1..=365).contains(&intake) {
+        match crate::reconcile::check_bounds(lookback, settle, intake) {
+            Ok(()) => {}
+            Err(crate::reconcile::ReconcileError::LookbackNotBelowIntake { .. }) => {
+                errors.push(FileError::rule(
+                    "reconcile.lookbackDays",
+                    format!(
+                        "{lookback} is at or above reconcile.intakeWindowDays ({intake}): adam-treasury no longer takes an event that old; lower it, or set the intake window to adam-treasury's"
+                    ),
+                ));
+            }
+            Err(crate::reconcile::ReconcileError::EmptyWindow { .. }) => {
+                errors.push(FileError::rule(
+                    "reconcile.settleMinutes",
+                    "must be below reconcile.lookbackDays in minutes: the window would be empty",
+                ));
+            }
+        }
+    }
+    let s3 = &section.s3;
+    if let Some(endpoint) = &s3.endpoint
+        && !(endpoint.starts_with("https://") || endpoint.starts_with("http://"))
+    {
+        errors.push(FileError::rule(
+            "reconcile.s3.endpoint",
+            "expected a URL that starts with https:// (or http:// for a local store)",
+        ));
+    }
+    let bucket_ok = !s3.bucket.is_empty()
+        && s3.bucket.len() <= 255
+        && s3
+            .bucket
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_');
+    if !bucket_ok {
+        errors.push(FileError::rule(
+            "reconcile.s3.bucket",
+            "expected a bucket name of letters, digits and `- . _`",
+        ));
+    }
+    if let Some(format) = &s3.partition_format
+        && let Err(reason) = crate::reconcile::Partition::check_format(format)
+    {
+        errors.push(FileError::rule("reconcile.s3.partitionFormat", reason));
+    }
+    if let Some(zone) = &s3.partition_timezone
+        && let Err(reason) = crate::reconcile::Partition::parse_offset(zone)
+    {
+        errors.push(FileError::rule(
+            "reconcile.s3.partitionTimezone",
+            format!("expected {reason}"),
+        ));
+    }
+    if !s3.timeout_secs.is_none_or(|t| (1..=600).contains(&t)) {
+        errors.push(FileError::rule(
+            "reconcile.s3.timeoutSecs",
+            "expected a whole number of seconds between 1 and 600",
+        ));
+    }
 }
 
 /// `responses.background`: how a replica runs `background: true` responses (ADR-AG-0001, decisions 7 and 8).
@@ -1672,6 +1811,7 @@ impl Rules for FileConfig {
         }
         responses_rules(&self.responses, &mut errors);
         outbox_rules(self, &mut errors);
+        reconcile_rules(self, &mut errors);
         match (self.usage.sink, &self.usage.file) {
             (UsageSinkSetting::File, None) => {
                 errors.push(FileError::rule("usage.file", "`sink: file` needs a file"))
@@ -2001,6 +2141,28 @@ pub struct TreasurySettings {
     pub outbox: Option<crate::debit_outbox::OutboxSettings>,
 }
 
+/// What `adam-gateway reconcile` runs with (ADR-AG-0008), resolved from `reconcile`, `budget.treasury` and `telemetry`
+/// alone: no provider, no Redis and no key but the read-only S3 credential is read.
+#[derive(Clone, Debug)]
+pub struct ReconcileRun {
+    /// How many days back the window reaches.
+    pub lookback_days: u64,
+    /// Records younger than this are left alone.
+    pub settle_minutes: u64,
+    /// adam-treasury's intake window, in days.
+    pub intake_window_days: u64,
+    /// The archive's layout.
+    pub partition: crate::reconcile::Partition,
+    /// The archive's store.
+    pub s3: crate::s3::S3Settings,
+    /// adam-treasury, as the debit reaches it.
+    pub treasury: TreasurySettings,
+    /// `budget.treasury.debit.cacheWriteMeter`, as the live debit reads it.
+    pub cache_write_meter: bool,
+    /// `adam_service`'s telemetry.
+    pub telemetry: TelemetrySettings,
+}
+
 /// `identity.signedAgents`, resolved.
 #[derive(Clone, Debug)]
 pub struct SignedAgentsSettings {
@@ -2129,6 +2291,143 @@ fn strings(values: Option<&Vec<String>>) -> Vec<String> {
 }
 
 impl Config {
+    /// From a loaded file, the settings of `adam-gateway reconcile` only (ADR-AG-0008). It resolves the S3 credential and the
+    /// telemetry headers and nothing else, so a job that mounts no provider key still starts.
+    ///
+    /// # Errors
+    /// Every key the rules refuse or whose secret cannot be read; no value is in a message.
+    pub fn reconcile_from_file(
+        loaded: &Loaded<FileConfig>,
+    ) -> Result<ReconcileRun, Vec<FileError>> {
+        let file = &loaded.config;
+        let mut errors = Vec::new();
+        let mut resolve =
+            |key: String, reference: &SecretRef| match reference.resolve(&ProcessResolver) {
+                Ok(value) => Some(value),
+                Err(FileError::Secret { reason, .. }) => {
+                    errors.push(FileError::Secret { key, reason });
+                    None
+                }
+                Err(other) => {
+                    errors.push(other);
+                    None
+                }
+            };
+        let Some(section) = &file.reconcile else {
+            return Err(vec![FileError::rule(
+                "reconcile",
+                "the file has no `reconcile` section: there is nothing to run",
+            )]);
+        };
+        let s3 = &section.s3;
+        let access_key_id = resolve("reconcile.s3.accessKeyId".to_owned(), &s3.access_key_id);
+        let secret_access_key = resolve(
+            "reconcile.s3.secretAccessKey".to_owned(),
+            &s3.secret_access_key,
+        );
+        let headers: Vec<_> = file
+            .telemetry
+            .otlp_headers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, header)| {
+                resolve(
+                    format!("telemetry.otlpHeaders[{index}].value"),
+                    &header.value,
+                )
+                .map(|value| (header.name.clone(), value))
+            })
+            .collect();
+        let treasury = file.budget.treasury_section();
+        // The reconciler sends debits: with no debit on the gateway takes nothing down, and a resend would book what was
+        // never meant to be taken.
+        if !treasury
+            .and_then(|t| t.debit.as_ref())
+            .is_some_and(|d| d.enabled.unwrap_or(true))
+        {
+            errors.push(FileError::rule(
+                "budget.treasury.debit",
+                "`reconcile` needs the debit on: with none the gateway takes nothing down, and a resend would book what was never meant to be taken",
+            ));
+        }
+        let (Some(access_key_id), Some(secret_access_key), Some(treasury)) =
+            (access_key_id, secret_access_key, treasury)
+        else {
+            if treasury.is_none() {
+                errors.push(FileError::rule(
+                    "budget.treasury",
+                    "`reconcile` sends to adam-treasury: set budget.treasury.url",
+                ));
+            }
+            return Err(errors);
+        };
+        let region = s3.region.clone().unwrap_or_else(|| "us-east-1".to_owned());
+        let offset = crate::reconcile::Partition::parse_offset(
+            s3.partition_timezone.as_deref().unwrap_or("UTC"),
+        );
+        let Ok(offset) = offset else {
+            return Err(errors);
+        };
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        Ok(ReconcileRun {
+            lookback_days: section
+                .lookback_days
+                .unwrap_or(crate::reconcile::DEFAULT_LOOKBACK_DAYS),
+            settle_minutes: section
+                .settle_minutes
+                .unwrap_or(crate::reconcile::DEFAULT_SETTLE_MINUTES),
+            intake_window_days: section
+                .intake_window_days
+                .unwrap_or(crate::reconcile::DEFAULT_INTAKE_WINDOW_DAYS),
+            partition: crate::reconcile::Partition {
+                prefix: s3.prefix.clone().unwrap_or_default(),
+                format: s3
+                    .partition_format
+                    .clone()
+                    .unwrap_or_else(|| crate::reconcile::DEFAULT_PARTITION_FORMAT.to_owned()),
+                offset,
+                file_prefix: s3.file_prefix.clone().unwrap_or_default(),
+            },
+            s3: crate::s3::S3Settings {
+                endpoint: s3
+                    .endpoint
+                    .clone()
+                    .unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com")),
+                region,
+                bucket: s3.bucket.clone(),
+                path_style: s3.path_style.unwrap_or(true),
+                access_key_id,
+                secret_access_key,
+                timeout: Duration::from_secs(s3.timeout_secs.unwrap_or(60)),
+            },
+            treasury: TreasurySettings {
+                url: treasury.url.clone(),
+                timeout: treasury.timeout_ms.map_or(
+                    crate::budget_treasury::DEFAULT_TIMEOUT,
+                    Duration::from_millis,
+                ),
+                debit: None,
+                outbox: None,
+            },
+            cache_write_meter: treasury
+                .debit
+                .as_ref()
+                .and_then(|d| d.cache_write_meter)
+                .unwrap_or(false),
+            telemetry: TelemetrySettings {
+                log_format: file.telemetry.log_format.map(|f| match f {
+                    LogFormatSetting::Text => "text".to_owned(),
+                    LogFormatSetting::Json => "json".to_owned(),
+                }),
+                log_filter: file.telemetry.log_filter.clone(),
+                otlp_endpoint: file.telemetry.otlp_endpoint.clone(),
+                otlp_headers: headers,
+            },
+        })
+    }
+
     /// From a loaded file: resolves every secret (all errors together).
     ///
     /// # Errors

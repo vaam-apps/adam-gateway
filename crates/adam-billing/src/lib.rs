@@ -25,8 +25,8 @@ mod treasury;
 pub use error::{BillingError, ErrorClass, rule_of};
 pub use fake::{Call, FakeBilling, TopUpFuture, TopUpHook, TopUpRequest};
 pub use port::{
-    AccountBalance, Allowed, Balance, Billing, Caller, Credit, CreditSource, DayUsage, Lot,
-    LotKind, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp,
+    AccountBalance, Allowed, Balance, Billing, Caller, Credit, CreditSource, DayUsage, EventAnswer,
+    Lot, LotKind, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp,
 };
 pub use treasury::{
     DEFAULT_TIMEOUT, OWNER_HEADER, SUBJECT_HEADER, Settings, Treasury, timeout_from_secs,

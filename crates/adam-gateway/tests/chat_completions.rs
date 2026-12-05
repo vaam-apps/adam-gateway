@@ -86,7 +86,13 @@ async fn the_compact_stream_and_the_usage_facts_equal_those_of_the_responses_ada
     );
     let facts = |e: &adam_gateway::usage::UsageEvent| {
         let mut v = serde_json::to_value(e).unwrap();
-        for k in ["event_id", "duration_ms", "first_token_ms", "trace"] {
+        for k in [
+            "event_id",
+            "occurred_at",
+            "duration_ms",
+            "first_token_ms",
+            "trace",
+        ] {
             v.as_object_mut().unwrap().remove(k);
         }
         v
