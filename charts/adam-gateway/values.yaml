@@ -152,6 +152,9 @@ config:
   # waits in an outbox in the response store's Redis and is sent again from there (ADR-AG-0003): the outbox is on
   # whenever `responses.store.redis` is set, with no Secret or egress of its own. Its keys, all optional:
   #   treasury: { url: ..., debit: { outbox: { parkDays: 7, keyPrefix: "gw:debits:" } } }
+  # `debit.cacheWriteMeter` (default false) sends cache writes as their own meter, `tokens.cache_write`. Keep it off
+  # until adam-treasury's price book carries that meter for every model: a batch with a meter the book lacks is refused
+  # whole. Set it like the other keys: `treasury: { url: ..., debit: { cacheWriteMeter: true } }`.
   # Keep `responses.background.drainOnStop` plus `debit.flushSecs` plus 5 seconds under the pods' termination grace
   # period: the last 5 seconds move what is still queued to the outbox.
   budget:

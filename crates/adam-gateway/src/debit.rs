@@ -6,7 +6,8 @@
 //!   so the debit and the usage record cannot disagree: three raw events at most, `tokens.input` (fresh input, that is
 //!   the prompt less its cached tokens), `tokens.cached` and `tokens.output` (reasoning included), each with the
 //!   dimension `model` (the catalogue id). Cache writes are part of the prompt, priced as input: the collector's formula
-//!   (`tests/collector_formula.rs`). The event ids are the gateway's `event_id` and a meter suffix, so a retry is a
+//!   (`tests/collector_formula.rs`). With `cacheWriteMeter` on they are a fourth meter, `tokens.cache_write`, sent only when
+//!   the call wrote some, and the input is the prompt less the cached and the written tokens. The event ids are the gateway's `event_id` and a meter suffix, so a retry is a
 //!   replay. The payer is `account_id`: the person for a call through the edge and, on the signed-agent path, the person
 //!   whose device signed the prompt, never the agent (ADR-0079). No currency: adam-treasury chooses it (decision of
 //!   2026-12-02).
@@ -44,6 +45,8 @@ use crate::usage::{UsageError, UsageEvent, UsageSink};
 pub const METER_INPUT: &str = "tokens.input";
 /// The meter of cached input tokens in the price book.
 pub const METER_CACHED: &str = "tokens.cached";
+/// The meter of cache-write tokens in the price book. Sent only with `budget.treasury.debit.cacheWriteMeter` on.
+pub const METER_CACHE_WRITE: &str = "tokens.cache_write";
 /// The meter of output tokens (reasoning included) in the price book.
 pub const METER_OUTPUT: &str = "tokens.output";
 /// The one dimension of every meter: the catalogue's model id.
@@ -70,6 +73,10 @@ pub struct DebitSettings {
     pub max_backoff: Duration,
     /// The longest a stop waits for the queue to empty.
     pub flush_timeout: Duration,
+    /// Send cache writes as their own meter, [`METER_CACHE_WRITE`], and leave them out of the input. Off by default:
+    /// adam-treasury refuses a whole batch that holds a meter its price book lacks, so the switch goes on only once the
+    /// book prices the meter. Off, cache writes stay inside `tokens.input`.
+    pub cache_write_meter: bool,
 }
 
 impl Default for DebitSettings {
@@ -80,6 +87,7 @@ impl Default for DebitSettings {
             initial_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(60),
             flush_timeout: Duration::from_secs(20),
+            cache_write_meter: false,
         }
     }
 }
@@ -88,7 +96,7 @@ impl Default for DebitSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Meter {
-    /// The call's `event_id` and the meter's suffix (`:input`, `:cached`, `:output`).
+    /// The call's `event_id` and the meter's suffix (`:input`, `:cached`, `:cache_write`, `:output`).
     pub event_id: String,
     /// The meter's name in the price book.
     pub meter: String,
@@ -116,13 +124,35 @@ pub struct Batch {
 }
 
 impl Batch {
-    /// The batch of one metered call, or `None` when it used nothing.
+    /// The batch of one metered call, or `None` when it used nothing. Cache writes stay inside the input: the batch
+    /// before the cache-write meter.
     #[must_use]
     pub fn of(event: &UsageEvent, occurred_at: DateTime<Utc>) -> Option<Self> {
-        let fresh = event.prompt_tokens.saturating_sub(event.cached_tokens);
+        Self::with_cache_write_meter(event, occurred_at, false)
+    }
+
+    /// The batch of one metered call, or `None` when it used nothing. With `cache_write_meter`, the tokens the provider
+    /// wrote to its cache are their own meter, [`METER_CACHE_WRITE`] (none when there are no writes), and the fresh input
+    /// is the prompt less the cached and the written tokens, never below zero.
+    #[must_use]
+    pub fn with_cache_write_meter(
+        event: &UsageEvent,
+        occurred_at: DateTime<Utc>,
+        cache_write_meter: bool,
+    ) -> Option<Self> {
+        let written = if cache_write_meter {
+            event.cache_write_tokens
+        } else {
+            0
+        };
+        let fresh = event
+            .prompt_tokens
+            .saturating_sub(event.cached_tokens)
+            .saturating_sub(written);
         let meters: Vec<Meter> = [
             (METER_INPUT, "input", fresh),
             (METER_CACHED, "cached", event.cached_tokens),
+            (METER_CACHE_WRITE, "cache_write", written),
             (METER_OUTPUT, "output", event.completion_tokens),
         ]
         .into_iter()
@@ -185,6 +215,7 @@ pub struct DebitQueue {
     pending: Arc<AtomicUsize>,
     telemetry: Telemetry,
     flush_timeout: Duration,
+    cache_write_meter: bool,
     outbox: Option<Outbox>,
     /// Writes to the outbox of full-queue drops still running.
     spills: Arc<Semaphore>,
@@ -244,6 +275,7 @@ impl DebitQueue {
             pending: pending.clone(),
             telemetry: telemetry.clone(),
             flush_timeout: settings.flush_timeout,
+            cache_write_meter: settings.cache_write_meter,
             outbox: outbox.clone(),
             spills: Arc::new(Semaphore::new(SPILLS)),
             stop: stop.clone(),
@@ -313,7 +345,8 @@ impl DebitQueue {
     /// Queue the debit of one metered call. Never waits and never fails the caller: a full queue sends the debit to the
     /// outbox, off the answer's path, or drops it, counts it and logs its id.
     pub fn submit(&self, event: &UsageEvent) {
-        let Some(batch) = Batch::of(event, Utc::now()) else {
+        let Some(batch) = Batch::with_cache_write_meter(event, Utc::now(), self.cache_write_meter)
+        else {
             return;
         };
         self.pending.fetch_add(1, Ordering::SeqCst);
@@ -569,6 +602,86 @@ mod tests {
         let fresh = odd.iter().find(|e| e.meter == METER_INPUT);
         assert!(fresh.is_none(), "no fresh input: {odd:?}");
         assert!(metered(&event(0, 0, 0), Utc::now()).is_empty());
+    }
+
+    fn written(prompt: u64, cached: u64, writes: u64, completion: u64) -> UsageEvent {
+        UsageEvent {
+            cache_write_tokens: writes,
+            ..event(prompt, cached, completion)
+        }
+    }
+
+    fn shown(batch: &Batch) -> Vec<(&str, &str, i64)> {
+        batch
+            .meters
+            .iter()
+            .map(|m| (m.event_id.as_str(), m.meter.as_str(), m.quantity))
+            .collect()
+    }
+
+    #[test]
+    fn with_the_switch_off_cache_writes_stay_inside_the_input() {
+        let call = written(1000, 400, 150, 64);
+        let off = Batch::of(&call, Utc::now()).unwrap();
+        assert_eq!(
+            shown(&off),
+            [
+                ("e1:input", "tokens.input", 600),
+                ("e1:cached", "tokens.cached", 400),
+                ("e1:output", "tokens.output", 64)
+            ]
+        );
+        let explicit = Batch::with_cache_write_meter(&call, off.occurred_at, false).unwrap();
+        assert_eq!(off, explicit);
+        assert!(!DebitSettings::default().cache_write_meter);
+    }
+
+    #[test]
+    fn with_the_switch_on_cache_writes_are_their_own_meter_and_leave_the_input() {
+        let batch =
+            Batch::with_cache_write_meter(&written(1000, 400, 150, 64), Utc::now(), true).unwrap();
+        assert_eq!(
+            shown(&batch),
+            [
+                ("e1:input", "tokens.input", 450),
+                ("e1:cached", "tokens.cached", 400),
+                ("e1:cache_write", "tokens.cache_write", 150),
+                ("e1:output", "tokens.output", 64)
+            ]
+        );
+        let usage = batch.usage();
+        assert!(
+            usage
+                .iter()
+                .all(|e| e.dimensions == [("model".to_owned(), "m".to_owned())])
+        );
+    }
+
+    #[test]
+    fn with_the_switch_on_and_no_writes_there_is_no_cache_write_tuple() {
+        let batch =
+            Batch::with_cache_write_meter(&written(1000, 400, 0, 64), Utc::now(), true).unwrap();
+        assert!(
+            batch.meters.iter().all(|m| m.meter != METER_CACHE_WRITE),
+            "{batch:?}"
+        );
+        assert_eq!(batch.meters.len(), 3);
+    }
+
+    #[test]
+    fn with_the_switch_on_the_input_is_never_below_zero() {
+        let batch =
+            Batch::with_cache_write_meter(&written(100, 80, 50, 0), Utc::now(), true).unwrap();
+        assert!(
+            batch.meters.iter().all(|m| m.meter != METER_INPUT),
+            "{batch:?}"
+        );
+        let only =
+            Batch::with_cache_write_meter(&written(100, 0, 100, 0), Utc::now(), true).unwrap();
+        assert_eq!(
+            shown(&only),
+            [("e1:cache_write", "tokens.cache_write", 100)]
+        );
     }
 
     #[test]

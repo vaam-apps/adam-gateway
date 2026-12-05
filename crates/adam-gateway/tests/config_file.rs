@@ -415,6 +415,22 @@ fn the_debit_is_on_with_its_section_has_defaults_and_a_switch() {
 }
 
 #[test]
+fn the_cache_write_meter_is_off_by_default_and_a_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    assert!(
+        base.contains("cacheWriteMeter: false"),
+        "the example names the switch"
+    );
+    let off = load(&base).unwrap().treasury.unwrap().debit.unwrap();
+    assert!(!off.cache_write_meter);
+    let absent = load(&base.replace("      cacheWriteMeter: false\n", "")).unwrap();
+    assert!(!absent.treasury.unwrap().debit.unwrap().cache_write_meter);
+    let on = load(&base.replace("cacheWriteMeter: false", "cacheWriteMeter: true")).unwrap();
+    assert!(on.treasury.unwrap().debit.unwrap().cache_write_meter);
+}
+
+#[test]
 fn the_debit_is_checked_key_by_key() {
     let dir = tempfile::tempdir().unwrap();
     let base = example(dir.path());
