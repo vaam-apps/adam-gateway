@@ -589,6 +589,8 @@ async fn subcommand(config: &Config, command: &str, args: &[String]) -> std::pro
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    // Before any connection: the Redis client's TLS config needs a process default (crypto.rs).
+    adam_gateway::crypto::install_default_provider();
     let invocation = match Invocation::from_env() {
         Ok(invocation) => invocation,
         Err(error) => {

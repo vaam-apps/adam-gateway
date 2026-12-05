@@ -40,6 +40,7 @@ pub mod compaction;
 pub mod completions;
 pub mod config;
 pub mod context;
+pub mod crypto;
 pub mod debit;
 pub mod debit_outbox;
 pub mod error;
@@ -73,6 +74,7 @@ pub mod store;
 pub mod telemetry;
 pub mod testkit;
 pub mod tokens;
+pub mod upstream_failure;
 pub mod usage;
 pub mod wire;
 
