@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.10.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.10.0...adam-gateway-v4.10.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **reconcile:** send the reconciler's own idempotency key, per run, so a stored answer never reads as a missed debit (backport to 4.x) ([#93](https://github.com/vaam-apps/adam-gateway/issues/93)) ([0f12c29](https://github.com/vaam-apps/adam-gateway/commit/0f12c29b59640cf579a9e6c1b9d2c4ca4c54a5c6))
+
 ## [4.10.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.9.1...adam-gateway-v4.10.0) (2026-12-05)
 
 
