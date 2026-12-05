@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.8.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.7.0...adam-gateway-v4.8.0) (2026-12-05)
+
+
+### Features
+
+* **budget:** backport the in-flight cap and the debit outbox to 4.x ([#66](https://github.com/vaam-apps/adam-gateway/issues/66)) ([5406463](https://github.com/vaam-apps/adam-gateway/commit/5406463d3adc90c620a32bf92c740cc1a7c05b32))
+
 ## [4.7.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.6.0...adam-gateway-v4.7.0) (2026-12-05)
 
 
