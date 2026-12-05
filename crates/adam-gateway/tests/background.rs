@@ -628,6 +628,7 @@ async fn a_task_that_stopped_beating_reads_as_failed_and_is_written_so() {
         instructions: None,
         model: "m-json".to_owned(),
         provider: "stub".to_owned(),
+        provider_model: None,
         background: true,
         previous: None,
     };

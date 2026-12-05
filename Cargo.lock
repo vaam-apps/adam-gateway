@@ -65,6 +65,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webpki-roots 1.0.12",
+ "xxhash-rust",
 ]
 
 [[package]]

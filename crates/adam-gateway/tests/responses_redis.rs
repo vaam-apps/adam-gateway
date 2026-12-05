@@ -57,6 +57,7 @@ fn record(id: &str) -> StoredResponse {
         instructions: Some("be brief".to_owned()),
         model: "m".to_owned(),
         provider: "p".to_owned(),
+        provider_model: None,
         background: false,
         previous: None,
     }
