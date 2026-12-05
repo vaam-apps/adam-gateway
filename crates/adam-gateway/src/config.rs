@@ -155,7 +155,7 @@ pub struct ReconcileS3Section {
     pub bucket: String,
     /// The key prefix before the partition: the exporter's `s3_base_prefix` and `s3_prefix` joined with `/` (default none).
     pub prefix: Option<String>,
-    /// The exporter's `s3_partition_format`, strftime (default `year=%Y/month=%m/day=%d/hour=%H/minute=%M`). Its leading
+    /// The exporter's `s3_partition_format`, strftime (default `year=%Y/month=%m/day=%d/hour=%H`). Its leading
     /// directories that name a date are what the reconciler lists by.
     pub partition_format: Option<String>,
     /// The exporter's `s3_partition_timezone`: `UTC` (default) or a fixed offset such as `+01:00`. Set the collector's to

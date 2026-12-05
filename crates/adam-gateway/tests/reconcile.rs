@@ -381,7 +381,7 @@ impl World {
         .unwrap();
         let billing = Treasury::new(Settings::new(self.treasury_url.clone())).unwrap();
         let partition = Partition {
-            prefix: "usage".into(),
+            prefix: "llm-usage".into(),
             format: DEFAULT_PARTITION_FORMAT.into(),
             offset: Partition::parse_offset("UTC").unwrap(),
             file_prefix: String::new(),
@@ -419,9 +419,9 @@ impl World {
     }
 }
 
-const DAY4: &str = "usage/year=2026/month=12/day=04/hour=10/minute=00/logs_100000001.json.gz";
-const DAY5: &str = "usage/year=2026/month=12/day=05/hour=09/minute=30/logs_100000002.json.gz";
-const DAY5B: &str = "usage/year=2026/month=12/day=05/hour=11/minute=00/logs_100000003.json.gz";
+const DAY4: &str = "llm-usage/year=2026/month=12/day=04/hour=10/logs_100000001.json.gz";
+const DAY5: &str = "llm-usage/year=2026/month=12/day=05/hour=09/logs_100000002.json.gz";
+const DAY5B: &str = "llm-usage/year=2026/month=12/day=05/hour=11/logs_100000003.json.gz";
 
 /// An archive with one of each kind of record, and a treasury that already has `known`.
 async fn archive(w: &World) {
@@ -483,7 +483,7 @@ async fn archive(w: &World) {
     .await;
     // The same partition, another signal: never read (it is not even gzip).
     w.put(
-        "usage/year=2026/month=12/day=05/hour=09/minute=30/metrics_100000009.json.gz",
+        "llm-usage/year=2026/month=12/day=05/hour=09/metrics_100000009.json.gz",
         b"not a logs object".to_vec(),
     )
     .await;
@@ -504,7 +504,8 @@ async fn it_resends_each_call_and_reports_replayed_accepted_and_refused() {
         let first = events[0]["eventId"].as_str().unwrap();
         assert_eq!(
             key.as_deref(),
-            Some(format!("adam-gateway:record-usage:{first}").as_str())
+            Some(format!("adam-gateway:reconcile:2026-12-05:{first}").as_str()),
+            "the reconciler's own key, with the run's UTC date (ADR-AG-0008), never the live debit's"
         );
         let call = first.split(':').next().unwrap().to_owned();
         for event in events {
@@ -881,8 +882,8 @@ async fn cli(w: &World, lookback: u64, args: &[&str]) -> Cli {
 
 fn day_key(time: DateTime<Utc>) -> String {
     format!(
-        "usage/{}/logs_100000042.json.gz",
-        time.format("year=%Y/month=%m/day=%d/hour=%H/minute=%M")
+        "llm-usage/{}/logs_100000042.json.gz",
+        time.format("year=%Y/month=%m/day=%d/hour=%H")
     )
 }
 
@@ -937,8 +938,8 @@ async fn the_subcommand_exits_zero_when_clean_and_one_on_a_refusal_and_names_the
     value["observedTimeUnixNano"] = json!(when.timestamp_nanos_opt().unwrap().to_string());
     w.put(
         &format!(
-            "usage/{}/logs_100000043.json.gz",
-            when.format("year=%Y/month=%m/day=%d/hour=%H/minute=%M")
+            "llm-usage/{}/logs_100000043.json.gz",
+            when.format("year=%Y/month=%m/day=%d/hour=%H")
         ),
         object(vec![value]),
     )
