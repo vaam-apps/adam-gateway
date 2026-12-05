@@ -82,6 +82,20 @@ adam-treasury runs in its headers mode (`auth.mode: headers`, adam-treasury ADR 
 - **How long.** One timeout bounds the check: `budget.treasury.timeoutMs`, default 2000, from 100 to 10000. Nothing is retried.
 - **No cache.** Every call asks again, so a refusal holds from the next call.
 
+**Calls in flight.** The check answers before the call's cost is known, and the debit lands after the call, so every call a person starts before their first debit lands sees the same balance. `budget.maxInFlight` (default 4, from 1 to 1000; ADR-AG-0004) caps how many metered calls one person has open at once. It is checked after the rate limit and before `getAllowed`:
+
+| The person's calls in flight | The call |
+|---|---|
+| Fewer than `maxInFlight` | Takes a slot and goes on to the balance check |
+| `maxInFlight` | `429`, `error.code` `too_many_in_flight`, `Retry-After: 1`; adam-treasury and the provider are not asked |
+| The count cannot be read | `503`, `error.code` `rate_limit_unavailable` (fail closed, as the rate limits) |
+
+- **What counts.** Every metered call: a Responses create (streamed, whole, compact, or `background: true` until its task ends), a Messages or Chat Completions call, and each `response.create` of the WebSocket mode. The model list, an input token count, and a read or cancel of a stored response take no slot.
+- **When a slot is free.** When the call's usage event, and with it the debit, has gone to the debit queue. A call that ends with no debit frees its slot when it ends: a refused balance, a provider error, a cut stream, a caller that left, a cancelled or stopped background response.
+- **Where it is counted.** In the Redis of the rate limits (`limits.redis`), one sorted set per person, `<keyPrefix>inflight:{<account>}`, each call a member with a 60-second lease that the call renews while it runs. A replica that dies leaks its slots for at most one lease.
+- **When it is off.** With `mode: off`, and without `limits`: then there is no Redis to count in, and the process warns at start. A file that sets `maxInFlight` without `limits` does not load. To cap calls in flight with no rate limit, give `limits` its `redis` alone.
+- **What it does not bound.** One long call can still cost more than the balance. The cap bounds the overdraft to the cost of `maxInFlight` calls.
+
 The section was called `budget.openbilling` before the service was renamed adam-treasury. The gateway still reads that key when `budget.treasury` is absent, and refuses a file that sets both. Without `budget.treasury`, `enforce` has no source and every metered call is a `503`. The process warns at start. `off` loads only with `identity.mode: open`.
 
 A deployment adds, in its own configuration repository:
@@ -92,7 +106,7 @@ A deployment adds, in its own configuration repository:
 
 ## The debit
 
-With `budget.treasury.debit` the gateway takes the balance down: after each metered answer it hands adam-treasury the call's tokens (`recordRawUsage`), once, off the answer's path, retried while adam-treasury is down. ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy and the metrics: [DEBIT.md](DEBIT.md).
+With `budget.treasury.debit` the gateway takes the balance down: after each metered answer it hands adam-treasury the call's tokens (`recordRawUsage`), once, off the answer's path, retried while adam-treasury is down. A debit dropped, refused or caught by a stop waits in an outbox in the response store's Redis and is sent again from there (ADR-AG-0003). ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy, the outbox and the metrics: [DEBIT.md](DEBIT.md).
 
 ## One model, several providers
 
@@ -115,7 +129,7 @@ Listing the models and counting input tokens pick nothing: a count goes to the m
 
 ## Rate limits
 
-`limits` caps each model's calls per window, per person and in total, counted in Redis. **Absent, the gateway limits nothing.** Over a limit: `429` with `Retry-After`; counters unreadable: `503`. Details: rate limits.
+`limits` caps each model's calls per window, per person and in total, counted in Redis. **Absent, the gateway limits nothing.** Over a limit: `429` with `Retry-After`; counters unreadable: `503`. The same Redis counts each person's calls in flight (`budget.maxInFlight`, in "The balance check"), so without `limits` that cap is off too. A section with only `redis` limits no model and counts the cap alone. Details: rate limits.
 
 ## Input token counts
 

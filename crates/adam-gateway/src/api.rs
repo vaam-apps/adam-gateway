@@ -1,7 +1,7 @@
 //! The HTTP surface: the probes and two front doors, each under its own prefix ([`Surfaces`]): the OpenAI-compatible one
 //! (the model list, `POST {openai}/responses` and the legacy `POST {openai}/chat/completions`, default `/openai/v1`) and Anthropic's Messages (`messages.rs`, default
 //! `/anthropic/v1`), which shares [`forward`] with the Responses front door. Every call goes: caller (identity
-//! port) -> model (catalogue) -> provider (port) -> balance (budget gate) -> provider call -> answer
+//! port) -> model (catalogue) -> provider (port) -> rate limit -> calls in flight -> balance (budget gate) -> provider call -> answer
 //! forwarded **as it arrives**, whatever transport (SSE or WebSocket) the provider spoke (SSE as the provider wrote it, or the compact stream when the caller asks
 //! for `application/cbor-seq`) -> usage event after.
 
@@ -59,6 +59,8 @@ pub struct Gateway {
     pub signed_agents: Option<Arc<crate::signed_agents::SignedAgents>>,
     /// The rate limit of each model (`limits`), when the file turns it on.
     pub limits: Option<crate::limits::ModelLimits>,
+    /// The cap on each person's metered calls in flight (`budget.maxInFlight`, ADR-AG-0004), when it is on.
+    pub in_flight: Option<crate::in_flight::InFlight>,
     /// Where the Responses API's state lives (`responses.store`), when the file names one. Without it, retrieve, delete and
     /// input items answer 501 and a create keeps nothing (ADR-AG-0001).
     pub responses: Option<Arc<dyn crate::store::ResponseStore>>,
@@ -345,7 +347,8 @@ impl From<Value> for Built {
     }
 }
 
-/// A call that passed the front steps (caller, model, effort, provider, limits, balance) and is not yet sent.
+/// A call that passed the front steps (caller, model, effort, provider, limits, calls in flight, balance) and is not yet
+/// sent.
 pub(crate) struct Admitted {
     caller: Caller,
     /// The Responses request, its `model` still the caller's.
@@ -354,6 +357,9 @@ pub(crate) struct Admitted {
     provider: Arc<dyn ModelProvider>,
     /// What the response store keeps of the answer, when the create is stored (ADR-AG-0001).
     keep: Option<crate::responses::Keep>,
+    /// The call's slot of the in-flight cap (ADR-AG-0004): it goes to the call's [`Recorder`], and dropping the call
+    /// anywhere before gives it back.
+    slot: Option<crate::in_flight::Slot>,
 }
 
 /// The steps every front door shares (ADR-0058): caller, model, effort, provider, balance, the provider call, and
@@ -544,6 +550,12 @@ pub(crate) async fn admit(
     if let Some(limits) = &gateway.limits {
         limits.admit(&caller, &entry.id).await?;
     }
+    // ADR-AG-0004: after the rate limit and before the balance, so a call over the cap costs neither. A refusal of the
+    // balance drops the slot, which gives it back.
+    let slot = match &gateway.in_flight {
+        Some(cap) => Some(cap.admit(&caller).await?),
+        None => None,
+    };
     gateway.budget.admit(&caller).await?;
 
     Ok(Admitted {
@@ -552,6 +564,7 @@ pub(crate) async fn admit(
         entry,
         provider,
         keep,
+        slot,
     })
 }
 
@@ -590,6 +603,7 @@ pub(crate) async fn dispatch(
         entry,
         provider,
         keep,
+        slot,
     } = admitted;
     let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
@@ -641,6 +655,7 @@ pub(crate) async fn dispatch(
         operation,
         status: upstream.status,
         obs: std::mem::take(obs),
+        slot,
     };
     let answer = match upstream.body {
         UpstreamBody::Full(body) => {
@@ -876,13 +891,17 @@ struct Recorder {
     operation: &'static str,
     status: u16,
     obs: CallObs,
+    /// The call's slot of the in-flight cap (ADR-AG-0004), given back once the debit is queued, or when the call ends
+    /// without one.
+    slot: Option<crate::in_flight::Slot>,
 }
 
 impl Recorder {
     /// End the call. A 2xx answer with a usage count: hand the facts to the sink from a task of its
     /// own, so a slow sink never delays the caller. The gateway prices nothing. A 2xx answer without a
     /// count: nothing can be priced, and that is a metric and a warning, never a silent zero. A
-    /// provider's error is not metered.
+    /// provider's error is not metered. The call's slot of the in-flight cap goes back after the usage event, and so the
+    /// debit, has gone to the sink; with no event, at the end of this.
     fn finish(self, meta: ResponseMeta, error_type: Option<String>) {
         let Self {
             gateway,
@@ -892,6 +911,7 @@ impl Recorder {
             operation,
             status,
             obs,
+            slot,
         } = self;
         let trace = obs.trace_ids();
         if (200..300).contains(&status) {
@@ -922,7 +942,7 @@ impl Recorder {
                         first_token_ms,
                         trace,
                     };
-                    spawn_record(&gateway, event);
+                    spawn_record(&gateway, event, slot);
                 }
             }
         }
@@ -934,7 +954,9 @@ impl Recorder {
     }
 }
 
-fn spawn_record(gateway: &Arc<Gateway>, event: UsageEvent) {
+/// Hand `event` to the usage sink from a task of its own. `slot` is held until the sink has taken it: the debiting sink puts
+/// the debit on its queue first, so the in-flight cap counts the call until its debit is queued (ADR-AG-0004).
+fn spawn_record(gateway: &Arc<Gateway>, event: UsageEvent, slot: Option<crate::in_flight::Slot>) {
     let sink = Arc::clone(&gateway.usage);
     let telemetry = gateway.telemetry.clone();
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -947,6 +969,7 @@ fn spawn_record(gateway: &Arc<Gateway>, event: UsageEvent) {
             telemetry.usage_sink_failure();
             tracing::error!(event_id = %id, "a usage event was not kept");
         }
+        drop(slot);
     });
 }
 

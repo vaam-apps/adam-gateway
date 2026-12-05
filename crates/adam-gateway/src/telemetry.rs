@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use opentelemetry::metrics::{Counter, Histogram, Meter, MeterProvider as _, UpDownCounter};
+use opentelemetry::metrics::{Counter, Gauge, Histogram, Meter, MeterProvider as _, UpDownCounter};
 use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator as _};
 use opentelemetry::trace::{
     SpanKind, Status, TraceContextExt as _, Tracer as _, TracerProvider as _,
@@ -207,6 +207,7 @@ struct Instruments {
     debit_total: Counter<u64>,
     debit_retries: Counter<u64>,
     debit_pending: UpDownCounter<i64>,
+    debit_outbox: Gauge<u64>,
     // The Responses WebSocket mode's own (ADR-AG-0002).
     websocket_opened: Counter<u64>,
     websocket_closed: Counter<u64>,
@@ -371,7 +372,7 @@ impl Telemetry {
                 .build(),
             debit_total: m
                 .u64_counter("llm_debit_total")
-                .with_description("Debits of metered calls toward adam-treasury, by outcome: recorded, replayed, refused (not sent again) or dropped (queue full).")
+                .with_description("Debits of metered calls toward adam-treasury, by outcome: recorded, replayed, refused (each refusal), spilled (written to the outbox), expired (given up after parkDays in the outbox) or dropped (given up without the outbox).")
                 .build(),
             debit_retries: m
                 .u64_counter("llm_debit_retries_total")
@@ -380,6 +381,10 @@ impl Telemetry {
             debit_pending: m
                 .i64_up_down_counter("llm_debit_pending")
                 .with_description("Debits queued or being sent.")
+                .build(),
+            debit_outbox: m
+                .u64_gauge("llm_debit_outbox")
+                .with_description("Debits waiting in the outbox, by reason (dropped, refused, stopped). Every replica reports the same numbers.")
                 .build(),
             websocket_opened: m
                 .u64_counter("llm_websocket_opened_total")
@@ -477,7 +482,7 @@ impl Telemetry {
         self.0.i.usage_sink_failures.add(1, &[]);
     }
 
-    /// A debit ended, as `outcome`: `recorded`, `replayed`, `refused` or `dropped`.
+    /// A debit's outcome: `recorded`, `replayed`, `refused`, `spilled`, `expired` or `dropped`.
     pub fn debit_outcome(&self, outcome: &'static str) {
         self.0
             .i
@@ -493,6 +498,14 @@ impl Telemetry {
     /// The queue of debits grew (`1`) or shrank (`-1`).
     pub fn debit_pending(&self, delta: i64) {
         self.0.i.debit_pending.add(delta, &[]);
+    }
+
+    /// How many debits wait in the outbox for `reason` (`dropped`, `refused`, `stopped`).
+    pub fn debit_outbox(&self, reason: &'static str, waiting: u64) {
+        self.0
+            .i
+            .debit_outbox
+            .record(waiting, &[KeyValue::new("reason", reason)]);
     }
 
     /// The response store failed an `operation` (`put`, `get`, `delete`): a write is a warning and this count, never a
