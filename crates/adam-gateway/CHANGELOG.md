@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.3.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v5.2.0...adam-gateway-v5.3.0) (2026-12-05)
+
+
+### Features
+
+* **debit:** a cache-write meter behind budget.treasury.debit.cacheWriteMeter ([#72](https://github.com/vaam-apps/adam-gateway/issues/72)) ([66169e7](https://github.com/vaam-apps/adam-gateway/commit/66169e7489329109de3912add3111b33e1c0a4cd))
+
+
+### Bug Fixes
+
+* **license:** license the repository under Apache-2.0 ([#76](https://github.com/vaam-apps/adam-gateway/issues/76)) ([e02723a](https://github.com/vaam-apps/adam-gateway/commit/e02723aaff6e59d95ff61bd27f3ba3e30215b967))
+
 ## [5.2.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v5.1.0...adam-gateway-v5.2.0) (2026-12-05)
 
 
