@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.5.2](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.5.1...adam-gateway-v4.5.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **responses:** an emulated previous_response_id carries the whole chain ([#47](https://github.com/vaam-apps/adam-gateway/issues/47)) ([bfd033d](https://github.com/vaam-apps/adam-gateway/commit/bfd033d2061acc8d66ef2e4084d9bcc1713c5bba))
+
 ## [4.5.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.5.0...adam-gateway-v4.5.1) (2026-12-04)
 
 
