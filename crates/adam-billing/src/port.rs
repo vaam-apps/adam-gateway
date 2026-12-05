@@ -219,13 +219,26 @@ pub struct MeteredUsage {
     pub occurred_at: DateTime<Utc>,
 }
 
+/// What adam-treasury answered for one event of a batch: its `eventId` and the word of its answer (`accepted` or
+/// `replayed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventAnswer {
+    /// The event's id, as it was sent.
+    pub event_id: String,
+    /// The answer's word, as adam-treasury wrote it.
+    pub answer: String,
+}
+
 /// What adam-treasury did with a batch of [`MeteredUsage`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recorded {
     /// Events taken in now.
     pub accepted: u32,
     /// Events it had taken in before (a retry).
     pub replayed: u32,
+    /// Its answer for each event, when it gives them (the debit ignores them; the reconciler, ADR-AG-0008, reads them).
+    /// Empty when adam-treasury sent none: the two counts are then all there is.
+    pub answers: Vec<EventAnswer>,
 }
 
 /// What the Another services ask of adam-treasury.

@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use async_trait::async_trait;
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::Mutex;
@@ -30,6 +31,10 @@ pub struct UsageEvent {
     pub message_id: Option<String>,
     /// The gateway's own id for the call: the key a consumer makes the event once-only by.
     pub event_id: String,
+    /// When the call was metered: the `occurredAt` of its debit (ADR-AG-0008). The debit takes it from here, so the usage
+    /// record and the debit cannot disagree, and the reconciler sends the same instant again. Without it the record has
+    /// only the log's own timestamp, which is taken later and is not the debit's.
+    pub occurred_at: DateTime<Utc>,
     /// The front door the caller used: `responses` (`/v1/responses`), `messages` (`/anthropic/v1/messages`) or
     /// `chat_completions_legacy` (the legacy `/openai/v1/chat/completions`). The provider call behind each is the same,
     /// so it changes no count.
@@ -145,6 +150,9 @@ impl OtelLogSink {
     }
 }
 
+/// The attribute that carries the debit's `occurredAt` (ADR-AG-0008). Records written before it existed lack it.
+pub const OCCURRED_AT_ATTRIBUTE: &str = "occurred_at";
+
 /// The event name of the record.
 pub const USAGE_EVENT_NAME: &str = "another.llm_gateway.usage";
 
@@ -166,6 +174,14 @@ impl UsageSink for OtelLogSink {
             ("account_id".into(), event.account_id.into()),
             ("model".into(), event.model.clone().into()),
             ("event_id".into(), event.event_id.into()),
+            // ADR-AG-0008: the debit's `occurredAt`, to the nanosecond, so the reconciler sends the very same instant.
+            (
+                OCCURRED_AT_ATTRIBUTE.into(),
+                event
+                    .occurred_at
+                    .to_rfc3339_opts(SecondsFormat::Nanos, true)
+                    .into(),
+            ),
             ("operation".into(), event.operation.into()),
             ("provider".into(), event.provider.into()),
             ("duration_ms".into(), int(event.duration_ms)),
@@ -226,6 +242,7 @@ mod tests {
             thread_id: None,
             message_id: None,
             event_id: "e".into(),
+            occurred_at: Utc::now(),
             operation: "responses",
             provider: "p".into(),
             duration_ms: 1,

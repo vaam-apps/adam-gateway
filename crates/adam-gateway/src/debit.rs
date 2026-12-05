@@ -92,6 +92,42 @@ impl Default for DebitSettings {
     }
 }
 
+/// What a debit is made from: the facts of one metered call. The usage record carries exactly these (and more), so the
+/// live debit takes them from a [`UsageEvent`] and the reconciler (ADR-AG-0008) from the record it reads back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call<'a> {
+    /// The call's `event_id`.
+    pub event_id: &'a str,
+    /// The account that pays.
+    pub account_id: &'a str,
+    /// The catalogue's model id.
+    pub model: &'a str,
+    /// Input tokens, cached and written ones included.
+    pub prompt_tokens: u64,
+    /// Output tokens, reasoning included.
+    pub completion_tokens: u64,
+    /// Input tokens served from the provider's cache.
+    pub cached_tokens: u64,
+    /// Input tokens the provider wrote to its cache.
+    pub cache_write_tokens: u64,
+}
+
+impl UsageEvent {
+    /// The facts a debit is made from.
+    #[must_use]
+    pub fn call(&self) -> Call<'_> {
+        Call {
+            event_id: &self.event_id,
+            account_id: &self.account_id,
+            model: &self.model,
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+            cached_tokens: self.cached_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+        }
+    }
+}
+
 /// One meter of a [`Batch`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,34 +176,46 @@ impl Batch {
         occurred_at: DateTime<Utc>,
         cache_write_meter: bool,
     ) -> Option<Self> {
+        Self::for_call(&event.call(), occurred_at, cache_write_meter)
+    }
+
+    /// The batch of one metered call, from its [`Call`]. The one place a call becomes a batch: the live debit
+    /// ([`DebitQueue::submit`]) and the reconciler (`crate::reconcile`, ADR-AG-0008) both build theirs here, so the two
+    /// cannot drift in the meters, the event ids or the quantities.
+    #[must_use]
+    pub fn for_call(
+        call: &Call<'_>,
+        occurred_at: DateTime<Utc>,
+        cache_write_meter: bool,
+    ) -> Option<Self> {
         let written = if cache_write_meter {
-            event.cache_write_tokens
+            call.cache_write_tokens
         } else {
             0
         };
-        let fresh = event
+        let fresh = call
             .prompt_tokens
-            .saturating_sub(event.cached_tokens)
+            .saturating_sub(call.cached_tokens)
             .saturating_sub(written);
         let meters: Vec<Meter> = [
             (METER_INPUT, "input", fresh),
-            (METER_CACHED, "cached", event.cached_tokens),
+            (METER_CACHED, "cached", call.cached_tokens),
             (METER_CACHE_WRITE, "cache_write", written),
-            (METER_OUTPUT, "output", event.completion_tokens),
+            (METER_OUTPUT, "output", call.completion_tokens),
         ]
         .into_iter()
         .filter(|(_, _, quantity)| *quantity > 0)
         .map(|(meter, suffix, quantity)| Meter {
-            event_id: format!("{}:{suffix}", event.event_id),
+            event_id: format!("{}:{suffix}", call.event_id),
             meter: meter.to_owned(),
             quantity: i64::try_from(quantity).unwrap_or(i64::MAX),
         })
         .collect();
         (!meters.is_empty()).then(|| Self {
-            event_id: event.event_id.clone(),
-            owner: event.account_id.clone(),
-            member: event.account_id.clone(),
-            model: event.model.clone(),
+            event_id: call.event_id.to_owned(),
+            owner: call.account_id.to_owned(),
+            member: call.account_id.to_owned(),
+            model: call.model.to_owned(),
             occurred_at,
             meters,
         })
@@ -345,7 +393,9 @@ impl DebitQueue {
     /// Queue the debit of one metered call. Never waits and never fails the caller: a full queue sends the debit to the
     /// outbox, off the answer's path, or drops it, counts it and logs its id.
     pub fn submit(&self, event: &UsageEvent) {
-        let Some(batch) = Batch::with_cache_write_meter(event, Utc::now(), self.cache_write_meter)
+        // `occurredAt` is the record's own (ADR-AG-0008): the reconciler sends the same instant again.
+        let Some(batch) =
+            Batch::with_cache_write_meter(event, event.occurred_at, self.cache_write_meter)
         else {
             return;
         };
@@ -558,6 +608,7 @@ mod tests {
             thread_id: None,
             message_id: None,
             event_id: "e1".into(),
+            occurred_at: Utc::now(),
             operation: "responses",
             provider: "p".into(),
             duration_ms: 1,

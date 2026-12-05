@@ -956,6 +956,8 @@ impl Recorder {
                         thread_id: caller.thread_id,
                         message_id: caller.message_id,
                         event_id,
+                        // The debit's `occurredAt` (ADR-AG-0008): taken once, here, where the call is metered.
+                        occurred_at: chrono::Utc::now(),
                         operation,
                         prompt_tokens: usage.input_tokens,
                         completion_tokens: usage.output_tokens,

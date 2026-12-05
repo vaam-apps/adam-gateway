@@ -108,6 +108,8 @@ A deployment adds, in its own configuration repository:
 
 With `budget.treasury.debit` the gateway takes the balance down: after each metered answer it hands adam-treasury the call's tokens (`recordRawUsage`), once, off the answer's path, retried while adam-treasury is down. A debit dropped, refused or caught by a stop waits in an outbox in the response store's Redis and is sent again from there (ADR-AG-0003). ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy, the outbox and the metrics: [DEBIT.md](DEBIT.md).
 
+`adam-gateway --config FILE reconcile` (ADR-AG-0008) is a daily job, run from the gateway's own image, that finds the debits the live path lost: it reads the collector's S3 archive of usage records (read-only), resends each call's debit for the window `reconcile.lookbackDays` (default 3) back to `reconcile.settleMinutes` (default 120) ago, and logs the `event_id` of each event adam-treasury had not recorded. `reconcile.intakeWindowDays` (default 7) is adam-treasury's own intake window: the job refuses to start when the look-back is at or above it. It counts `llm_reconcile_total{outcome}` (`replayed`, `accepted`, `refused`) and exits `0` when nothing failed, `1` when a batch was refused or not answered or a read of S3 failed, `78` when its settings are refused. It touches no Redis and needs no provider key. A usage record carries the debit's `occurred_at`, so the job sends the same instant again; a record from before that attribute falls back to the log record's time (see [DEBIT.md](DEBIT.md#the-reconciler) for that limit, the settings, the archive's layout and a CronJob).
+
 ## One model, several providers
 
 A model can name `upstreams` instead of `provider` and `providerModel`: a list of a provider, its name for a model and a `weight` in percent, summing to 100. One provider can serve several of its models, for example two models on Bedrock and one on Vertex AI. A second account or region is another provider. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.
@@ -187,7 +189,7 @@ shared crate exports `http_requests_total`, `http_request_duration_seconds`, `rp
 
 GenAI follows `open-telemetry/semantic-conventions-genai` v0.1.0 (*verified 2026-11-30*): a `CLIENT` inference span per provider
 call, the metrics `gen_ai.client.inference.*` and `gen_ai.server.*`. The gateway's own are `llm_usage_missing_total`,
-`llm_usage_sink_failures_total`, `llm_response_store_failures_total` (by `operation`), `llm_response_upstream_delete_failures_total`, `llm_budget_decisions_total`, `llm_rate_limited_total` (by `model` and `scope`), `llm_streams_active`, `llm_flush_delay_seconds` and
+`llm_usage_sink_failures_total`, `llm_response_store_failures_total` (by `operation`), `llm_response_upstream_delete_failures_total`, `llm_budget_decisions_total`, `llm_reconcile_total` (by `outcome`, from the reconciler job), `llm_rate_limited_total` (by `model` and `scope`), `llm_streams_active`, `llm_flush_delay_seconds` and
 `llm_flush_late_total`, `llm_upstream_fallbacks_total`, `llm_upstream_pick_total` (by `model`, `provider` and `reason`). **The gateway exports no prompt, completion, instruction, reasoning or key.** No metric label names an
 account. `traceparent` goes to the provider.
 
@@ -214,6 +216,7 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 `tests/responses_redis.rs` (the Redis store: TTLs, isolation, `purge-account`, the event log; needs `ANOTHER_TEST_REDIS_URL`),
 `tests/background.rs` (background create, retrieve, follow, cancel, capacity, metering, ownership),
 `tests/adapter_matrix.rs` (the matrix and its generated page),
+`tests/reconcile.rs` (the reconciler against a fake S3 and a fake adam-treasury that answers `replayed`, `accepted` and `refused`: the window, the unmetered and duplicate records, the cache-write switch, parity with the live debit, a failed read, the subcommand's exit codes),
 `tests/telemetry.rs`, `tests/collector_formula.rs`, `tests/config_file.rs`, `tests/key_in_logs.rs`. The tests named
 `slice_N_*` stay ignored until their slice lands. None reaches the network.
 
