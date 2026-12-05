@@ -42,6 +42,9 @@ pub enum UpstreamWire {
     AnthropicMessages,
     /// Gemini's native `streamGenerateContent`, translated from and to Responses.
     GeminiGenerateContent,
+    /// Anthropic's Messages on Amazon Bedrock (`POST {baseUrl}/model/{modelId}/invoke-with-response-stream`, AWS's
+    /// event-stream framing), translated from and to Responses.
+    AnthropicBedrock,
 }
 
 /// An optional Responses endpoint a Responses upstream may implement (ADR-AG-0001, decision 11). A provider names the

@@ -141,7 +141,7 @@ Each is a trait with a first adapter and a fake in `testkit`.
 
 | Port | Module | First adapter |
 |---|---|---|
-| `ModelProvider` | `provider`, `provider_ws`, `provider_chat`, `provider_anthropic`, `provider_gemini` | `OpenAiCompatible`: a bearer key from a file, `/responses` passed through over SSE (and `/responses/input_tokens`, when the provider lists it). Each adapter has `count_input_tokens`, which by default says it cannot count. `OpenAiWebSocket`: the same over the Responses WebSocket mode. `ChatCompletions`: any Chat Completions provider, translated at the edge. `AnthropicMessages`: Anthropic's Messages API. `GeminiGenerateContent`: Gemini's native API |
+| `ModelProvider` | `provider`, `provider_ws`, `provider_chat`, `provider_anthropic`, `provider_bedrock`, `provider_gemini` | `OpenAiCompatible`: a bearer key from a file, `/responses` passed through over SSE (and `/responses/input_tokens`, when the provider lists it). Each adapter has `count_input_tokens`, which by default says it cannot count. `OpenAiWebSocket`: the same over the Responses WebSocket mode. `ChatCompletions`: any Chat Completions provider, translated at the edge. `AnthropicMessages`: Anthropic's Messages API. `AnthropicBedrock`: Anthropic's models on Amazon Bedrock (`InvokeModelWithResponseStream`, an Amazon Bedrock API key as a bearer key, AWS's event-stream framing read by `eventstream`). `GeminiGenerateContent`: Gemini's native API |
 | `Catalogue` | `catalogue` | `ConfigCatalogue` |
 | `UsageSink` | `usage` | `OtelLogSink`, `JsonLinesSink` |
 | `Billing` (`record_usage`) | `debit` | `DebitQueue` and `DebitingSink` over `adam-billing`; `FakeBilling` in tests |
@@ -180,6 +180,7 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 `tests/anthropic.rs` (an Anthropic stub: summed input counts, thinking, tool calls in pieces, the Responses SSE and object, the headers and the required `max_tokens`, the error reshaped, cut and error streams),
 `tests/messages.rs` (the Anthropic Messages front door: a whole answer, the stream's event order, a tool-use round trip through an Anthropic provider, the budget refusals, Anthropic's error shape, a failure mid-answer, stop sequences, the model list),
 `tests/chat_front_door.rs` (the legacy Chat Completions front door: translation, both answer forms, tool calls, reasoning, the usage chunk, refusals, the legacy headers, identity and balance),
+`tests/bedrock.rs` (a Bedrock stub that answers in event-stream frames split across reads: the path with the model id, the bearer key, `anthropic_version` and no `model` or `stream` in the body, summed input counts, AWS's error reshaped, an exception mid-stream, cut and corrupt streams, refusals),
 `tests/gemini.rs` (a Gemini stub: cached and thinking counts, thoughts as reasoning, a signed tool call and its stateless round trip, the stream path and key header, errors, a cut stream, refusals),
 `tests/signed_agents.rs` (a signed agent's call billed to the person who signed the prompt, each refusal, the headers that stay out of the upstream call),
 `tests/responses_store.rs` (stored responses on the stubs: two accounts, `previous_response_id`, paging, 501, a store that is down),
