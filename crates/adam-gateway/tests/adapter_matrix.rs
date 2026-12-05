@@ -109,7 +109,8 @@ fn body(extra: Value) -> Map<String, Value> {
 fn carries(wire: UpstreamWire, body: &Map<String, Value>) -> bool {
     match wire {
         UpstreamWire::ChatCompletions => to_chat_request(body, ChatFlavour::default()).is_ok(),
-        UpstreamWire::AnthropicMessages => {
+        // Vertex AI carries the same Messages body: the same translation decides.
+        UpstreamWire::AnthropicMessages | UpstreamWire::AnthropicVertex => {
             to_messages_request(body, &AnthropicSettings::default()).is_ok()
         }
         UpstreamWire::GeminiGenerateContent => {
@@ -220,6 +221,18 @@ async fn the_refusal_codes_are_the_ones_the_matrix_names() {
                 ..Options::default()
             },
             UpstreamWire::AnthropicBedrock,
+        ),
+        (
+            Options {
+                // As for Bedrock: each refusal comes before the token is asked for, so nothing listens there.
+                provider: Some(common::vertex_provider(
+                    "127.0.0.1:9".parse().unwrap(),
+                    "global",
+                    AnthropicSettings::default(),
+                )),
+                ..Options::default()
+            },
+            UpstreamWire::AnthropicVertex,
         ),
     ] {
         let harness = start(Options {

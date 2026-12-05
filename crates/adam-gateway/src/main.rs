@@ -21,6 +21,7 @@ use adam_gateway::provider_anthropic::AnthropicMessages;
 use adam_gateway::provider_bedrock::AnthropicBedrock;
 use adam_gateway::provider_chat::ChatCompletions;
 use adam_gateway::provider_gemini::GeminiGenerateContent;
+use adam_gateway::provider_vertex::AnthropicVertex;
 use adam_gateway::provider_ws::OpenAiWebSocket;
 use adam_gateway::signed_agents::SignedAgents;
 use adam_gateway::store::{MemoryResponseStore, RedisResponseStore, ResponseStore};
@@ -66,6 +67,29 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                         provider.genai_name.clone(),
                         provider.read_timeout,
                         provider.gemini,
+                    )
+                    .map_err(|_| {
+                        anyhow!(
+                            "the HTTP client of provider {} could not be built",
+                            provider.id
+                        )
+                    })?,
+                )
+            } else if provider.upstream_wire == UpstreamWire::AnthropicVertex {
+                let vertex = provider
+                    .vertex
+                    .clone()
+                    .ok_or_else(|| anyhow!("provider {} has no `vertex` section", provider.id))?;
+                Arc::new(
+                    AnthropicVertex::new(
+                        provider.id.clone(),
+                        &provider.base_url,
+                        provider.wires.clone(),
+                        vertex.account,
+                        provider.genai_name.clone(),
+                        provider.read_timeout,
+                        provider.anthropic.clone(),
+                        vertex.settings,
                     )
                     .map_err(|_| {
                         anyhow!(
