@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.10.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.9.1...adam-gateway-v4.10.0) (2026-12-05)
+
+
+### Features
+
+* **reconcile:** backport adam-gateway reconcile, the debit reconciler, to 4.x ([#89](https://github.com/vaam-apps/adam-gateway/issues/89)) ([642127e](https://github.com/vaam-apps/adam-gateway/commit/642127e1275c36d698b4cb8f7b4b53734f9e5781))
+
 ## [4.9.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.9.0...adam-gateway-v4.9.1) (2026-12-05)
 
 
