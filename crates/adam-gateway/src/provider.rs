@@ -45,6 +45,9 @@ pub enum UpstreamWire {
     /// Anthropic's Messages on Amazon Bedrock (`POST {baseUrl}/model/{modelId}/invoke-with-response-stream`, AWS's
     /// event-stream framing), translated from and to Responses.
     AnthropicBedrock,
+    /// Anthropic's Messages API on Google Cloud Vertex AI (`…/publishers/anthropic/models/{model}:streamRawPredict`), the same
+    /// translation as [`UpstreamWire::AnthropicMessages`] over Vertex's URL, body version and OAuth2 token.
+    AnthropicVertex,
 }
 
 /// An optional Responses endpoint a Responses upstream may implement (ADR-AG-0001, decision 11). A provider names the
