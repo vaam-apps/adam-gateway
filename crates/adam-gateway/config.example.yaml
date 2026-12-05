@@ -49,6 +49,12 @@ identity:
 # forwarded as adam-treasury's two headers, `x-account-id` and `x-edge-sub`; no currency is sent, adam-treasury chooses it.
 # adam-treasury runs in its headers mode (`auth.mode: headers`): the gateway holds no token or key for it, and the
 # deployment's NetworkPolicy is what admits the gateway.
+#
+# maxInFlight (ADR-AG-0004): the most metered calls one person has in flight at once, 1 to 1000, default 4. The balance
+# check cannot see the cost of calls still running, so this bounds what a person spends before their debits land. A call
+# over it is a 429 `too_many_in_flight`, before the balance check and the provider. It is counted in the Redis of `limits`
+# (`limits.redis`) and fails closed as the rate limits do (503 `rate_limit_unavailable`). Without `limits` it is off and the
+# process warns; a file that sets it without `limits` does not load. A call holds its slot until its debit is queued.
 budget:
   mode: enforce
   treasury:
@@ -59,9 +65,9 @@ budget:
     # `tokens.input`, `tokens.cached`, `tokens.output`, dimension `model`), once by the call's event id, for the account
     # that pays (on the signed-agent path the person who signed the prompt). adam-treasury rates them by its price book and
     # charges the account in the currency it chooses. An unreachable adam-treasury is retried with backoff for as long as it
-    # takes; a refusal that retrying does not change (an unpriced model) is logged, counted and dropped; a full queue
-    # drops new debits, counted in `llm_debit_total{outcome="dropped"}`. Every key is optional; a dropped debit is still
-    # in the usage log.
+    # takes. A refusal that retrying does not change (an unpriced model), a debit the full queue cannot take, and one still
+    # queued at a stop go to the outbox (ADR-AG-0003) and are sent again from there. Every key is optional; every debit
+    # is also in the usage log.
     debit:
       enabled: true              # false turns it off with the section kept
       queueCapacity: 10000       # debits waiting (1 to 1000000)
@@ -69,6 +75,14 @@ budget:
       initialBackoffMs: 500      # the first wait before a resend (50 to 60000)
       maxBackoffMs: 60000        # the longest wait (up to 600000)
       flushSecs: 20              # how long a stop waits for the queue to empty (0 to 120)
+      # The outbox lives in the response store's Redis (`responses.store.redis`, below), and is on whenever that Redis is
+      # set. A refused debit is due 1 h later, then every 6 h; the others at once. Each replica sends what is due, one
+      # replica per entry. Past `parkDays` an entry is given up, counted in `llm_debit_total{outcome="expired"}`. Without
+      # that Redis there is no outbox, and such a debit is dropped, counted in `llm_debit_total{outcome="dropped"}`.
+      # outbox:
+      #   enabled: true          # false drops them as before, with the Redis set
+      #   parkDays: 7            # days a debit is sent again before it is given up (1 to 90)
+      #   keyPrefix: "gw:debits:"  # beside the store's `gw:responses:`; neither may start the other
 
 # The usage facts (tokens, model, provider, account, timings; never a cost), as an OpenTelemetry log record
 # through the telemetry pipeline below. The collector prices them (`cost_nano`).
@@ -124,7 +138,9 @@ catalog:
 # The rate limit of each model, per person and in total . Off when absent: nothing is limited.
 # Counted in Redis (the edge's fixed-window counters), shared by every replica, with no in-memory fallback: a Redis that
 # does not answer refuses the call 503. A refused call is 429 with `Retry-After`, before the balance check and the
-# provider. Left out of this example's file so that it loads without a Redis; a deployment adds, for instance:
+# provider. The same Redis counts each person's calls in flight (`budget.maxInFlight`); without `limits` that cap is off.
+# A section with only `redis` limits no model and counts the cap alone (with `budget.mode: enforce`).
+# Left out of this example's file so that it loads without a Redis; a deployment adds, for instance:
 #
 # limits:
 #   windowSecs: 60                    # default 60
@@ -158,7 +174,8 @@ catalog:
 #     drainOnStop: 5s     # on a stop, time for running tasks to end before they are written `failed` (0s to 10m)
 #     maxEvents: 5000     # first events kept per response; past it only deltas are dropped (10 to 1000000)
 #
-# `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key of one account and prints how many went.
+# `adam-gateway --config FILE purge-account ACCOUNT_ID` deletes every key of one account, and its debits waiting in the
+# outbox, and prints how many went.
 
 # The Responses API's own settings. `websocket` is OpenAI's WebSocket mode (`responses.connect`): the gateway serves
 # `GET {openai}/responses` with an upgrade itself (ADR-AG-0002). Both keys are optional; the values are the defaults.

@@ -276,7 +276,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Debits sent to the billing service after each metered call. `refused` and `dropped` are calls that were served and not billed.",
+      "description": "Debits sent to the billing service after each metered call. `spilled` went to the outbox and is sent again from there; `refused` waits there for a price or an account; `expired` and `dropped` are calls that were served and not billed.",
       "fieldConfig": {
         "defaults": {
           "unit": "ops"
@@ -314,7 +314,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Debits queued or being sent now. A level that keeps rising means the billing service is not keeping up.",
+      "description": "Debits queued or being sent now, and debits waiting in the outbox by reason. A level that keeps rising means the billing service is not keeping up, or refuses them.",
       "fieldConfig": {
         "defaults": {
           "unit": "short"
@@ -342,6 +342,15 @@
           "expr": "sum(llm_debit_pending)",
           "legendFormat": "pending",
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "expr": "max(llm_debit_outbox) by (reason)",
+          "legendFormat": "outbox {{reason}}",
+          "refId": "B"
         }
       ],
       "title": "Debits waiting",

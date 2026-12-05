@@ -13,6 +13,10 @@
 //! | `<prefix>ws:key:{<sub>}:<kid hex>` | a sorted set: the key's open WebSocket connections, member the connection id, score the lease's end |
 //! | `<prefix>ws:sub:{<sub>}` | the same for all of the person's connections |
 //!
+//! The model gateway keeps keys of its own here too, under its own prefix, through the general methods below: its stored
+//! responses (`set_ex`, `push_ex`) and its lease sets (`take_lease`, `renew_lease`, `drop_lease`), a sorted set whose members
+//! are leases scored by their end, such as a person's calls in flight.
+//!
 //! The braces are Redis hash tags: only the text inside decides the slot. A lookup is one pipelined round trip (`GET` and
 //! `EXISTS`, both of one `kid`), a claim is one (`SET NX EX`, two `EXISTS` and the key's counter, all of one person), an address
 //! count is one (`INCR` and `EXPIRE` of one bucket), so each pipeline stays in one slot on a cluster. A WebSocket ticket's claim is
@@ -61,6 +65,21 @@ end
 return {fresh and 1 or 0, sub_denied, kid_denied, hits, on_key, on_sub, admitted}
 ";
 
+/// Take a lease in a lease set when it holds fewer than a cap, atomic (the model gateway's calls in flight, ADR-AG-0004).
+/// Keys: the set. Arguments: now, the lease's end, the set's TTL, the cap, the member. It drops the leases that ended at or
+/// before now, counts the rest, and adds the member only under the cap, so two replicas that race cannot both take the last
+/// lease. Answers `[leases held before this one, taken]`.
+pub const TAKE_LEASE: &str = r"
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+local held = redis.call('ZCARD', KEYS[1])
+if held < tonumber(ARGV[4]) then
+  redis.call('ZADD', KEYS[1], ARGV[2], ARGV[5])
+  redis.call('EXPIRE', KEYS[1], ARGV[3])
+  return {held, 1}
+end
+return {held, 0}
+";
+
 #[derive(Clone)]
 enum Conn {
     Single(ConnectionManager),
@@ -73,6 +92,7 @@ pub struct RedisStore {
     conn: Conn,
     prefix: String,
     open: redis::Script,
+    take_lease: redis::Script,
 }
 
 impl RedisStore {
@@ -130,6 +150,7 @@ impl RedisStore {
             conn,
             prefix: prefix.to_owned(),
             open: redis::Script::new(OPEN),
+            take_lease: redis::Script::new(TAKE_LEASE),
         })
     }
 
@@ -256,6 +277,83 @@ impl RedisStore {
         self.command(&range).await
     }
 
+    /// `SET key 1 NX PX millis`: a claim that expires. `true` for the one caller that set it (the model gateway's debit
+    /// outbox: one replica sends an entry at a time).
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn claim_px(&self, key: &str, millis: u64) -> Result<bool, StoreError> {
+        let mut set = redis::cmd("SET");
+        set.arg(key).arg(1).arg("NX").arg("PX").arg(millis.max(1));
+        let answer: Option<String> = self.command(&set).await?;
+        Ok(answer.is_some())
+    }
+
+    /// `ZADD key score member`: add a member to a sorted set, or move it to a new score.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zadd(&self, key: &str, score: i64, member: &str) -> Result<(), StoreError> {
+        let mut zadd = redis::cmd("ZADD");
+        zadd.arg(key).arg(score).arg(member);
+        self.command::<u64>(&zadd).await.map(|_| ())
+    }
+
+    /// `ZREM key member`: whether the member was there.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zrem(&self, key: &str, member: &str) -> Result<bool, StoreError> {
+        let mut zrem = redis::cmd("ZREM");
+        zrem.arg(key).arg(member);
+        let removed: u64 = self.command(&zrem).await?;
+        Ok(removed > 0)
+    }
+
+    /// `ZSCORE key member` as a whole number, or `None` when the member is not there.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zscore(&self, key: &str, member: &str) -> Result<Option<i64>, StoreError> {
+        let mut zscore = redis::cmd("ZSCORE");
+        zscore.arg(key).arg(member);
+        let score: Option<f64> = self.command(&zscore).await?;
+        // The callers' scores are whole numbers well inside an f64's exact range (Unix milliseconds).
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(score.map(|s| s as i64))
+    }
+
+    /// `ZRANGEBYSCORE key -inf max LIMIT 0 limit`: up to `limit` members scored at most `max`, the lowest first.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zrange_to(
+        &self,
+        key: &str,
+        max: i64,
+        limit: usize,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut range = redis::cmd("ZRANGEBYSCORE");
+        range
+            .arg(key)
+            .arg("-inf")
+            .arg(max)
+            .arg("LIMIT")
+            .arg(0)
+            .arg(limit);
+        self.command(&range).await
+    }
+
+    /// `ZRANGE key 0 -1`: every member of a sorted set, the lowest score first.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn zmembers(&self, key: &str) -> Result<Vec<String>, StoreError> {
+        let mut range = redis::cmd("ZRANGE");
+        range.arg(key).arg(0).arg(-1);
+        self.command(&range).await
+    }
+
     /// `TTL key`: seconds left, `-1` for a key that never expires, `-2` for no such key.
     ///
     /// # Errors
@@ -324,6 +422,86 @@ impl RedisStore {
         keys.sort_unstable();
         keys.dedup();
         Ok(keys)
+    }
+
+    /// Take a lease of `lease.secs` for `member` in the lease set `key` when the set holds fewer than `cap` leases that have
+    /// not ended, in one atomic round trip ([`TAKE_LEASE`]). The set lives twice a lease after its last write, so a set
+    /// nobody writes any more goes too. Answers how many leases the set held before this one, and whether it was taken.
+    ///
+    /// # Errors
+    /// [`StoreError`]. The caller then refuses (fail closed).
+    pub async fn take_lease(
+        &self,
+        key: &str,
+        member: &str,
+        lease: Lease,
+        cap: u64,
+    ) -> Result<(u64, bool), StoreError> {
+        let mut invocation = self.take_lease.prepare_invoke();
+        invocation
+            .key(key)
+            .arg(lease.now)
+            .arg(lease.until)
+            .arg(sets_ttl(lease))
+            .arg(cap)
+            .arg(member);
+        self.script(&invocation).await
+    }
+
+    /// Move `member`'s lease in `key` to `lease.until`, if it is still there: a lease that ended (or was dropped) is not
+    /// taken again past the cap. Answers whether it was still there.
+    ///
+    /// # Errors
+    /// [`StoreError`]. The lease then runs to its end.
+    pub async fn renew_lease(
+        &self,
+        key: &str,
+        member: &str,
+        lease: Lease,
+    ) -> Result<bool, StoreError> {
+        let mut pipe = redis::pipe();
+        // the ended leases first, so XX cannot bring back one that ended in a set no take has swept yet
+        pipe.cmd("ZREMRANGEBYSCORE")
+            .arg(key)
+            .arg("-inf")
+            .arg(lease.now)
+            .ignore()
+            .cmd("ZADD")
+            .arg(key)
+            .arg("XX")
+            .arg("CH")
+            .arg(lease.until)
+            .arg(member)
+            .ignore()
+            .cmd("ZSCORE")
+            .arg(key)
+            .arg(member)
+            .cmd("EXPIRE")
+            .arg(key)
+            .arg(sets_ttl(lease))
+            .ignore();
+        let (score,): (Option<f64>,) = self.pipeline(&pipe).await?;
+        Ok(score.is_some())
+    }
+
+    /// Give `member`'s lease in `key` back.
+    ///
+    /// # Errors
+    /// [`StoreError`]. The lease then frees it at its end.
+    pub async fn drop_lease(&self, key: &str, member: &str) -> Result<(), StoreError> {
+        let mut zrem = redis::cmd("ZREM");
+        zrem.arg(key).arg(member);
+        self.command::<u64>(&zrem).await.map(|_| ())
+    }
+
+    /// How many leases in `key` have not ended at `now` (a test and an operator read it).
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub async fn leases_held(&self, key: &str, now: i64) -> Result<u64, StoreError> {
+        let mut count = redis::cmd("ZCOUNT");
+        count.arg(key).arg(format!("({now}")).arg("+inf");
+        self.command(&count).await
     }
 
     /// Run one command, for a test or a provisioning tool that writes the records.

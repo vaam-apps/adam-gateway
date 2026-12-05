@@ -13,13 +13,15 @@
 //! * **Not on the answer's path.** [`DebitQueue::submit`] never waits: it puts the event on a bounded queue and returns.
 //!   Workers send it after the answer has gone.
 //! * **At least once, bounded.** A worker retries an unreachable adam-treasury (or a 5xx) with exponential backoff and
-//!   jitter until it answers; the event id makes every repeat safe. A refusal that retrying does not change (an unpriced
-//!   model, a 4xx: a deployment or price-book fault) is logged with its rule, counted and dropped. When adam-treasury is
-//!   down so long that the queue is full, new events are dropped, counted (`llm_debit_total{outcome="dropped"}`) and
-//!   logged with their `event_id`. Every dropped or refused event is still in the usage log (the collector's raw copy,
-//!   OpenObserve and S3), from where an operator can send it again: adam-treasury takes it once by its id.
-//! * **Shutdown.** The queue lives in memory. On a stop, [`DebitQueue::flush`] waits up to a bound for what is queued; a
-//!   crash loses it. That is the residual loss, and the raw copy covers it.
+//!   jitter until it answers; the event id makes every repeat safe.
+//! * **The outbox (ADR-AG-0003).** A debit that leaves the queue without `recorded` or `replayed` goes to the outbox in
+//!   the gateway's Redis ([`crate::debit_outbox`]) and is sent again from there: one dropped because the queue is full,
+//!   one still queued when the gateway stops, and one adam-treasury refused with an answer that retrying does not change
+//!   (an unpriced model, a 4xx). The write is off the answer's path. When Redis does not answer, or there is no outbox,
+//!   the debit is dropped as before: counted (`llm_debit_total{outcome="dropped"}`), logged with its `event_id`, and still
+//!   in the usage log, from where an operator can send it again.
+//! * **Shutdown.** The queue lives in memory. On a stop, [`DebitQueue::flush`] waits up to a bound for what is queued,
+//!   then moves what is left to the outbox. A crash loses what the queue held; the usage log still has it.
 //! * **Not debited.** Only what the usage log meters is debited: a provider error or a stream the provider cut is not
 //!   (ADR-0058 decision 6), and a stream the caller left is, because the provider billed it.
 
@@ -29,9 +31,12 @@ use std::time::Duration;
 
 use adam_billing::{Billing, Caller, ErrorClass, MeteredUsage, Stamp};
 use async_trait::async_trait;
-use chrono::Utc;
-use tokio::sync::{Semaphore, mpsc};
+use chrono::{DateTime, Utc};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Semaphore, mpsc, watch};
 
+use crate::debit_outbox::{Outbox, Reason};
 use crate::telemetry::Telemetry;
 use crate::usage::{UsageError, UsageEvent, UsageSink};
 
@@ -44,10 +49,18 @@ pub const METER_OUTPUT: &str = "tokens.output";
 /// The one dimension of every meter: the catalogue's model id.
 pub const DIMENSION_MODEL: &str = "model";
 
+/// The most writes to the outbox from full-queue drops at once. Past it a dropped debit is not written: counted and
+/// logged as before.
+const SPILLS: usize = 256;
+/// The most writes to the outbox at once when a stop moves the queue there.
+const STOP_SPILLS: usize = 32;
+/// How long a stop waits, after `flushSecs`, for the queue to move to the outbox.
+const STOP_SPILL_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How the debit queue behaves. The defaults are the file's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DebitSettings {
-    /// Most events waiting or being sent. Past it an event is dropped and counted.
+    /// Most events waiting or being sent. Past it an event goes to the outbox, or is dropped and counted.
     pub queue_capacity: usize,
     /// Most calls to adam-treasury at once.
     pub concurrency: usize,
@@ -71,119 +84,257 @@ impl Default for DebitSettings {
     }
 }
 
-/// The raw usage events of one metered call, none with a zero quantity. Empty when the call used nothing.
-#[must_use]
-pub fn metered(event: &UsageEvent, occurred_at: chrono::DateTime<Utc>) -> Vec<MeteredUsage> {
-    let fresh = event.prompt_tokens.saturating_sub(event.cached_tokens);
-    [
-        (METER_INPUT, "input", fresh),
-        (METER_CACHED, "cached", event.cached_tokens),
-        (METER_OUTPUT, "output", event.completion_tokens),
-    ]
-    .into_iter()
-    .filter(|(_, _, quantity)| *quantity > 0)
-    .map(|(meter, suffix, quantity)| MeteredUsage {
-        event_id: format!("{}:{suffix}", event.event_id),
-        owner: event.account_id.clone(),
-        member: event.account_id.clone(),
-        meter: meter.to_owned(),
-        quantity: i64::try_from(quantity).unwrap_or(i64::MAX),
-        dimensions: vec![(DIMENSION_MODEL.to_owned(), event.model.clone())],
-        occurred_at,
-    })
-    .collect()
+/// One meter of a [`Batch`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Meter {
+    /// The call's `event_id` and the meter's suffix (`:input`, `:cached`, `:output`).
+    pub event_id: String,
+    /// The meter's name in the price book.
+    pub meter: String,
+    /// How many tokens. Positive.
+    pub quantity: i64,
 }
 
-/// A batch on the queue, with the stamp it is sent under.
-struct Job {
-    event_id: String,
-    stamp: Stamp,
-    events: Vec<MeteredUsage>,
+/// The debit of one metered call, as it is sent: who pays, the model, and the token counts with their event ids. No
+/// prompt, no answer, no price. The queue holds it, and the outbox holds it as JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Batch {
+    /// The call's `event_id`.
+    pub event_id: String,
+    /// The account that pays.
+    pub owner: String,
+    /// The person the use is booked to.
+    pub member: String,
+    /// The catalogue's model id.
+    pub model: String,
+    /// When the call was metered: the price book in force then rates it.
+    pub occurred_at: DateTime<Utc>,
+    /// The meters used, none with a zero quantity.
+    pub meters: Vec<Meter>,
+}
+
+impl Batch {
+    /// The batch of one metered call, or `None` when it used nothing.
+    #[must_use]
+    pub fn of(event: &UsageEvent, occurred_at: DateTime<Utc>) -> Option<Self> {
+        let fresh = event.prompt_tokens.saturating_sub(event.cached_tokens);
+        let meters: Vec<Meter> = [
+            (METER_INPUT, "input", fresh),
+            (METER_CACHED, "cached", event.cached_tokens),
+            (METER_OUTPUT, "output", event.completion_tokens),
+        ]
+        .into_iter()
+        .filter(|(_, _, quantity)| *quantity > 0)
+        .map(|(meter, suffix, quantity)| Meter {
+            event_id: format!("{}:{suffix}", event.event_id),
+            meter: meter.to_owned(),
+            quantity: i64::try_from(quantity).unwrap_or(i64::MAX),
+        })
+        .collect();
+        (!meters.is_empty()).then(|| Self {
+            event_id: event.event_id.clone(),
+            owner: event.account_id.clone(),
+            member: event.account_id.clone(),
+            model: event.model.clone(),
+            occurred_at,
+            meters,
+        })
+    }
+
+    /// The raw usage events adam-treasury is sent.
+    #[must_use]
+    pub fn usage(&self) -> Vec<MeteredUsage> {
+        self.meters
+            .iter()
+            .map(|m| MeteredUsage {
+                event_id: m.event_id.clone(),
+                owner: self.owner.clone(),
+                member: self.member.clone(),
+                meter: m.meter.clone(),
+                quantity: m.quantity,
+                dimensions: vec![(DIMENSION_MODEL.to_owned(), self.model.clone())],
+                occurred_at: self.occurred_at,
+            })
+            .collect()
+    }
+
+    /// Who the batch is sent as: the paying person's stamp, for a headers-mode adam-treasury.
+    #[must_use]
+    pub fn caller(&self) -> Caller {
+        Caller::Edge(Stamp {
+            owner: self.owner.clone(),
+            subject: self.member.clone(),
+        })
+    }
+}
+
+/// The raw usage events of one metered call, none with a zero quantity. Empty when the call used nothing.
+#[must_use]
+pub fn metered(event: &UsageEvent, occurred_at: DateTime<Utc>) -> Vec<MeteredUsage> {
+    Batch::of(event, occurred_at)
+        .map(|batch| batch.usage())
+        .unwrap_or_default()
 }
 
 /// The bounded queue and its workers. Cheap to clone.
 #[derive(Clone)]
 pub struct DebitQueue {
-    sender: mpsc::Sender<Job>,
+    sender: mpsc::Sender<Batch>,
     pending: Arc<AtomicUsize>,
     telemetry: Telemetry,
     flush_timeout: Duration,
+    outbox: Option<Outbox>,
+    /// Writes to the outbox of full-queue drops still running.
+    spills: Arc<Semaphore>,
+    /// Set by a stop: what is queued goes to the outbox, and a worker waiting to retry moves its debit there.
+    stop: Arc<watch::Sender<bool>>,
 }
 
 impl std::fmt::Debug for DebitQueue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DebitQueue")
             .field("pending", &self.pending.load(Ordering::SeqCst))
+            .field("outbox", &self.outbox.is_some())
             .finish_non_exhaustive()
     }
 }
 
+/// What a worker and the dispatcher share.
+#[derive(Clone)]
+struct Shared {
+    billing: Arc<dyn Billing>,
+    telemetry: Telemetry,
+    settings: DebitSettings,
+    outbox: Option<Outbox>,
+    pending: Arc<AtomicUsize>,
+}
+
+impl Shared {
+    /// One debit left the queue: it was sent, or moved to the outbox, or dropped.
+    fn done(&self) {
+        self.pending.fetch_sub(1, Ordering::SeqCst);
+        self.telemetry.debit_pending(-1);
+    }
+}
+
 impl DebitQueue {
-    /// Start the workers on the current runtime.
+    /// Start the workers on the current runtime, without an outbox: a debit that leaves the queue unsent is dropped.
     #[must_use]
     pub fn spawn(billing: Arc<dyn Billing>, settings: DebitSettings, telemetry: Telemetry) -> Self {
-        let (sender, mut receiver) = mpsc::channel::<Job>(settings.queue_capacity.max(1));
+        Self::spawn_with_outbox(billing, settings, telemetry, None)
+    }
+
+    /// Start the workers on the current runtime. With an `outbox`, a debit that leaves the queue unsent goes there
+    /// (ADR-AG-0003).
+    #[must_use]
+    pub fn spawn_with_outbox(
+        billing: Arc<dyn Billing>,
+        settings: DebitSettings,
+        telemetry: Telemetry,
+        outbox: Option<Outbox>,
+    ) -> Self {
+        let (sender, mut receiver) = mpsc::channel::<Batch>(settings.queue_capacity.max(1));
+        let (stop, _) = watch::channel(false);
+        let stop = Arc::new(stop);
         let pending = Arc::new(AtomicUsize::new(0));
         let queue = Self {
             sender,
             pending: pending.clone(),
             telemetry: telemetry.clone(),
             flush_timeout: settings.flush_timeout,
+            outbox: outbox.clone(),
+            spills: Arc::new(Semaphore::new(SPILLS)),
+            stop: stop.clone(),
+        };
+        let shared = Shared {
+            billing,
+            telemetry,
+            settings,
+            outbox,
+            pending,
         };
         let permits = Arc::new(Semaphore::new(settings.concurrency.max(1)));
+        let mut stopping = stop.subscribe();
         tokio::spawn(async move {
             // A permit first, then a job: a job waits in the bounded channel, never in a worker's hand, so the capacity
             // is the number waiting and the concurrency the number being sent.
             loop {
-                let Ok(permit) = permits.clone().acquire_owned().await else {
-                    break;
+                let permit = tokio::select! {
+                    biased;
+                    _ = stopping.wait_for(|stopped| *stopped) => break,
+                    permit = permits.clone().acquire_owned() => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => break,
+                    },
                 };
-                let Some(job) = receiver.recv().await else {
-                    break;
+                let batch = tokio::select! {
+                    biased;
+                    _ = stopping.wait_for(|stopped| *stopped) => break,
+                    batch = receiver.recv() => match batch {
+                        Some(batch) => batch,
+                        None => break,
+                    },
                 };
-                let (billing, telemetry, pending) =
-                    (billing.clone(), telemetry.clone(), pending.clone());
+                let (shared, stopping) = (shared.clone(), stopping.clone());
                 tokio::spawn(async move {
-                    send(billing.as_ref(), &telemetry, settings, job).await;
-                    pending.fetch_sub(1, Ordering::SeqCst);
-                    telemetry.debit_pending(-1);
+                    send(&shared, batch, stopping).await;
+                    shared.done();
                     drop(permit);
                 });
             }
+            // A stop: nothing more is taken, and what is still queued goes to the outbox.
+            receiver.close();
+            let mut left = Vec::new();
+            while let Ok(batch) = receiver.try_recv() {
+                left.push(batch);
+            }
+            futures_util::stream::iter(left)
+                .for_each_concurrent(STOP_SPILLS, |batch| {
+                    let shared = shared.clone();
+                    async move {
+                        spill_or_drop(
+                            &shared.outbox,
+                            &shared.telemetry,
+                            batch,
+                            Reason::Stopped,
+                            None,
+                        )
+                        .await;
+                        shared.done();
+                    }
+                })
+                .await;
         });
         queue
     }
 
-    /// Queue the debit of one metered call. Never waits and never fails the caller: a full queue drops the event, counts it
-    /// and logs its id.
+    /// Queue the debit of one metered call. Never waits and never fails the caller: a full queue sends the debit to the
+    /// outbox, off the answer's path, or drops it, counts it and logs its id.
     pub fn submit(&self, event: &UsageEvent) {
-        let events = metered(event, Utc::now());
-        if events.is_empty() {
+        let Some(batch) = Batch::of(event, Utc::now()) else {
             return;
-        }
-        let job = Job {
-            event_id: event.event_id.clone(),
-            stamp: Stamp {
-                owner: event.account_id.clone(),
-                subject: event.account_id.clone(),
-            },
-            events,
         };
         self.pending.fetch_add(1, Ordering::SeqCst);
         self.telemetry.debit_pending(1);
-        if let Err(error) = self.sender.try_send(job) {
+        if let Err(error) = self.sender.try_send(batch) {
             self.pending.fetch_sub(1, Ordering::SeqCst);
             self.telemetry.debit_pending(-1);
-            self.telemetry.debit_outcome("dropped");
-            let reason = match error {
-                mpsc::error::TrySendError::Full(_) => "the debit queue is full",
-                mpsc::error::TrySendError::Closed(_) => "the debit queue is closed",
+            let (batch, reason) = match error {
+                mpsc::error::TrySendError::Full(batch) => (batch, Reason::Dropped),
+                mpsc::error::TrySendError::Closed(batch) => (batch, Reason::Stopped),
             };
-            tracing::error!(
-                event_id = %event.event_id,
-                reason,
-                "a debit was dropped; it is in the usage log and adam-treasury takes it once by its id"
-            );
+            match (&self.outbox, self.spills.clone().try_acquire_owned()) {
+                (Some(outbox), Ok(permit)) => {
+                    let (outbox, telemetry) = (outbox.clone(), self.telemetry.clone());
+                    tokio::spawn(async move {
+                        spill_or_drop(&Some(outbox), &telemetry, batch, reason, None).await;
+                        drop(permit);
+                    });
+                }
+                _ => drop_debit(&self.telemetry, &batch.event_id, reason),
+            }
         }
     }
 
@@ -193,53 +344,137 @@ impl DebitQueue {
         self.pending.load(Ordering::SeqCst)
     }
 
-    /// Wait until the queue is empty, up to the flush timeout. For a stop: what is left after it is lost with the process.
+    /// For a stop: wait until the queue is empty, up to the flush timeout; then move what is left to the outbox (or drop
+    /// it, counted, when there is none), for up to five seconds more. After it the queue takes no more: a later debit goes
+    /// straight to the outbox.
     pub async fn flush(&self) {
         let deadline = tokio::time::Instant::now() + self.flush_timeout;
         while self.pending() > 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        self.stop.send_replace(true);
+        let deadline = tokio::time::Instant::now() + STOP_SPILL_TIMEOUT;
+        while (self.pending() > 0 || self.spills.available_permits() < SPILLS)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let left = self.pending();
         if left > 0 {
             tracing::error!(
-                "the gateway stopped with {left} debits unsent; they are in the usage log"
+                "the gateway stopped with {left} debits neither sent nor in the outbox; they are in the usage log"
             );
         }
     }
 }
 
-/// Send one job until adam-treasury answers: retry what may succeed, drop what cannot.
-async fn send(billing: &dyn Billing, telemetry: &Telemetry, settings: DebitSettings, job: Job) {
-    let who = Caller::Edge(job.stamp.clone());
-    let mut backoff = settings.initial_backoff;
+/// Count and log a debit that is given up without the outbox.
+fn drop_debit(telemetry: &Telemetry, event_id: &str, reason: Reason) {
+    telemetry.debit_outcome("dropped");
+    let why = match reason {
+        Reason::Dropped => "the debit queue is full",
+        Reason::Stopped => "the gateway is stopping",
+        Reason::Refused => "adam-treasury refused it",
+    };
+    tracing::error!(
+        event_id = %event_id,
+        reason = why,
+        "a debit was dropped and the outbox did not take it; it is in the usage log and adam-treasury takes it once by its id"
+    );
+}
+
+/// Move a debit to the outbox, or, when there is none or it does not answer, drop it (counted and logged).
+async fn spill_or_drop(
+    outbox: &Option<Outbox>,
+    telemetry: &Telemetry,
+    batch: Batch,
+    reason: Reason,
+    rule: Option<String>,
+) {
+    let event_id = batch.event_id.clone();
+    let kept = match outbox {
+        Some(outbox) => outbox.spill(telemetry, batch, reason, rule).await,
+        None => false,
+    };
+    if !kept {
+        drop_debit(telemetry, &event_id, reason);
+    }
+}
+
+/// Send one batch until adam-treasury answers: retry what may succeed; move to the outbox what it refuses, and what a
+/// stop catches waiting.
+async fn send(shared: &Shared, batch: Batch, mut stopping: watch::Receiver<bool>) {
+    let who = batch.caller();
+    let events = batch.usage();
+    let mut backoff = shared.settings.initial_backoff;
     loop {
-        match billing.record_usage(&who, &job.events).await {
+        match shared.billing.record_usage(&who, &events).await {
             Ok(recorded) => {
-                telemetry.debit_outcome(if recorded.accepted == 0 && recorded.replayed > 0 {
-                    "replayed"
-                } else {
-                    "recorded"
-                });
+                shared.telemetry.debit_outcome(
+                    if recorded.accepted == 0 && recorded.replayed > 0 {
+                        "replayed"
+                    } else {
+                        "recorded"
+                    },
+                );
                 return;
             }
             Err(error) if error.class() == ErrorClass::Unavailable => {
-                telemetry.debit_retry();
+                shared.telemetry.debit_retry();
                 tracing::warn!(
-                    event_id = %job.event_id,
+                    event_id = %batch.event_id,
                     class = error.word(),
                     "adam-treasury did not take a debit; it is sent again"
                 );
-                tokio::time::sleep(with_jitter(backoff, &job.event_id)).await;
-                backoff = (backoff * 2).min(settings.max_backoff);
+                let stopped = tokio::select! {
+                    biased;
+                    _ = stopping.wait_for(|stopped| *stopped) => true,
+                    () = tokio::time::sleep(with_jitter(backoff, &batch.event_id)) => false,
+                };
+                if stopped {
+                    spill_or_drop(
+                        &shared.outbox,
+                        &shared.telemetry,
+                        batch,
+                        Reason::Stopped,
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+                backoff = (backoff * 2).min(shared.settings.max_backoff);
             }
             Err(error) => {
-                telemetry.debit_outcome("refused");
-                tracing::error!(
-                    event_id = %job.event_id,
-                    class = error.word(),
-                    rule = error.rule(),
-                    "adam-treasury refused a debit and it is not sent again: check the price book and adam-treasury's auth.mode; the usage log holds the event"
-                );
+                shared.telemetry.debit_outcome("refused");
+                let rule = error.rule().map(str::to_owned);
+                let kept = match &shared.outbox {
+                    Some(outbox) => {
+                        outbox
+                            .spill(
+                                &shared.telemetry,
+                                batch.clone(),
+                                Reason::Refused,
+                                rule.clone(),
+                            )
+                            .await
+                    }
+                    None => false,
+                };
+                if kept {
+                    tracing::error!(
+                        event_id = %batch.event_id,
+                        class = error.word(),
+                        rule = rule.as_deref().unwrap_or(""),
+                        "adam-treasury refused a debit; it waits in the outbox: check the price book and the account"
+                    );
+                } else {
+                    tracing::error!(
+                        event_id = %batch.event_id,
+                        class = error.word(),
+                        rule = rule.as_deref().unwrap_or(""),
+                        "adam-treasury refused a debit and it is not sent again: check the price book and adam-treasury's auth.mode; the usage log holds the event"
+                    );
+                }
                 return;
             }
         }
@@ -248,7 +483,7 @@ async fn send(billing: &dyn Billing, telemetry: &Telemetry, settings: DebitSetti
 
 /// `backoff` plus up to a quarter of it, from the event id, so many events that failed together do not all come back
 /// together.
-fn with_jitter(backoff: Duration, event_id: &str) -> Duration {
+pub(crate) fn with_jitter(backoff: Duration, event_id: &str) -> Duration {
     let spread = event_id.bytes().fold(0_u64, |hash, byte| {
         hash.wrapping_mul(31).wrapping_add(u64::from(byte))
     }) % 256;
