@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.1.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.0.1...adam-gateway-v6.1.0) (2026-12-05)
+
+
+### Features
+
+* **gateway:** accept the orchestrator's workload leaf on the signed-agent path ([#84](https://github.com/vaam-apps/adam-gateway/issues/84)) ([327108b](https://github.com/vaam-apps/adam-gateway/commit/327108b51c99671c93efce6ab4e2204bfb1829fc))
+
 ## [6.0.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.0.0...adam-gateway-v6.0.1) (2026-12-05)
 
 
