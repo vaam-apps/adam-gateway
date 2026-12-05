@@ -6,11 +6,17 @@
 mod common;
 
 use adam_gateway::anthropic::{AnthropicSettings, to_messages_request};
-use adam_gateway::chat::{ChatFlavour, to_chat_request};
+use adam_gateway::chat::{ChatAdapter, ChatFlavour, to_chat_request};
 use adam_gateway::gemini::{GeminiSettings, to_gemini_request};
 use adam_gateway::matrix::{self, Endpoint, Field, Handling, UNSUPPORTED};
 use adam_gateway::provider::{ResponsesEndpoint, UpstreamWire};
 use adam_gateway::provider_bedrock::{AnthropicBedrock, BedrockSettings, to_invoke_body};
+use adam_gateway::provider_chat::ChatUpstream;
+use adam_gateway::provider_deepinfra::DeepInfra;
+use adam_gateway::provider_fireworks::Fireworks;
+use adam_gateway::provider_mistral::Mistral;
+use adam_gateway::provider_openrouter::OpenRouter;
+use adam_gateway::provider_together::Together;
 use common::{Options, entry, start};
 use serde_json::{Map, Value, json};
 
@@ -109,6 +115,11 @@ fn body(extra: Value) -> Map<String, Value> {
 fn carries(wire: UpstreamWire, body: &Map<String, Value>) -> bool {
     match wire {
         UpstreamWire::ChatCompletions => to_chat_request(body, ChatFlavour::default()).is_ok(),
+        UpstreamWire::DeepInfra => DeepInfra.request(body).is_ok(),
+        UpstreamWire::OpenRouter => OpenRouter.request(body).is_ok(),
+        UpstreamWire::Fireworks => Fireworks.request(body).is_ok(),
+        UpstreamWire::Together => Together.request(body).is_ok(),
+        UpstreamWire::Mistral => Mistral.request(body).is_ok(),
         // Vertex AI carries the same Messages body: the same translation decides.
         UpstreamWire::AnthropicMessages | UpstreamWire::AnthropicVertex => {
             to_messages_request(body, &AnthropicSettings::default()).is_ok()
@@ -179,9 +190,33 @@ fn each_adapter_refuses_what_the_matrix_says_it_refuses() {
     }
 }
 
+/// A named Chat Completions provider whose address nothing listens on: each refusal comes before a call.
+fn named<A: ChatAdapter>(adapter: A) -> Options {
+    Options {
+        provider: Some(std::sync::Arc::new(
+            ChatUpstream::with_adapter(
+                "stub".to_owned(),
+                "http://127.0.0.1:9",
+                vec![adam_gateway::wire::Wire::Responses],
+                Some("key".to_owned()),
+                "openai".to_owned(),
+                std::time::Duration::from_secs(10),
+                adapter,
+            )
+            .unwrap(),
+        )),
+        ..Options::default()
+    }
+}
+
 #[tokio::test]
 async fn the_refusal_codes_are_the_ones_the_matrix_names() {
     for (upstream, wire) in [
+        (named(DeepInfra), UpstreamWire::DeepInfra),
+        (named(OpenRouter), UpstreamWire::OpenRouter),
+        (named(Fireworks), UpstreamWire::Fireworks),
+        (named(Together), UpstreamWire::Together),
+        (named(Mistral), UpstreamWire::Mistral),
         (
             Options {
                 chat: Some(ChatFlavour::default()),

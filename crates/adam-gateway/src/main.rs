@@ -9,9 +9,10 @@ use adam_gateway::api::{Gateway, MAX_BODY, router_under};
 use adam_gateway::budget::{BudgetGate, BudgetMode, BudgetSource, Unwired};
 use adam_gateway::budget_treasury::TreasuryBudget;
 use adam_gateway::catalogue::ConfigCatalogue;
+use adam_gateway::chat::ChatAdapter;
 use adam_gateway::config::{
-    Config, FileConfig, IdentityMode, LimitsSettings, ResponseStoreSettings, ResponsesSettings,
-    SignedAgentsSettings, TreasurySettings, UsageDestination,
+    Config, FileConfig, IdentityMode, LimitsSettings, ProviderSettings, ResponseStoreSettings,
+    ResponsesSettings, SignedAgentsSettings, TreasurySettings, UsageDestination,
 };
 use adam_gateway::debit::{DebitQueue, DebitingSink};
 use adam_gateway::debit_outbox::{Outbox, OutboxStore, RedisOutbox, Resender};
@@ -21,8 +22,13 @@ use adam_gateway::limits::ModelLimits;
 use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode, UpstreamWire};
 use adam_gateway::provider_anthropic::AnthropicMessages;
 use adam_gateway::provider_bedrock::AnthropicBedrock;
-use adam_gateway::provider_chat::ChatCompletions;
+use adam_gateway::provider_chat::{ChatCompletions, ChatUpstream};
+use adam_gateway::provider_deepinfra::DeepInfra;
+use adam_gateway::provider_fireworks::Fireworks;
 use adam_gateway::provider_gemini::GeminiGenerateContent;
+use adam_gateway::provider_mistral::Mistral;
+use adam_gateway::provider_openrouter::OpenRouter;
+use adam_gateway::provider_together::Together;
 use adam_gateway::provider_vertex::AnthropicVertex;
 use adam_gateway::provider_ws::OpenAiWebSocket;
 use adam_gateway::signed_agents::SignedAgents;
@@ -36,6 +42,41 @@ use adam_service::config::startup::{Invocation, settings_or_exit};
 use anyhow::{Context, Result, anyhow};
 
 const SERVICE: &str = "another-llm-gateway";
+
+/// A named Chat Completions provider, through its own adapter (ADR-AG-0005); `None` for any other wire.
+fn named_chat(
+    provider: &ProviderSettings,
+    key: Option<String>,
+) -> Option<Result<Arc<dyn ModelProvider>, reqwest::Error>> {
+    fn build<A: ChatAdapter>(
+        provider: &ProviderSettings,
+        key: Option<String>,
+        adapter: A,
+    ) -> Result<Arc<dyn ModelProvider>, reqwest::Error> {
+        Ok(Arc::new(ChatUpstream::with_adapter(
+            provider.id.clone(),
+            &provider.base_url,
+            provider.wires.clone(),
+            key,
+            provider.genai_name.clone(),
+            provider.read_timeout,
+            adapter,
+        )?))
+    }
+    Some(match provider.upstream_wire {
+        UpstreamWire::DeepInfra => build(provider, key, DeepInfra),
+        UpstreamWire::OpenRouter => build(provider, key, OpenRouter),
+        UpstreamWire::Fireworks => build(provider, key, Fireworks),
+        UpstreamWire::Together => build(provider, key, Together),
+        UpstreamWire::Mistral => build(provider, key, Mistral),
+        UpstreamWire::Responses
+        | UpstreamWire::ChatCompletions
+        | UpstreamWire::AnthropicMessages
+        | UpstreamWire::GeminiGenerateContent
+        | UpstreamWire::AnthropicBedrock
+        | UpstreamWire::AnthropicVertex => return None,
+    })
+}
 
 async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let mut providers: HashMap<String, Arc<dyn ModelProvider>> = HashMap::new();
@@ -136,6 +177,13 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                         )
                     })?,
                 )
+            } else if let Some(built) = named_chat(provider, key.clone()) {
+                built.map_err(|_| {
+                    anyhow!(
+                        "the HTTP client of provider {} could not be built",
+                        provider.id
+                    )
+                })?
             } else if provider.upstream_wire == UpstreamWire::ChatCompletions {
                 Arc::new(
                     ChatCompletions::new(

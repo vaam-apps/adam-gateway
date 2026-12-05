@@ -1,0 +1,1 @@
+{"detail": [{"loc": ["body", "messages", 0, "role"], "msg": "Input should be 'system', 'user', 'assistant' or 'tool'", "type": "literal_error"}]}

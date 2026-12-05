@@ -1,0 +1,10 @@
+data: {"id":"fw-1","object":"chat.completion.chunk","created":1790000000,"model":"accounts/fireworks/models/some-model","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"let me think"},"finish_reason":null}],"usage":null}
+
+data: {"id":"fw-1","object":"chat.completion.chunk","created":1790000000,"model":"accounts/fireworks/models/some-model","choices":[{"index":0,"delta":{"content":"the answer"},"finish_reason":null}],"usage":null}
+
+data: {"id":"fw-1","object":"chat.completion.chunk","created":1790000000,"model":"accounts/fireworks/models/some-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: {"id":"fw-1","object":"chat.completion.chunk","created":1790000000,"model":"accounts/fireworks/models/some-model","choices":[],"usage":{"prompt_tokens":1000,"total_tokens":1200,"completion_tokens":200,"prompt_tokens_details":{"cached_tokens":400},"completion_tokens_details":{"reasoning_tokens":120}}}
+
+data: [DONE]
+
