@@ -9,8 +9,8 @@ use openbilling_sdk::{Client, Error as SdkError, ErrorClass as SdkClass, Idempot
 
 use crate::{
     AccountBalance, Allowed, Balance, Billing, BillingError, Caller, Credit, CreditSource,
-    DayUsage, ErrorClass, Lot, LotKind, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp,
-    rule_of,
+    DayUsage, ErrorClass, EventAnswer, Lot, LotKind, MeteredUsage, Opened, Recorded, Settled,
+    Stamp, TopUp, rule_of,
 };
 
 /// How many lots one page asks for. An account holds a handful.
@@ -369,6 +369,7 @@ impl Billing for Treasury {
             return Ok(Recorded {
                 accepted: 0,
                 replayed: 0,
+                answers: Vec::new(),
             });
         };
         let client = self.client(who).await?;
@@ -409,6 +410,14 @@ impl Billing for Treasury {
         Ok(Recorded {
             accepted: u32::try_from(result.accepted).unwrap_or(u32::MAX),
             replayed: u32::try_from(result.replayed).unwrap_or(u32::MAX),
+            answers: result
+                .answers
+                .into_iter()
+                .map(|answer| EventAnswer {
+                    event_id: answer.eventId,
+                    answer: answer.answer,
+                })
+                .collect(),
         })
     }
 
