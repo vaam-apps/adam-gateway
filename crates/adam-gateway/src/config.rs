@@ -1122,7 +1122,7 @@ pub struct ModelSection {
     /// The provider's name for it. Leave it out when `upstreams` names the providers.
     pub provider_model: Option<String>,
     /// Several providers that serve the model, each with its share of the calls in percent, instead of `provider` and
-    /// `providerModel`. The weights sum to 100 and a provider is named once.
+    /// `providerModel`. The weights sum to 100. A provider can serve several of its models; each pair is named once.
     #[serde(default)]
     pub upstreams: Vec<UpstreamSection>,
     /// Unix seconds shown as `created` (default 0).
@@ -1263,10 +1263,11 @@ impl ModelSection {
                     "must not be empty",
                 ));
             }
-            if !seen.insert(upstream.provider.as_str()) {
+            if !seen.insert((upstream.provider.as_str(), upstream.provider_model.trim())) {
                 errors.push(FileError::rule(
-                    format!("{at}.provider"),
-                    "names a provider a second time",
+                    format!("{at}.providerModel"),
+                    "names this provider and model a second time: add their weights together, or name another \
+                     provider for another account or region",
                 ));
             }
             if !known(&upstream.provider) {
