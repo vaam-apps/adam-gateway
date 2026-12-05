@@ -419,6 +419,13 @@ fn signed_parts(
             None,
             "The request body is over the limit.".to_owned(),
         ),
+        SignedRefusal::UnsupportedMediaType => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid_request_error",
+            "unsupported_media_type",
+            None,
+            "A signed body is application/vnd.another.cose+cbor-seq; v=1.".to_owned(),
+        ),
         SignedRefusal::Unavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
             "service_unavailable",

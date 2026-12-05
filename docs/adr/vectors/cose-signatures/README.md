@@ -15,14 +15,13 @@ Every JSON file carries `"test_only": true`. No production key, identity or orig
 | File | What it holds |
 |---|---|
 | `calls.json` | The key registry (`key_registry`: the 8-byte `kid` in hex, the leaf and its intermediate) and 78 cases. Each case has the headers of one call, the request they cover, what the verifier knows besides (`context`: the clock, the CRL's age, the run, the run's person, the client, the replay store) and the answer. Eight cases pass; the other 70 are refused, each with its reason |
-| `streams.json` | Signed streams in `application/vnd.another.cose-stream+cbor-seq`: a body in chunks of 32 bytes, an empty body, three events, a single request in one signature, and ten refused cuts, swaps and copies |
-| `streams-p256.json` | The same kind of stream signed with a P-256 key (ESP256, COSE `-9`, RFC 9864; ADR-0034 B10 as amended by ADR-0072): a body in chunks of 32 bytes, an empty body, a single request in one signature, and eight refused cuts, swaps and algorithm confusions (some carry their own `media_type`). Written by `write_the_vectors` in `crates/lib/another-cose-stream/tests/p256_vectors.rs`, never by hand and not by `generate.py`. ECDSA signs with a random nonce, so a new run writes other bytes that verify the same |
+| `forms.json` | The signed request body of `application/vnd.another.cose+cbor-seq; v=1`, copied from `vectors/cose-signatures/forms.json` of the stream codec's repository (vaam-apps/adam-stream, commit `5ffd71cf13bca6ecd1475b0c32c6bab62a7f837e`), never edited here. Both forms, a stream and a single message, with and without compact keys, in Ed25519 and P-256 (its keys are made up and listed in the file, the P-256 one in `keys/request-p256.test-only.key.pem`), and the cases a verifier refuses: an unknown `v`, the type of the wire before it, item 0 changed or missing, the signed configuration changed, cuts, swaps, a changed body and an oversize body. `tests/vectors.rs` of `adam-request-verify` runs every case through the verifier |
 | `assertions.json` | The role assertion, a CWT signed by the identity provider: one honest case and six refusals |
 | `records.json` | The certificate cache's sealed records, as the identity provider writes them to Redis |
 | `kids.json` | Two byte strings that collide on a 2-byte `kid`, to test that a registry refuses a collision, and the 8-byte `kid` of every leaf |
 | `envelope-p.json` | The bytes of the prompt envelope's `p` (ADR-0034, amended 2026-11-30, "the bytes of `p`"): 4 cases (plain, a float in the props, empty props, non-ASCII text). Each lists the inputs as they arrived, their JCS forms, the two inner SHA-256 hashes, the CBOR array in hex and `p`. The cloud envelopes in `calls.json` carry the `plain` case's `p`, the device envelopes the `float-props` case's |
 | `chain/`, `keys/` | The test PKI: a root and two pinned intermediates (`workload` and `devices`) with their CRLs, and one leaf per case. A leaf names **one** purpose in its **one** URI SAN (below) and one extended key usage, `codeSigning`. `*-revoked` are on their intermediate's CRL; `*-unregistered` are valid and not in the registry; `device-expired` is past its seven days; `orchestrator-wrong-ca` has the orchestrator's identity and the devices intermediate as issuer; `request-two-uses` names two purposes; `request-old-san` uses the grammar from before the purpose moved into the SAN; `person-web-ed25519` is a web leaf with an Ed25519 key, which is refused |
-| `generate.py` | Writes all of it. `--check` regenerates into a scratch directory and diffs. `--sizes` prints the bytes of each message. Needs only the Python `cryptography` package |
+| `generate.py` | Writes all of it except `forms.json`. `--check` regenerates into a scratch directory and diffs. `--sizes` prints the bytes of each message. Needs only the Python `cryptography` package |
 | `explain.py`, `EXAMPLES.md` | `explain.py` reads the vectors and prints one worked example per message: CBOR diagnostic notation, annotated hex and the signed bytes, checked against the leaf's public key. It never writes a vector. `EXAMPLES.md` is its generated output, quoted by ADR-0034. `python3 explain.py check` proves the page and the ADR's quotes are current |
 
 The reference verifier is [`crates/adam-service/tests/cose_signature_vectors.rs`](../../../../crates/adam-service/tests/cose_signature_vectors.rs).
@@ -67,8 +66,8 @@ The purpose is part of the certificate's one URI SAN. There is no custom OID, be
 ## Refusal reasons
 
 The ten of ADR-0033 and `unknown_key`: `missing`, `malformed`, `expired`, `bad_chain`, `revoked`, `crl_stale`, `not_owner`,
-`bad_signature`, `replayed`, `mismatch`, `unknown_key`. They go to the log and never into the response. A stream adds
-`truncated`, `out_of_order`, `oversize` and `too_large`.
+`bad_signature`, `replayed`, `mismatch`, `unknown_key`. They go to the log and never into the response. A signed body adds
+`truncated`, `out_of_order`, `oversize`, `too_large`, `unsupported_media_type` (a 415), `config_mismatch` and `missing_config`.
 
 The order of the checks decides the reason. On the cloud path it is:
 

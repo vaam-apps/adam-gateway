@@ -129,6 +129,13 @@ workload key through `another-signer`, straight to this port, and the person's d
 (`Prompt-User-Signature`, `Prompt-Binding`) says who pays. The envelope must be the calling agent's. Details: signed
 agents.
 
+The signed body is `application/vnd.another.cose+cbor-seq; v=1` and nothing else: one `COSE_Sign1` for a body of at most
+4096 bytes (no `Stream-Header`), a stream for a larger one (`Stream-Header` holds the configuration item and the header
+item). A call with no body keeps `Request-Signature`. The gateway hands the provider the inner body and the inner content
+type, never the COSE framing. The old media type, an unknown `v` and a body that is not the form it names are refused:
+415 `unsupported_media_type` for a media type, 401 `signature_refused` for the rest. Answers are not signed and do not
+change: the model's answer stream is `adam-llm-stream`.
+
 ## Ports
 
 Each is a trait with a first adapter and a fake in `testkit`.

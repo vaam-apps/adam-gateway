@@ -34,7 +34,7 @@ bytes.workspace = true
 futures-util.workspace = true
 # The seal keys of `identity.signedAgents.seal`, as the edge's file writes them.
 hex.workspace = true
-# A signed stream's body, frame by frame, through its verifier.
+# A signed stream's body, frame by frame, through its verifier (a single message is read whole).
 http-body-util.workspace = true
 async-stream.workspace = true
 adam-llm-stream.workspace = true

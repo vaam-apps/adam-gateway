@@ -4,9 +4,13 @@
 //! through the edge. The call also carries the person's prompt envelope, made on the person's device, and the gateway checks
 //! both with the edge's own verifier (`adam-request-verify`).
 //!
-//! A request is on this path when it carries `Request-Signature` or `Stream-Header`. The edge consumes both and never
-//! forwards them, so a request from the edge never does: it stays on the edge path (`x-edge-*`, [`crate::identity`]), and
-//! the prompt headers mean nothing there.
+//! A request is on this path when it carries `Request-Signature` or `Stream-Header`, or its `Content-Type` is of the signed
+//! body wire (`application/vnd.another.cose+cbor-seq; v=1`, the only one: a body of at most 4096 bytes is one signed message,
+//! a larger one a signed stream whose first two items are in `Stream-Header`). A call with no body keeps `Request-Signature`.
+//! The old media type, an unknown `v` and a body of another form are refused (415 `unsupported_media_type`, or 401
+//! `signature_refused`): nothing of the wire before this one is read. The edge consumes all of it and never forwards it, so a
+//! request from the edge never carries it: it stays on the edge path (`x-edge-*`, [`crate::identity`]), and the prompt
+//! headers mean nothing there.
 //!
 //! On this path, in this order (cheap before dear):
 //!
@@ -17,9 +21,10 @@
 //! 3. The envelope's `iat` is at most 60 s ahead and at most `maxAgeSecs` old: else 403 `prompt_expired`. The agent parks
 //!    its run on this one until the person sends a new message.
 //! 4. The workload's signature, as the edge checks it: the sealed record under the edge's Redis prefix, the denylists, the
-//!    gateway's own audience, the replay claim and the key's rate limit. A refusal is 401 `signature_refused`, 429
-//!    `rate_limited`, 413 `request_too_large` or 503 `signature_unavailable`; the reason goes to the log, never to the
-//!    caller. The record's kind is `agent`: else 403 `agent_key_required`.
+//!    gateway's own audience, the replay claim and the key's rate limit. A refusal is 401 `signature_refused`, 415
+//!    `unsupported_media_type`, 429 `rate_limited`, 413 `request_too_large` or 503 `signature_unavailable`; the reason (for
+//!    a signed body: also `config_mismatch` and `missing_config`) goes to the log, never to the caller. The record's kind is
+//!    `agent`: else 403 `agent_key_required`.
 //! 5. The envelope's `kid` names a sealed record of purpose `prompt`, issued by the devices' class, of kind `phone`,
 //!    `desktop`, `web` or `webhook`, inside its validity, with neither the key nor the person denylisted: else 403
 //!    `prompt_signature_invalid` (503 `signature_unavailable` when Redis does not answer).
@@ -35,8 +40,8 @@
 //! until then. The workload's own signature is claimed once, as always.
 //!
 //! **Replay claims share the edge's prefix.** One `keyPrefix` (default `edge:`) is used for every key: the records and the
-//! denylists must be the edge's, the claim reads the denylists in the same round trip, and a signed stream names no
-//! audience, so a shared replay set is what keeps one signed stream from being spent at both the edge and the gateway. A
+//! denylists must be the edge's, the claim reads the denylists in the same round trip, and a signed body names no
+//! audience, so a shared replay set is what keeps one signed body from being spent at both the edge and the gateway. A
 //! request signature names the gateway's audience and never verifies at the edge, so sharing costs nothing there.
 
 use std::sync::Arc;
@@ -45,7 +50,7 @@ use std::time::Duration;
 use adam_request_verify::cbor::text;
 use adam_request_verify::cose::{self, Binding, MAX_BINDING, USE_PROMPT, sha256};
 use adam_request_verify::error::Reason;
-use adam_request_verify::verify::{Plan, Policy, ReqView, Verifier};
+use adam_request_verify::verify::{Plan, Policy, ReqView, Verifier, is_signed_body};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
@@ -90,6 +95,8 @@ pub enum SignedRefusal {
     RateLimited,
     /// The body is over the limit.
     TooLarge,
+    /// The `Content-Type` is not `application/vnd.another.cose+cbor-seq; v=1` (an unknown `v`, or the wire before it).
+    UnsupportedMediaType,
     /// Redis did not answer, or the check took too long.
     Unavailable,
     /// The key's record is not of kind `agent`.
@@ -121,7 +128,7 @@ pub struct SignedAgentsSettings {
     pub prompt_audience: String,
     /// The oldest an envelope's `iat` may be, seconds.
     pub max_age_secs: i64,
-    /// The largest body, plain or signed stream.
+    /// The largest body, plain or signed (a stream, or a single message of at most 4096 bytes).
     pub max_body: u64,
     /// The whole signature check's budget: the workload's signature and the person's envelope together.
     pub verify_timeout: Duration,
@@ -323,6 +330,18 @@ impl SignedAgents {
                 let identity = pending.finish(&self.verifier, &bytes).await?;
                 Ok((identity, bytes, None))
             }
+            Plan::Message(pending) => {
+                let max = usize::try_from(pending.max).unwrap_or(usize::MAX);
+                let bytes = axum::body::to_bytes(body, max)
+                    .await
+                    .map_err(|_| Reason::TooLarge)?;
+                let message = pending.finish(&self.verifier, &bytes).await?;
+                Ok((
+                    message.identity,
+                    Bytes::from(message.body),
+                    Some(message.content_type),
+                ))
+            }
             Plan::Stream(plan) => {
                 let mut stream = plan.body;
                 let mut body = body;
@@ -365,6 +384,7 @@ fn prompt_refused(reason: Reason) -> SignedRefusal {
 fn refused(reason: Reason) -> SignedRefusal {
     match reason {
         Reason::TooLarge | Reason::Oversize => SignedRefusal::TooLarge,
+        Reason::UnsupportedMediaType => SignedRefusal::UnsupportedMediaType,
         Reason::Unavailable | Reason::Timeout | Reason::Saturated => SignedRefusal::Unavailable,
         Reason::RateLimited(_) => SignedRefusal::RateLimited,
         _ => SignedRefusal::Signature,
@@ -393,7 +413,13 @@ pub async fn admit(
     next: Next,
 ) -> Response {
     let signed_request = request.headers().contains_key("request-signature")
-        || request.headers().contains_key("stream-header");
+        || request.headers().contains_key("stream-header")
+        || is_signed_body(
+            request
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+        );
     if !signed_request {
         return next.run(request).await;
     }

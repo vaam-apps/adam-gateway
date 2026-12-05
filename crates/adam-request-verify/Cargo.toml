@@ -1,6 +1,6 @@
 [package]
 name = "adam-request-verify"
-description = "The check of a signed request (ADR-0068): the COSE Request-Signature and the signed stream against the identity provider's sealed records in Redis, with the replay claim, the denylists and the rate limits. The edge and the model gateway share it."
+description = "The check of a signed request (ADR-0068): the COSE Request-Signature and the signed body (a single message or a stream) against the identity provider's sealed records in Redis, with the replay claim, the denylists and the rate limits. The edge and the model gateway share it."
 version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-# The signed stream's codec and the deterministic CBOR helpers.
+# The signed body's codec (a stream or a single message) and the deterministic CBOR helpers.
 adam-cose-stream = { workspace = true }
 async-trait.workspace = true
 base64.workspace = true
