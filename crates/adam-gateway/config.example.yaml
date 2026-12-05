@@ -131,6 +131,7 @@ catalog:
 # Counted in Redis (the edge's fixed-window counters), shared by every replica, with no in-memory fallback: a Redis that
 # does not answer refuses the call 503. A refused call is 429 with `Retry-After`, before the balance check and the
 # provider. The same Redis counts each person's calls in flight (`budget.maxInFlight`); without `limits` that cap is off.
+# A section with only `redis` limits no model and counts the cap alone (with `budget.mode: enforce`).
 # Left out of this example's file so that it loads without a Redis; a deployment adds, for instance:
 #
 # limits:

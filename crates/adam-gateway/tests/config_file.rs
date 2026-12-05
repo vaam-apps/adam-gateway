@@ -715,9 +715,17 @@ fn limits_are_checked_key_by_key() {
         let errors = errors_of(&with_limits(dir.path(), &section));
         assert!(errors.contains(key), "{key}: {errors}");
     }
-    // A section that limits nothing, and a limit nobody asked for, are refused.
+    // A section with only `redis` is the in-flight cap alone while the budget enforces; it limits no model.
     let nothing = "limits:\n  redis: { url: { file: REDIS } }\n";
-    assert!(errors_of(&with_limits(dir.path(), nothing)).contains("limits nothing"));
+    let cap_only = load(&with_limits(dir.path(), nothing)).expect("the cap alone loads");
+    assert_eq!(cap_only.max_in_flight, Some(4));
+    // With the budget off it counts nothing and is refused, as is a limit nobody asked for.
+    let off = with_limits(dir.path(), nothing).replace("mode: enforce", "mode: off");
+    assert!(
+        errors_of(&off).contains("limits nothing"),
+        "{}",
+        errors_of(&off)
+    );
     let unknown = LIMITS.replace("windowSecs: 30", "windowSecs: 30\n  perMinute: 3");
     let shown = errors_of(&with_limits(dir.path(), &unknown));
     assert!(shown.starts_with("limits"), "{shown}");
