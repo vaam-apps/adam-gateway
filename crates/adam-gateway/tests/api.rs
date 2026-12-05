@@ -529,3 +529,52 @@ async fn the_openai_surface_has_its_own_prefix() {
         .unwrap();
     assert_eq!(list.status(), 200);
 }
+
+#[tokio::test]
+async fn a_tool_call_the_model_could_not_close_is_a_non_retryable_model_output_error() {
+    let harness = start(Options {
+        models: Some(vec![common::entry("m-bad", "badargs-model", &["text"])]),
+        ..Options::default()
+    })
+    .await;
+    let response = harness
+        .post(
+            "/openai/v1/responses",
+            &json!({"model": "m-bad", "input": "hi"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    // A 4xx: the caller's retry policy does not resend a 5xx-looking failure of the model's own writing.
+    assert_eq!(response.status(), 422);
+    let text = response.text().await.unwrap();
+    assert!(
+        !text.contains("SECRET-MODEL-TEXT"),
+        "the model's text is not echoed: {text}"
+    );
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["error"]["code"], "model_output_invalid");
+    assert_eq!(body["error"]["retryable"], false);
+}
+
+#[tokio::test]
+async fn a_long_error_body_of_a_provider_is_cut_before_the_caller_sees_it() {
+    let harness = start(Options {
+        models: Some(vec![common::entry("m-huge", "hugeerr-model", &["text"])]),
+        ..Options::default()
+    })
+    .await;
+    let response = harness
+        .post(
+            "/openai/v1/responses",
+            &json!({"model": "m-huge", "input": "hi"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 500);
+    let text = response.text().await.unwrap();
+    assert!(text.len() < 1024, "{}", text.len());
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["error"]["code"], "provider_refused");
+}

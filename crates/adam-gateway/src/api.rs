@@ -651,6 +651,26 @@ pub(crate) async fn dispatch(
         gateway.telemetry.upstream_fallback();
     }
 
+    let mut upstream = upstream;
+    // The provider's own refusal: logged with its status and a short reason, and a body that is too long, or a model's
+    // unusable tool call, is not passed on as it came (upstream_failure.rs).
+    if let UpstreamBody::Full(body) = &upstream.body
+        && let Some(verdict) = crate::upstream_failure::judge(upstream.status, body)
+    {
+        tracing::warn!(
+            provider = provider.id(),
+            upstream_status = upstream.status,
+            reason = verdict.code.unwrap_or("provider_refused"),
+            body_bytes = verdict.body_len,
+            "{}",
+            verdict.reason
+        );
+        upstream.status = verdict.status.as_u16();
+        if let Some(replacement) = verdict.body {
+            upstream.content_type = Some("application/json".to_owned());
+            upstream.body = UpstreamBody::Full(replacement);
+        }
+    }
     let status = StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::BAD_GATEWAY);
     let recorder = Recorder {
         gateway: Arc::clone(gateway),
