@@ -202,7 +202,9 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         None => None,
     };
     let gateway = Arc::new(Gateway {
-        catalogue: Arc::new(ConfigCatalogue::new(config.models.clone())),
+        catalogue: Arc::new(
+            ConfigCatalogue::new(config.models.clone()).with_upstreams(config.upstreams.clone()),
+        ),
         providers,
         identity,
         signed_agents,

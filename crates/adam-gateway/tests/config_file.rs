@@ -45,7 +45,22 @@ fn errors_of(text: &str) -> String {
 fn the_example_loads_and_the_keys_are_read_from_their_files() {
     let dir = tempfile::tempdir().unwrap();
     let config = load(&example(dir.path())).expect("the example is valid");
-    assert_eq!(config.models.len(), 3);
+    assert_eq!(config.models.len(), 4);
+    // The shared model: one catalogue entry, its first upstream's provider, and the three upstreams with their weights.
+    let shared = &config.upstreams["example-shared-model"];
+    assert_eq!(
+        shared
+            .iter()
+            .map(|u| (u.provider.as_str(), u.weight))
+            .collect::<Vec<_>>(),
+        [("anthropic", 50), ("gemini", 30), ("deepinfra", 20)]
+    );
+    assert_eq!(config.models[3].provider, "anthropic");
+    assert_eq!(
+        config.upstreams.len(),
+        1,
+        "a model with one provider has no upstreams"
+    );
     assert_eq!(config.providers[0].key.as_ref().unwrap().expose(), KEY);
     assert!(config.providers[0].supports.is_empty());
     // The Chat Completions provider of the example: its wire and its flavour are read.
@@ -955,4 +970,60 @@ fn the_background_settings_have_defaults_and_are_validated() {
     }
     let unknown = format!("{text}\nresponses: {{ background: {{ workers: 5 }} }}\n");
     assert!(load(&unknown).is_err());
+}
+
+#[test]
+fn a_model_with_upstreams_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let shared = "      - { provider: anthropic, providerModel: example-model-a, weight: 50 }\n      - { provider: gemini, providerModel: example-model-b, weight: 30 }\n      - { provider: deepinfra, providerModel: example-org/example-model, weight: 20 }\n";
+    assert!(base.contains(shared));
+    let with = |upstreams: &str| base.replace(shared, upstreams);
+
+    let sum = errors_of(&with(
+        "      - { provider: anthropic, providerModel: a, weight: 50 }\n      - { provider: gemini, providerModel: b, weight: 40 }\n",
+    ));
+    assert!(
+        sum.contains("models[3].upstreams") && sum.contains("sum to 90, not 100"),
+        "{sum}"
+    );
+
+    let zero = errors_of(&with(
+        "      - { provider: anthropic, providerModel: a, weight: 100 }\n      - { provider: gemini, providerModel: b, weight: 0 }\n",
+    ));
+    assert!(zero.contains("models[3].upstreams[1].weight"), "{zero}");
+
+    let twice = errors_of(&with(
+        "      - { provider: anthropic, providerModel: a, weight: 50 }\n      - { provider: anthropic, providerModel: b, weight: 50 }\n",
+    ));
+    assert!(
+        twice.contains("models[3].upstreams[1].provider") && twice.contains("second time"),
+        "{twice}"
+    );
+
+    let ghost = errors_of(&with(
+        "      - { provider: ghost, providerModel: a, weight: 100 }\n",
+    ));
+    assert!(
+        ghost.contains("models[3].upstreams[0].provider") && ghost.contains("no provider"),
+        "{ghost}"
+    );
+
+    // Both forms at once, or neither, is refused.
+    let both = errors_of(&base.replace(
+        "    name: Example Shared Model\n",
+        "    name: Example Shared Model\n    provider: deepinfra\n",
+    ));
+    assert!(
+        both.contains("models[3]") && both.contains("not both"),
+        "{both}"
+    );
+    let neither = errors_of(&base.replace(
+        "    provider: llama\n    providerModel: example-local-vision-model\n",
+        "",
+    ));
+    assert!(
+        neither.contains("models[2]") && neither.contains("or `upstreams`"),
+        "{neither}"
+    );
 }

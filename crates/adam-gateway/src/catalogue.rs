@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -149,10 +150,46 @@ pub trait Catalogue: Send + Sync {
     fn model(&self, id: &str) -> Option<Arc<ModelEntry>>;
 }
 
+/// One provider of a model that more than one provider serves (`models[].upstreams[]`), and the share of the
+/// model's calls it serves, in percent. A model's upstreams' weights sum to 100.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    /// `providers[].id`.
+    pub provider: String,
+    /// The name that provider knows the model by.
+    pub provider_model: String,
+    /// Its share of the model's calls, in percent (1 to 100).
+    pub weight: u32,
+}
+
+/// A stride coprime with 100: slot `n * STRIDE % 100` visits every slot from 0 to 99 once in any 100 calls, so the
+/// upstreams of a model take turns instead of serving their shares in blocks.
+const STRIDE: u64 = 37;
+
+/// The upstreams of one model, each as a ready catalogue entry, and where each one's slots end.
+#[derive(Debug)]
+struct Weighted {
+    entries: Vec<Arc<ModelEntry>>,
+    /// `ends[i]` is the sum of the weights up to and including upstream `i`; the last is 100.
+    ends: Vec<u32>,
+    calls: AtomicU64,
+}
+
+impl Weighted {
+    fn pick(&self) -> Arc<ModelEntry> {
+        let n = self.calls.fetch_add(1, Ordering::Relaxed);
+        // `% 100` keeps the slot below 100, so it fits in a u32.
+        let slot = u32::try_from(n.wrapping_mul(STRIDE) % 100).unwrap_or(0);
+        let index = self.ends.iter().position(|end| slot < *end).unwrap_or(0);
+        Arc::clone(&self.entries[index])
+    }
+}
+
 /// The catalogue the configuration file describes.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ConfigCatalogue {
     models: BTreeMap<String, Arc<ModelEntry>>,
+    weighted: BTreeMap<String, Weighted>,
 }
 
 impl ConfigCatalogue {
@@ -164,7 +201,42 @@ impl ConfigCatalogue {
                 .into_iter()
                 .map(|model| (model.id.clone(), Arc::new(model)))
                 .collect(),
+            weighted: BTreeMap::new(),
         }
+    }
+
+    /// Serve the models named in `upstreams` from several providers, each upstream its weight's share of the calls.
+    /// Over any 100 calls on one replica, each upstream serves exactly its weight. The file's rules make the weights
+    /// of a model sum to 100; an id that names no model, or a list whose weights do not sum to 100, is ignored.
+    #[must_use]
+    pub fn with_upstreams(mut self, upstreams: BTreeMap<String, Vec<Upstream>>) -> Self {
+        for (id, list) in upstreams {
+            let Some(base) = self.models.get(&id) else {
+                continue;
+            };
+            let mut end = 0;
+            let mut ends = Vec::with_capacity(list.len());
+            let mut entries = Vec::with_capacity(list.len());
+            for upstream in &list {
+                end += upstream.weight;
+                ends.push(end);
+                let mut entry = ModelEntry::clone(base);
+                entry.provider.clone_from(&upstream.provider);
+                entry.provider_model.clone_from(&upstream.provider_model);
+                entries.push(Arc::new(entry));
+            }
+            if end == 100 {
+                self.weighted.insert(
+                    id,
+                    Weighted {
+                        entries,
+                        ends,
+                        calls: AtomicU64::new(0),
+                    },
+                );
+            }
+        }
+        self
     }
 }
 
@@ -174,7 +246,10 @@ impl Catalogue for ConfigCatalogue {
     }
 
     fn model(&self, id: &str) -> Option<Arc<ModelEntry>> {
-        self.models.get(id).cloned()
+        match self.weighted.get(id) {
+            Some(weighted) => Some(weighted.pick()),
+            None => self.models.get(id).cloned(),
+        }
     }
 }
 
@@ -319,7 +394,91 @@ impl ModelEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::{usd_per_token, usd_per_unit};
+    use std::collections::BTreeMap;
+
+    use super::{Catalogue, ConfigCatalogue, ModelEntry, Upstream, usd_per_token, usd_per_unit};
+
+    fn entry(id: &str) -> ModelEntry {
+        ModelEntry {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            provider: "first".to_owned(),
+            provider_model: "first-model".to_owned(),
+            created: 0,
+            context_length: 1,
+            input_modalities: vec!["text".to_owned()],
+            output_modalities: vec!["text".to_owned()],
+            supported_parameters: Vec::new(),
+            top_provider_context_length: 1,
+            max_completion_tokens: 1,
+            price: super::DisplayPrice::default(),
+            extras: super::ModelExtras::default(),
+        }
+    }
+
+    fn upstream(provider: &str, weight: u32) -> Upstream {
+        Upstream {
+            provider: provider.to_owned(),
+            provider_model: format!("{provider}-model"),
+            weight,
+        }
+    }
+
+    #[test]
+    fn each_upstream_serves_its_weight_of_every_hundred_calls() {
+        let catalogue = ConfigCatalogue::new(vec![entry("sonnet"), entry("plain")]).with_upstreams(
+            BTreeMap::from([(
+                "sonnet".to_owned(),
+                vec![upstream("a", 50), upstream("b", 30), upstream("c", 20)],
+            )]),
+        );
+        for _ in 0..3 {
+            let mut served = BTreeMap::<String, u32>::new();
+            for _ in 0..100 {
+                let model = catalogue.model("sonnet").expect("listed");
+                assert_eq!(model.id, "sonnet");
+                assert_eq!(model.provider_model, format!("{}-model", model.provider));
+                *served.entry(model.provider.clone()).or_default() += 1;
+            }
+            assert_eq!(
+                served,
+                BTreeMap::from([
+                    ("a".to_owned(), 50),
+                    ("b".to_owned(), 30),
+                    ("c".to_owned(), 20)
+                ])
+            );
+        }
+        // A model with one provider is untouched, and the list names each model once.
+        assert_eq!(catalogue.model("plain").expect("listed").provider, "first");
+        assert_eq!(catalogue.models().len(), 2);
+    }
+
+    #[test]
+    fn the_upstreams_take_turns() {
+        let catalogue = ConfigCatalogue::new(vec![entry("m")]).with_upstreams(BTreeMap::from([(
+            "m".to_owned(),
+            vec![upstream("a", 50), upstream("b", 50)],
+        )]));
+        let first: Vec<String> = (0..10)
+            .map(|_| catalogue.model("m").expect("listed").provider.clone())
+            .collect();
+        assert!(
+            first.iter().any(|p| p == "a") && first.iter().any(|p| p == "b"),
+            "{first:?}"
+        );
+    }
+
+    #[test]
+    fn weights_that_do_not_sum_to_100_are_ignored() {
+        let catalogue = ConfigCatalogue::new(vec![entry("m")]).with_upstreams(BTreeMap::from([(
+            "m".to_owned(),
+            vec![upstream("a", 60), upstream("b", 30)],
+        )]));
+        for _ in 0..20 {
+            assert_eq!(catalogue.model("m").expect("listed").provider, "first");
+        }
+    }
 
     #[test]
     fn a_price_prints_exactly_with_ten_decimals() {
