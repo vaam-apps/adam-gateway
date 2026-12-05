@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.5.2...adam-gateway-v4.6.0) (2026-12-05)
+
+
+### Features
+
+* **catalogue:** serve one model from several providers by weight ([#51](https://github.com/vaam-apps/adam-gateway/issues/51)) ([1136c46](https://github.com/vaam-apps/adam-gateway/commit/1136c46ef11a18943c294b9f63edcd9081c939fb)), closes [#50](https://github.com/vaam-apps/adam-gateway/issues/50)
+
 ## [4.5.2](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.5.1...adam-gateway-v4.5.2) (2026-12-05)
 
 
