@@ -16,7 +16,7 @@ Each provider-compatible surface has its own prefix, and no surface sits at the 
 
 | Surface | Key | Default | Routes |
 |---|---|---|---|
-| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/chat/completions` (legacy), `{prefix}/models`, `{prefix}/models/{id}` |
+| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/responses/{response_id}/context`, `{prefix}/chat/completions` (legacy), `{prefix}/models`, `{prefix}/models/{id}` |
 | Anthropic Messages | `surfaces.anthropic.basePath` | `/anthropic/v1` | `{prefix}/messages`, `{prefix}/models`, `{prefix}/models/{id}` |
 
 The gateway serves no Gemini-compatible surface. It speaks that wire only to providers, and a `surfaces.gemini` key is refused. A prefix of `/` is refused, and so is the same prefix for two surfaces. The old `/v1/...` paths answer 404, with no alias.
@@ -36,7 +36,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | A cloud agent's signed call, checked here and billed to its run's account ([signed agents](#signed-agents), off by default) | |
 | Usage facts (tokens, model, provider, account, timings) as an OpenTelemetry log record, from a JSON body and from the final stream event | The collector's price table, so a record has no cost yet |
 | `llm_streams_active`, `llm_flush_delay_seconds`, `llm_flush_late_total`, the GenAI metrics and spans; `/healthz`, `/readyz` | The load test of the study; key reload |
-| Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items and `previous_response_id` on any upstream | Conversations (`conversation`) |
+| Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items, the context breakdown and `previous_response_id` on any upstream | Conversations (`conversation`) |
 | Per-model rate limits, per account and in total ([rate limits](#rate-limits), off when `limits` is absent) | |
 | The budget gate: `enforce` asks adam-treasury's `getAllowed` before every metered call: 402 when refused, 503 `budget_unavailable` when it cannot be read ([the balance check](#the-balance-check)) | mTLS to adam-treasury |
 
@@ -129,6 +129,8 @@ A call that continues a stored response (`previous_response_id`) can land on ano
 ## Stored responses
 
 `responses.store` (off when absent) keeps each response the gateway answered, per account, so a caller can retrieve, delete and list its input items, and continue from it with `previous_response_id` on any upstream. Details: [stored responses](../../docs/response-store.md).
+
+`GET /openai/v1/responses/{id}/context` tells how much of the model's context window a stored conversation uses, split into eight categories (ADR-AG-0007). The total is the last turn's real usage; the split is estimated with the model's tokenizer and scaled to it. Not metered, no provider call. Details: [context breakdown](../../docs/context.md).
 
 ## Background responses
 

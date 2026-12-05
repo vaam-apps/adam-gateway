@@ -22,6 +22,8 @@
   (best effort, `llm_response_upstream_delete_failures_total`). `GET …/input_items` takes `after`, `limit` (1 to 100, default 20),
   `order` (`asc` or `desc`, default `desc`) and `include[]`. A read is not metered, needs the identity a create needs (`401`), and
   the limits and the balance do not apply to it. A store that does not answer is `503` `response_store_unavailable`.
+- **Context.** `GET {openai}/responses/{id}/context` reads the chain that ends with `{id}` and answers how much of the model's
+  context window it uses, by category. The same rules apply as for the other reads. Details: [context breakdown](context.md).
 - **`previous_response_id`.** With a store, an id the account does not have is `404`. A Responses provider that answered the stored
   response gets the id as it is. Any other upstream gets the input items and the output items of the whole chain, oldest first
   (each stored response records the id it continued), then the new input, in `input`, with the id removed. A chain with a missing

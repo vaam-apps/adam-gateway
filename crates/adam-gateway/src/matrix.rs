@@ -63,6 +63,8 @@ pub enum Endpoint {
     Delete,
     /// `GET /responses/{id}/input_items`.
     InputItems,
+    /// `GET /responses/{id}/context`: the context breakdown of a stored conversation (ADR-AG-0007).
+    Context,
     /// `POST /responses/{id}/cancel`.
     Cancel,
     /// `POST /responses/input_tokens`.
@@ -78,11 +80,12 @@ pub enum Endpoint {
 
 impl Endpoint {
     /// Every endpoint, in the order of the table.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Create,
         Self::Retrieve,
         Self::Delete,
         Self::InputItems,
+        Self::Context,
         Self::Cancel,
         Self::InputTokens,
         Self::Compact,
@@ -98,6 +101,7 @@ impl Endpoint {
             Self::Retrieve => "`GET /responses/{id}`",
             Self::Delete => "`DELETE /responses/{id}`",
             Self::InputItems => "`GET /responses/{id}/input_items`",
+            Self::Context => "`GET /responses/{id}/context`",
             Self::Cancel => "`POST /responses/{id}/cancel`",
             Self::InputTokens => "`POST /responses/input_tokens`",
             Self::Compact => "`POST /responses/compact`",
@@ -205,6 +209,10 @@ pub fn endpoint(wire: UpstreamWire, endpoint: Endpoint) -> Cell {
         ),
         (Endpoint::Delete, _) => cell(Emulate, "from the response store"),
         (Endpoint::InputItems, _) => cell(Emulate, "from the response store"),
+        (Endpoint::Context, _) => cell(
+            Emulate,
+            "from the response store and the catalogue; no provider call",
+        ),
         (Endpoint::Cancel, _) => cell(Emulate, "the gateway runs and stops the task"),
         (Endpoint::InputTokens, Responses) => Cell {
             handling: Emulate,

@@ -203,34 +203,7 @@ pub(crate) async fn continue_from(
     if same_responses_provider(&previous) {
         return Ok(Continuation::PassThrough);
     }
-    let not_found = || GatewayError::ResponseNotFound(previous_id.to_owned());
-    // Each response keeps only its own input items, so the history is every ancestor's input and output, oldest first. A
-    // chain with a missing link (expired, deleted) is not a history: the caller hears `response_not_found`, as for an
-    // unknown id, and sends the whole conversation again.
-    let mut ancestors = Vec::new();
-    let mut cursor = Some((previous_id.to_owned(), previous));
-    while let Some((id, record)) = cursor {
-        let items = store
-            .input_items(&caller.account_id, &id)
-            .await
-            .map_err(unavailable)?
-            .ok_or_else(not_found)?;
-        let next = record.previous.clone();
-        ancestors.push((record, items));
-        cursor = match next {
-            None => None,
-            Some(_) if ancestors.len() >= MAX_CHAIN => return Err(not_found()),
-            Some(next) if !valid_response_id(&next) => return Err(not_found()),
-            Some(next) => {
-                let record = store
-                    .get(&caller.account_id, &next)
-                    .await
-                    .map_err(unavailable)?
-                    .ok_or_else(not_found)?;
-                Some((next, record))
-            }
-        };
-    }
+    let ancestors = chain(store, telemetry, &caller.account_id, previous_id, previous).await?;
     let mut history: Vec<Value> = Vec::new();
     for (record, items) in ancestors.into_iter().rev() {
         history.extend(items);
@@ -258,6 +231,56 @@ pub(crate) async fn continue_from(
     request.insert("input".to_owned(), Value::Array(history));
     request.remove("previous_response_id");
     Ok(Continuation::Emulated)
+}
+
+/// A stored response and its own input items: one link of a chain.
+pub(crate) type Link = (StoredResponse, Vec<Value>);
+
+/// The chain that ends with `latest` (the response `id` of `account`), newest first: each response with its input items,
+/// back through the id each one continued. A chain with a missing link (expired, deleted), or longer than [`MAX_CHAIN`],
+/// is not a history: the caller hears `response_not_found` for `id`, as for an unknown id.
+///
+/// # Errors
+/// [`GatewayError::ResponseNotFound`] for a broken or too long chain; [`GatewayError::ResponseStoreUnavailable`] when the
+/// store did not answer.
+pub(crate) async fn chain(
+    store: &dyn ResponseStore,
+    telemetry: &Telemetry,
+    account: &str,
+    id: &str,
+    latest: StoredResponse,
+) -> Result<Vec<Link>, GatewayError> {
+    let unavailable = |_: StoreError| {
+        telemetry.response_store_failure("get");
+        GatewayError::ResponseStoreUnavailable
+    };
+    let not_found = || GatewayError::ResponseNotFound(id.to_owned());
+    // Each response keeps only its own input items, so the history is every ancestor's input and output.
+    let mut links = Vec::new();
+    let mut cursor = Some((id.to_owned(), latest));
+    while let Some((at, record)) = cursor {
+        let items = store
+            .input_items(account, &at)
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(not_found)?;
+        let next = record.previous.clone();
+        links.push((record, items));
+        cursor = match next {
+            None => None,
+            Some(_) if links.len() >= MAX_CHAIN => return Err(not_found()),
+            Some(next) if !valid_response_id(&next) => return Err(not_found()),
+            Some(next) => {
+                let record = store
+                    .get(account, &next)
+                    .await
+                    .map_err(unavailable)?
+                    .ok_or_else(not_found)?;
+                Some((next, record))
+            }
+        };
+    }
+    Ok(links)
 }
 
 // ---- the reads ----

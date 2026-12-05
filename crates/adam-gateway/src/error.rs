@@ -98,6 +98,10 @@ pub enum GatewayError {
     /// `stream=true` on a retrieve of a response that is not a background one: it has no event log to replay.
     #[error("streaming a stored response is not supported")]
     StreamNotSupported,
+    /// `GET …/context` of a response with no usage: a background one still running, or one that ended before the
+    /// provider counted it (ADR-AG-0007). The total cannot be stated.
+    #[error("the response has no usage")]
+    ContextUnavailable(String),
     /// `background: true` on a gateway with no `responses.store` (ADR-AG-0001, decision 2).
     #[error("background needs a response store")]
     BackgroundRequiresStore,
@@ -311,6 +315,16 @@ impl GatewayError {
                 "stream_not_supported",
                 Some("stream"),
                 "Only a background response can be streamed after it was created.".to_owned(),
+            ),
+            Self::ContextUnavailable(id) => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "context_unavailable",
+                None,
+                format!(
+                    "The response '{}' has no usage yet: it is still running, or it ended before the provider counted it. Ask for a completed response.",
+                    id.chars().take(128).collect::<String>()
+                ),
             ),
             Self::BackgroundRequiresStore => (
                 StatusCode::BAD_REQUEST,
