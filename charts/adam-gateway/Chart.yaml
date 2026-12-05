@@ -4,8 +4,8 @@ description: >-
   adam-gateway (ADR-0058): POST /openai/v1/responses over a model provider, SSE or the compact
   answer stream, usage facts as OpenTelemetry records; no database, no authentication of its own
 type: application
-version: 4.8.0 # x-release-please-version
-appVersion: "4.8.0" # x-release-please-version
+version: 4.9.0 # x-release-please-version
+appVersion: "4.9.0" # x-release-please-version
 kubeVersion: '>=1.31.0-0'
 dependencies:
   - name: common
