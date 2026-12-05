@@ -677,7 +677,11 @@ fn limits_rules(file: &FileConfig, section: &LimitsSection, errors: &mut Vec<Fil
         // A model that lists neither is unlimited, even under a default.
         one_limit(errors, format!("{key}.models.{id}"), limit, true);
     }
-    if section.default.is_none() && section.models.is_empty() {
+    // With the budget enforcing, the section's Redis also counts the in-flight cap (ADR-AG-0004), so a section with
+    // only `redis` is the cap alone. Without it, such a section counts nothing.
+    let caps =
+        BudgetModeSetting::parse(file.budget.mode.as_deref()) == Ok(BudgetModeSetting::Enforce);
+    if section.default.is_none() && section.models.is_empty() && !caps {
         errors.push(FileError::rule(
             key,
             "limits nothing: give `default` or `models`, or remove the section",
