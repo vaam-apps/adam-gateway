@@ -661,8 +661,9 @@ pub(crate) async fn dispatch(
             provider = provider.id(),
             upstream_status = upstream.status,
             reason = verdict.code.unwrap_or("provider_refused"),
-            upstream_message = %verdict.reason,
-            "the model provider refused the call"
+            body_bytes = verdict.body_len,
+            "{}",
+            verdict.reason
         );
         upstream.status = verdict.status.as_u16();
         if let Some(replacement) = verdict.body {
