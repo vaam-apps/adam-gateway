@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use adam_gateway::signed_agents::{SignedAgents, SignedAgentsSettings};
 use adam_request_verify::cose::{Key, sha256};
-use adam_request_verify::sign::{Signer, prompt_binding, seal};
+use adam_request_verify::sign::{SignedBody, Signer, prompt_binding, seal};
 use adam_request_verify::testkit::{FixedClock, MemoryStore};
 use adam_request_verify::verify::{Limits, Verifier};
 use base64::Engine as _;
@@ -71,16 +71,27 @@ impl World {
         signer
     }
 
-    /// A call signed as another-signer signs one with a body: a COSE stream, `mode=single`.
-    fn streamed(&self, signer: &Signer, body: &Value) -> reqwest::RequestBuilder {
+    /// A call signed as another-signer signs one with a body: a single message up to 4096 bytes, a stream above.
+    fn called(&self, signer: &Signer, body: &Value) -> reqwest::RequestBuilder {
         let data = serde_json::to_vec(body).unwrap();
-        let stream = signer.stream("POST", PATH, "application/json", &data, None, NOW + 60);
-        self.harness
+        self.post_signed(
+            PATH,
+            &signer.signed_body("POST", PATH, "application/json", &data, NOW + 60),
+        )
+    }
+
+    /// A signed body as it goes on the wire: its media type, and its `Stream-Header` when it has one.
+    fn post_signed(&self, path: &str, signed: &SignedBody) -> reqwest::RequestBuilder {
+        let request = self
+            .harness
             .client
-            .post(format!("{}{PATH}", self.harness.base))
-            .header("stream-header", stream.header)
-            .header("content-type", stream.content_type)
-            .body(stream.body)
+            .post(format!("{}{path}", self.harness.base))
+            .header("content-type", &signed.content_type)
+            .body(signed.body.clone());
+        match &signed.header {
+            Some(header) => request.header("stream-header", header),
+            None => request,
+        }
     }
 
     /// A call with a `Request-Signature` over a plain body.
@@ -194,7 +205,7 @@ async fn an_honest_call_is_billed_to_the_person_who_signed_the_prompt() {
     let agent = world.key("workload-adam", "agent").await;
     let device = world.device("phone").await;
     let (status, body) = answer(
-        with(world.streamed(&agent, &ask()), &prompt(&device, NOW - 30))
+        with(world.called(&agent, &ask()), &prompt(&device, NOW - 30))
             // a run id is correlation only, and a stamp the agent made up is nothing on this path
             .header("x-run-id", "run-1")
             .header("x-edge-verified", "1")
@@ -212,7 +223,7 @@ async fn an_honest_call_is_billed_to_the_person_who_signed_the_prompt() {
     assert_eq!(events[0].thread_id.as_deref(), Some(THREAD));
     assert_eq!(events[0].message_id.as_deref(), Some(MESSAGE));
     let seen = world.harness.stub.seen.lock().await;
-    // the provider got the stream's content, not the COSE framing, and none of the headers of the path
+    // the provider got the signed content, not the COSE framing, and none of the headers of the path
     assert_eq!(seen[0].body["input"], "hi");
     for name in [
         "prompt-user-signature",
@@ -224,6 +235,116 @@ async fn an_honest_call_is_billed_to_the_person_who_signed_the_prompt() {
         "x-edge-verified",
     ] {
         assert!(!seen[0].headers.contains_key(name), "{name} went upstream");
+    }
+}
+
+#[tokio::test]
+async fn a_body_over_the_threshold_is_a_signed_stream_and_is_billed_the_same_way() {
+    let world = world().await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    // a request the single message cannot hold: 100 000 bytes of input, in a stream of chunks
+    let long = "a".repeat(100_000);
+    let body = json!({"model": "m-json", "input": long});
+    let data = serde_json::to_vec(&body).unwrap();
+    let signed = agent.signed_body("POST", PATH, "application/json", &data, NOW + 60);
+    assert!(signed.header.is_some(), "a body this long is a stream");
+    let (status, answer_body) = answer(with(
+        world.post_signed(PATH, &signed),
+        &prompt(&device, NOW),
+    ))
+    .await;
+    assert_eq!(status, 200, "{answer_body}");
+    assert_eq!(world.harness.usage.wait_for(1).await[0].account_id, PERSON);
+    let seen = world.harness.stub.seen.lock().await;
+    assert_eq!(seen[0].body["input"], long.as_str());
+    assert!(!seen[0].headers.contains_key("stream-header"));
+}
+
+#[tokio::test]
+async fn a_small_body_is_a_single_message_with_no_stream_header() {
+    let world = world().await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let data = serde_json::to_vec(&ask()).unwrap();
+    let signed = agent.signed_body("POST", PATH, "application/json", &data, NOW + 60);
+    assert!(signed.header.is_none(), "a small body is a single message");
+    let (status, body) = answer(with(
+        world.post_signed(PATH, &signed),
+        &prompt(&device, NOW),
+    ))
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let seen = world.harness.stub.seen.lock().await;
+    assert_eq!(
+        seen[0].headers.get("content-type").map(String::as_str),
+        Some("application/json"),
+        "the provider got the inner content type"
+    );
+}
+
+#[tokio::test]
+async fn the_wire_before_this_one_and_an_unknown_version_are_a_415() {
+    let world = world().await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let data = serde_json::to_vec(&ask()).unwrap();
+    let message = agent.signed_body("POST", PATH, "application/json", &data, NOW + 60);
+    let stream = agent.stream("POST", PATH, "application/json", &data, 32, NOW + 60);
+    for media in [
+        "application/vnd.another.cose-stream+cbor-seq; v=1; chunk=32; alg=-19; kind=bytes; mode=sig",
+        "application/vnd.another.cose+cbor-seq; v=2",
+        "application/vnd.another.cose+cbor-seq",
+    ] {
+        for signed in [&message, &stream] {
+            let other = SignedBody {
+                header: signed.header.clone(),
+                content_type: media.to_owned(),
+                body: signed.body.clone(),
+            };
+            assert_refused(
+                &world,
+                with(world.post_signed(PATH, &other), &prompt(&device, NOW)),
+                415,
+                "unsupported_media_type",
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_body_that_is_not_the_wire_it_names_is_refused() {
+    let world = world().await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let data = serde_json::to_vec(&ask()).unwrap();
+    let message = agent.signed_body("POST", PATH, "application/json", &data, NOW + 60);
+    let stream = agent.stream("POST", PATH, "application/json", &data, 32, NOW + 60);
+    // a stream's body with no `Stream-Header`, a message in one, and plain JSON under the media type
+    let headerless = SignedBody {
+        header: None,
+        content_type: stream.content_type.clone(),
+        body: stream.body.clone(),
+    };
+    let in_header = SignedBody {
+        header: Some(URL_SAFE_NO_PAD.encode(&message.body)),
+        content_type: message.content_type.clone(),
+        body: message.body.clone(),
+    };
+    let plain = SignedBody {
+        header: None,
+        content_type: message.content_type.clone(),
+        body: data.clone(),
+    };
+    for refused in [&headerless, &in_header, &plain] {
+        assert_refused(
+            &world,
+            with(world.post_signed(PATH, refused), &prompt(&device, NOW)),
+            401,
+            "signature_refused",
+        )
+        .await;
     }
 }
 
@@ -249,13 +370,13 @@ async fn one_envelope_pays_for_every_call_of_its_run_until_it_expires() {
     // a whole day old, to the second: still good, and it is reused, not claimed
     let old = prompt(&device, NOW - MAX_AGE);
     for _ in 0..3 {
-        let (status, body) = answer(with(world.streamed(&agent, &ask()), &old)).await;
+        let (status, body) = answer(with(world.called(&agent, &ask()), &old)).await;
         assert_eq!(status, 200, "{body}");
     }
     assert_eq!(world.harness.usage.wait_for(3).await.len(), 3);
     // a webhook's certificate signs like a device
     let webhook = world.device("webhook").await;
-    let (status, body) = answer(with(world.streamed(&agent, &ask()), &prompt(&webhook, NOW))).await;
+    let (status, body) = answer(with(world.called(&agent, &ask()), &prompt(&webhook, NOW))).await;
     assert_eq!(status, 200, "{body}");
 }
 
@@ -266,11 +387,11 @@ async fn a_call_without_both_prompt_headers_once_each_is_refused() {
     let device = world.device("phone").await;
     let honest = prompt(&device, NOW);
     let code = "prompt_signature_required";
-    assert_refused(&world, world.streamed(&agent, &ask()), 401, code).await;
+    assert_refused(&world, world.called(&agent, &ask()), 401, code).await;
     assert_refused(
         &world,
         world
-            .streamed(&agent, &ask())
+            .called(&agent, &ask())
             .header("prompt-user-signature", &honest.envelope),
         401,
         code,
@@ -279,7 +400,7 @@ async fn a_call_without_both_prompt_headers_once_each_is_refused() {
     assert_refused(
         &world,
         world
-            .streamed(&agent, &ask())
+            .called(&agent, &ask())
             .header("prompt-binding", &honest.binding),
         401,
         code,
@@ -287,14 +408,14 @@ async fn a_call_without_both_prompt_headers_once_each_is_refused() {
     .await;
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &honest).header("prompt-binding", &honest.binding),
+        with(world.called(&agent, &ask()), &honest).header("prompt-binding", &honest.binding),
         401,
         code,
     )
     .await;
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &honest)
+        with(world.called(&agent, &ask()), &honest)
             .header("prompt-user-signature", &honest.envelope),
         401,
         code,
@@ -303,7 +424,7 @@ async fn a_call_without_both_prompt_headers_once_each_is_refused() {
     assert_refused(
         &world,
         world
-            .streamed(&agent, &ask())
+            .called(&agent, &ask())
             .header("prompt-user-signature", "")
             .header("prompt-binding", &honest.binding),
         401,
@@ -312,7 +433,7 @@ async fn a_call_without_both_prompt_headers_once_each_is_refused() {
     .await;
     // the prompt is read before the workload's signature: an unknown key learns nothing more
     let stranger = Signer::generate(true);
-    assert_refused(&world, world.streamed(&stranger, &ask()), 401, code).await;
+    assert_refused(&world, world.called(&stranger, &ask()), 401, code).await;
 }
 
 #[tokio::test]
@@ -331,7 +452,7 @@ async fn a_binding_that_is_not_the_envelopes_p_is_refused() {
         THREAD,
     ));
     let request = world
-        .streamed(&agent, &ask())
+        .called(&agent, &ask())
         .header("prompt-user-signature", &honest.envelope)
         .header("prompt-binding", other);
     assert_refused(&world, request, 403, code).await;
@@ -350,14 +471,14 @@ async fn a_binding_that_is_not_the_envelopes_p_is_refused() {
         "A".repeat(2000),
     ] {
         let request = world
-            .streamed(&agent, &ask())
+            .called(&agent, &ask())
             .header("prompt-user-signature", &honest.envelope)
             .header("prompt-binding", binding);
         assert_refused(&world, request, 403, code).await;
     }
     // an envelope that is not a COSE message, or one with a payload that is not 32 bytes
     let request = world
-        .streamed(&agent, &ask())
+        .called(&agent, &ask())
         .header("prompt-user-signature", URL_SAFE_NO_PAD.encode(b"nope"))
         .header("prompt-binding", &honest.binding);
     assert_refused(&world, request, 403, code).await;
@@ -368,7 +489,7 @@ async fn a_binding_that_is_not_the_envelopes_p_is_refused() {
     };
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &wrong),
+        with(world.called(&agent, &ask()), &wrong),
         403,
         code,
     )
@@ -383,7 +504,7 @@ async fn an_envelope_that_is_too_old_or_from_the_future_is_expired() {
     for iat in [NOW - MAX_AGE - 1, NOW + 61] {
         assert_refused(
             &world,
-            with(world.streamed(&agent, &ask()), &prompt(&device, iat)),
+            with(world.called(&agent, &ask()), &prompt(&device, iat)),
             403,
             "prompt_expired",
         )
@@ -391,7 +512,7 @@ async fn an_envelope_that_is_too_old_or_from_the_future_is_expired() {
     }
     // sixty seconds ahead is a clock's skew, not the future
     let (status, body) = answer(with(
-        world.streamed(&agent, &ask()),
+        world.called(&agent, &ask()),
         &prompt(&device, NOW + 60),
     ))
     .await;
@@ -407,7 +528,7 @@ async fn a_key_that_is_not_an_agents_cannot_carry_a_prompt_to_the_gateway() {
         let key = world.key("person-1", kind).await;
         assert_refused(
             &world,
-            with(world.streamed(&key, &ask()), &honest),
+            with(world.called(&key, &ask()), &honest),
             403,
             "agent_key_required",
         )
@@ -431,7 +552,7 @@ async fn the_workloads_own_signature_is_still_checked() {
     let stranger = Signer::generate(true);
     assert_refused(
         &world,
-        with(world.streamed(&stranger, &ask()), &honest),
+        with(world.called(&stranger, &ask()), &honest),
         401,
         "signature_refused",
     )
@@ -466,7 +587,7 @@ async fn a_prompt_key_that_is_not_a_valid_prompt_key_is_refused() {
             .store
             .put(&device.kid, &seal(&world.idp, &device.kid, &record))
             .await;
-        let request = with(world.streamed(&agent, &ask()), &prompt(&device, NOW));
+        let request = with(world.called(&agent, &ask()), &prompt(&device, NOW));
         let (status, body) = answer(request).await;
         assert_eq!(status, 403, "{what}: {body}");
         assert_eq!(body["error"]["code"], code, "{what}: {body}");
@@ -475,7 +596,7 @@ async fn a_prompt_key_that_is_not_a_valid_prompt_key_is_refused() {
     let stranger = Signer::generate(true);
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &prompt(&stranger, NOW)),
+        with(world.called(&agent, &ask()), &prompt(&stranger, NOW)),
         403,
         code,
     )
@@ -485,7 +606,7 @@ async fn a_prompt_key_that_is_not_a_valid_prompt_key_is_refused() {
     world.store.deny_kid(PERSON, &revoked.kid).await;
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &prompt(&revoked, NOW)),
+        with(world.called(&agent, &ask()), &prompt(&revoked, NOW)),
         403,
         code,
     )
@@ -494,7 +615,7 @@ async fn a_prompt_key_that_is_not_a_valid_prompt_key_is_refused() {
     world.store.deny_sub(PERSON).await;
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &prompt(&blocked, NOW)),
+        with(world.called(&agent, &ask()), &prompt(&blocked, NOW)),
         403,
         code,
     )
@@ -515,7 +636,7 @@ async fn an_envelope_with_a_bad_signature_is_refused() {
     };
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &elsewhere),
+        with(world.called(&agent, &ask()), &elsewhere),
         403,
         code,
     )
@@ -530,7 +651,7 @@ async fn an_envelope_with_a_bad_signature_is_refused() {
     };
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &flipped),
+        with(world.called(&agent, &ask()), &flipped),
         403,
         code,
     )
@@ -552,7 +673,7 @@ async fn an_envelope_with_a_bad_signature_is_refused() {
     };
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &forged),
+        with(world.called(&agent, &ask()), &forged),
         403,
         code,
     )
@@ -564,7 +685,7 @@ async fn an_unreadable_store_is_unavailable_and_nothing_is_called() {
     let world = world().await;
     let agent = world.key("workload-adam", "agent").await;
     let device = world.device("phone").await;
-    let request = with(world.streamed(&agent, &ask()), &prompt(&device, NOW));
+    let request = with(world.called(&agent, &ask()), &prompt(&device, NOW));
     world.store.set_down(true);
     assert_refused(&world, request, 503, "signature_unavailable").await;
 }
@@ -604,17 +725,8 @@ async fn a_refusal_on_the_messages_front_door_is_in_anthropics_shape() {
     let data =
         serde_json::to_vec(&json!({"model": "m-json", "max_tokens": 16, "messages": []})).unwrap();
     let path = "/anthropic/v1/messages";
-    let stream = agent.stream("POST", path, "application/json", &data, None, NOW + 60);
-    let (status, body) = answer(
-        world
-            .harness
-            .client
-            .post(format!("{}{path}", world.harness.base))
-            .header("stream-header", stream.header)
-            .header("content-type", stream.content_type)
-            .body(stream.body),
-    )
-    .await;
+    let signed = agent.signed_body("POST", path, "application/json", &data, NOW + 60);
+    let (status, body) = answer(world.post_signed(path, &signed)).await;
     assert_eq!(status, 401, "{body}");
     assert_eq!(body["type"], "error");
     assert_eq!(
@@ -631,7 +743,7 @@ async fn a_prompt_signed_for_another_agent_is_refused() {
     let device = world.device("phone").await;
     assert_refused(
         &world,
-        with(world.streamed(&browser, &ask()), &prompt(&device, NOW)),
+        with(world.called(&browser, &ask()), &prompt(&device, NOW)),
         403,
         "prompt_signature_invalid",
     )
@@ -646,7 +758,7 @@ async fn the_orchestrators_workload_may_carry_any_agents_envelope() {
         .await;
     let device = world.device("web").await;
     let (status, body) = answer(with(
-        world.streamed(&orchestrator, &ask()),
+        world.called(&orchestrator, &ask()),
         &prompt(&device, NOW),
     ))
     .await;
@@ -671,7 +783,7 @@ async fn a_prompt_certificate_outside_its_validity_parks_the_run() {
             .put(&device.kid, &seal(&world.idp, &device.kid, &record))
             .await;
         let (status, body) =
-            answer(with(world.streamed(&agent, &ask()), &prompt(&device, NOW))).await;
+            answer(with(world.called(&agent, &ask()), &prompt(&device, NOW))).await;
         assert_eq!(status, 403, "{what}: {body}");
         assert_eq!(body["error"]["code"], "prompt_expired", "{what}: {body}");
     }
@@ -685,7 +797,7 @@ async fn a_workload_whose_name_cannot_be_logged_is_not_an_agent() {
     let device = world.device("phone").await;
     assert_refused(
         &world,
-        with(world.streamed(&agent, &ask()), &prompt(&device, NOW)),
+        with(world.called(&agent, &ask()), &prompt(&device, NOW)),
         403,
         "agent_key_required",
     )

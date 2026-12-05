@@ -25,8 +25,8 @@ await_holding_refcell_ref = "deny"
 [workspace.dependencies]
 adam-billing = { path = "crates/adam-billing" }
 # The stream crates live in vaam-apps/adam-stream, pinned to a full sha: a wire change lands there first, then this pin moves.
-adam-cose-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "1576bafe42b5f61f0dca4f25e030aaa0948b814c" }
-adam-llm-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "1576bafe42b5f61f0dca4f25e030aaa0948b814c" }
+adam-cose-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "5ffd71cf13bca6ecd1475b0c32c6bab62a7f837e" }
+adam-llm-stream = { git = "https://github.com/vaam-apps/adam-stream", rev = "5ffd71cf13bca6ecd1475b0c32c6bab62a7f837e" }
 adam-request-verify = { path = "crates/adam-request-verify" }
 adam-service = { path = "crates/adam-service", default-features = false }
 anyhow = "1"

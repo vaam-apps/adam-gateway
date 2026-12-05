@@ -9,7 +9,7 @@
 #   external   the servers are up already and the ANOTHER_TEST_* variables name them (CI: Redis is a `services:`
 #              container on 6379, the cluster is started here as containers)
 #
-# The tests read ADR-0033's and ADR-0034's reference vectors in docs/adr/vectors: they must stay byte-identical.
+# The tests read ADR-0033 and ADR-0034 reference vectors, and the signed-body vectors copied from the stream codec, in docs/adr/vectors: they must stay byte-identical.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tools/ci/lib.sh

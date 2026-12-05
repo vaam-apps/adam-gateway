@@ -117,7 +117,7 @@ impl EdgeKind {
 /// Which credential the edge checked (`x-edge-auth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EdgeAuth {
-    /// A request signature or a signed stream of a device key (ADR-0068).
+    /// A request signature or a signed body of a device key (ADR-0068).
     Signature,
     /// the identity provider's access token (ADR-0077 decision 4).
     Bearer,

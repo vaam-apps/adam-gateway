@@ -28,13 +28,18 @@ enum Pair {
     P256(EcdsaKeyPair),
 }
 
-/// A signed stream, ready to send.
-pub struct SignedStream {
-    /// The `Stream-Header` value.
-    pub header: String,
+/// The longest body [`Signer::signed_body`] signs as a single message, in bytes. A longer one is a stream.
+pub const MESSAGE_MAX: usize = 4096;
+/// The chunk size of the streams [`Signer::signed_body`] writes, in bytes.
+pub const STREAM_CHUNK: usize = 16 * 1024;
+
+/// A signed body, ready to send, in `application/vnd.another.cose+cbor-seq; v=1`.
+pub struct SignedBody {
+    /// The `Stream-Header` value (item 0 and item 1, base64url): a stream has it, a single message does not.
+    pub header: Option<String>,
     /// The `Content-Type`.
     pub content_type: String,
-    /// The body: the header item, then the chunks.
+    /// The body: for a stream, items 0 and 1 and then the chunks; for a single message, one `COSE_Sign1`.
     pub body: Vec<u8>,
 }
 
@@ -284,8 +289,59 @@ impl Signer {
         )
     }
 
-    /// A signed stream of `data`, with Ed25519 or P-256 as the key is: `mode=single` when `chunk` is `None`, else `mode=sig` in
-    /// chunks of `chunk` bytes.
+    fn params<'a>(
+        &self,
+        method: &'a str,
+        path: &'a str,
+        inner_content_type: &'a str,
+        chunk: usize,
+        exp: i64,
+    ) -> adam_cose_stream::Params<'a> {
+        adam_cose_stream::Params {
+            alg: if self.is_ed25519() {
+                adam_cose_stream::Alg::Ed25519
+            } else {
+                adam_cose_stream::Alg::Esp256
+            },
+            method,
+            path,
+            content_type: inner_content_type,
+            exp,
+            config: adam_cose_stream::StreamConfig::new(chunk),
+        }
+    }
+
+    /// `data` as a signed single message: one `COSE_Sign1` that attaches it, with the configuration and the claims in its
+    /// protected header. The configuration names [`MESSAGE_MAX`] as the longest body, so a longer `data` is written and refused
+    /// by every verifier.
+    #[must_use]
+    pub fn message(
+        &self,
+        method: &str,
+        path: &str,
+        inner_content_type: &str,
+        data: &[u8],
+        exp: i64,
+    ) -> SignedBody {
+        let e = adam_cose_stream::encode_message(
+            &|m| self.sign(m),
+            self.kid,
+            rand::<16>(&self.rng),
+            &self.params(method, path, inner_content_type, MESSAGE_MAX, exp),
+            data,
+        );
+        SignedBody {
+            header: None,
+            content_type: e.media_type,
+            body: e.body,
+        }
+    }
+
+    /// `data` as a signed stream in chunks of `chunk` bytes: item 0 (the configuration), item 1 (the header), then the chained
+    /// chunks. The `Stream-Header` is items 0 and 1.
+    ///
+    /// # Panics
+    /// When `chunk` is zero.
     #[must_use]
     pub fn stream(
         &self,
@@ -293,32 +349,39 @@ impl Signer {
         path: &str,
         inner_content_type: &str,
         data: &[u8],
-        chunk: Option<usize>,
+        chunk: usize,
         exp: i64,
-    ) -> SignedStream {
+    ) -> SignedBody {
         let e = adam_cose_stream::encode_stream(
             &|m| self.sign(m),
             self.kid,
             rand::<16>(&self.rng),
             rand::<16>(&self.rng),
-            &adam_cose_stream::Params {
-                alg: if self.is_ed25519() {
-                    adam_cose_stream::Alg::Ed25519
-                } else {
-                    adam_cose_stream::Alg::Esp256
-                },
-                method,
-                path,
-                content_type: inner_content_type,
-                exp,
-                chunk,
-            },
+            &self.params(method, path, inner_content_type, chunk, exp),
             data,
         );
-        SignedStream {
-            header: URL_SAFE_NO_PAD.encode(&e.header),
+        SignedBody {
+            header: Some(URL_SAFE_NO_PAD.encode(&e.header)),
             content_type: e.media_type,
             body: e.body,
+        }
+    }
+
+    /// `data` the way a client signs a call with a body: a single message when it is at most [`MESSAGE_MAX`] bytes, a stream
+    /// of [`STREAM_CHUNK`]-byte chunks above that.
+    #[must_use]
+    pub fn signed_body(
+        &self,
+        method: &str,
+        path: &str,
+        inner_content_type: &str,
+        data: &[u8],
+        exp: i64,
+    ) -> SignedBody {
+        if data.len() <= MESSAGE_MAX {
+            self.message(method, path, inner_content_type, data, exp)
+        } else {
+            self.stream(method, path, inner_content_type, data, STREAM_CHUNK, exp)
         }
     }
 }

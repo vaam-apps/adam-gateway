@@ -412,7 +412,7 @@ pub struct RedisSection {
     /// A PEM file of the CA that signs a `rediss://` server's certificate.
     pub ca_file: Option<PathBuf>,
     /// The edge's `redis.keyPrefix` (default `edge:`). The records, the denylists and the replay claims are all read and
-    /// written under it, so a revocation the edge sees, the gateway sees, and one signed stream is never spent twice.
+    /// written under it, so a revocation the edge sees, the gateway sees, and one signed body is never spent twice.
     #[serde(default = "default_key_prefix")]
     pub key_prefix: String,
     /// The connection and answer timeout, milliseconds (default 150).

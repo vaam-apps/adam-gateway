@@ -1,5 +1,6 @@
 //! The edge against ADR-0033's and ADR-0034's vectors (`docs/adr/vectors/cose-signatures`): the request signatures of
-//! `calls.json`, the sealed records of `records.json` and the signed streams of `streams.json`.
+//! `calls.json` and the sealed records of `records.json`; and against the vectors of the signed body wire, `forms.json`
+//! (copied from the stream codec's repository): both forms, every refused case, through [`Verifier::admit`].
 //!
 //! Cases about a chain, a person's ownership of a run or a statement are not the edge's (the chain is checked once by
 //! the identity provider when it seals a record, and the edge stamps the signer and leaves "whose run" to the service); each skipped
@@ -12,11 +13,14 @@ use std::time::Duration;
 use adam_request_verify::cose::Key;
 use adam_request_verify::error::Reason;
 use adam_request_verify::ports::{CredentialStore, KeyHit, ReplayStore, Window};
-use adam_request_verify::stream::{Expect, HeaderItem, StreamBody};
+use adam_request_verify::record::KeyRecord;
+use adam_request_verify::sign::seal;
 use adam_request_verify::testkit::{FixedClock, MemoryStore};
 use adam_request_verify::verify::{Limits, Plan, Policy, ReqView, Verifier};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ring::rand::SystemRandom;
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::Value as J;
 
 const API_AUD: &str = "https://api.test.invalid";
@@ -115,7 +119,7 @@ async fn decide(case: &J) -> Result<(), Reason> {
     match verifier.admit(&view, &policy).await? {
         Plan::Done(_) => Ok(()),
         Plan::Buffer(p) => p.finish(&verifier, body).await.map(|_| ()),
-        Plan::Stream(_) => panic!("a request signature is not a stream"),
+        Plan::Stream(_) | Plan::Message(_) => panic!("a request signature is not a signed body"),
     }
 }
 
@@ -225,125 +229,145 @@ async fn a_revoked_kid_or_person_is_refused_at_once() {
     assert_eq!(result, Err(Reason::Revoked));
 }
 
-// ---- streams -----------------------------------------------------------------------------------
+// ---- the signed body wire ----------------------------------------------------------------------
 
-struct Streams {
-    s: J,
-    key: Key,
-}
+/// The request every case of `forms.json` is signed for.
+const FORMS_METHOD: &str = "PUT";
+const FORMS_PATH: &str = "/upload/golden";
 
-async fn streams() -> Streams {
-    let s = load("streams.json");
-    let store = store().await;
-    let kid = unhex(s["kid"].as_str().unwrap());
-    let sealed = store.lookup(&kid).await.unwrap().sealed.unwrap();
-    let record = adam_request_verify::record::open(&kid, &sealed, &idp()).unwrap();
-    Streams { s, key: record.key }
-}
-
-/// The edge's whole stream path over the bytes of a vector, fed in `piece`-byte pieces.
-fn run(
-    st: &Streams,
-    media: &str,
-    header: &[u8],
-    stream: &[u8],
-    now: i64,
-    piece: usize,
-) -> Result<Vec<u8>, Reason> {
-    let item = HeaderItem::parse(header)?;
-    let hdr = item.verify(
-        &st.key,
-        &Expect {
-            media_type: media,
-            method: "PUT",
-            path: "/upload/golden",
-            now,
-            max_lifetime: 900,
-            max_total: 64 << 20,
+/// What the verifier does with one case of `forms.json`, from a fresh store (no case spends another's nonce): the headers
+/// (`Stream-Header` for a stream, nothing for a single message), then the body as the plan says, in `piece`-byte reads.
+async fn run_case(forms: &J, case: &J, piece: usize, now: i64) -> Result<Vec<u8>, Reason> {
+    let key = &forms["keys"][case["alg"].as_str().unwrap()];
+    let kid = unhex(key["kid"].as_str().unwrap());
+    let public = unhex(key["public"].as_str().unwrap());
+    let rng = SystemRandom::new();
+    let idp =
+        Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref()).unwrap();
+    let record = KeyRecord {
+        key: Key {
+            ed25519: case["alg"] == "ed25519",
+            public,
         },
-    )?;
-    let mut body = StreamBody::new(hdr, st.key.clone(), header.to_vec(), 64 << 20);
-    let mut out = Vec::new();
-    for part in stream.chunks(piece) {
-        for c in body.push(part)? {
-            out.extend(c);
-        }
-    }
-    body.finish()?;
-    Ok(out)
-}
-
-#[tokio::test]
-async fn the_honest_streams_verify_however_they_arrive() {
-    let st = streams().await;
-    let now = st.s["now"].as_i64().unwrap();
-    for name in ["honest", "empty", "events", "single"] {
-        let media = st.s[name]["media_type"].as_str().unwrap();
-        let stream = unb64(st.s[name]["stream"].as_str().unwrap());
-        let header = unb64(st.s["stream_headers"][name].as_str().unwrap());
-        // the whole, a byte at a time, and in odd pieces: a chunk may be cut anywhere
-        for piece in [stream.len().max(1), 1, 7, 33] {
-            let got = run(&st, media, &header, &stream, now, piece)
-                .unwrap_or_else(|e| panic!("{name} in {piece}-byte pieces: {}", e.as_str()));
-            let want = match name {
-                "events" => st.s[name]["events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|e| e.as_str().unwrap())
-                    .collect::<String>()
-                    .into_bytes(),
-                _ => unb64(st.s[name]["body"].as_str().unwrap_or("")),
-            };
-            assert_eq!(got, want, "{name} in {piece}-byte pieces");
-        }
-    }
-}
-
-#[tokio::test]
-async fn the_refused_streams_are_refused_with_their_reasons() {
-    let st = streams().await;
-    let now = st.s["now"].as_i64().unwrap();
-    let media = st.s["honest"]["media_type"].as_str().unwrap();
-    for n in st.s["negatives"].as_array().unwrap() {
-        let stream = unb64(n["stream"].as_str().unwrap());
-        let header = unb64(n["stream_header"].as_str().unwrap());
-        for piece in [stream.len().max(1), 5] {
-            let got = run(&st, media, &header, &stream, now, piece);
-            assert_eq!(
-                got.map_err(Reason::as_str),
-                Err(n["expect"].as_str().unwrap()),
-                "{} in {piece}-byte pieces",
-                n["id"]
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_stream_is_refused_for_its_media_type_and_its_time() {
-    let st = streams().await;
-    let now = st.s["now"].as_i64().unwrap();
-    let media = st.s["single"]["media_type"].as_str().unwrap();
-    let stream = unb64(st.s["single"]["stream"].as_str().unwrap());
-    let header = unb64(st.s["stream_headers"]["single"].as_str().unwrap());
-    // the media type must agree with the signed header
-    assert_eq!(
-        run(
-            &st,
-            &media.replace("single", "sig"),
-            &header,
-            &stream,
-            now,
-            64
-        ),
-        Err(Reason::Malformed)
+        sub: "forms-person".into(),
+        device: "forms-device".into(),
+        kind: "agent".into(),
+        purpose: 3,
+        issuer_class: 2,
+        not_before: 0,
+        not_after: now + 100_000,
+    };
+    let store = MemoryStore::new();
+    store.put(&kid, &seal(&idp, &kid, &record)).await;
+    let verifier = Verifier::new(
+        store.clone(),
+        store.clone(),
+        store,
+        FixedClock::at(now),
+        Key {
+            ed25519: true,
+            public: idp.public_key().as_ref().to_vec(),
+        },
+        Limits::default(),
     );
-    // past `exp`
-    assert_eq!(
-        run(&st, media, &header, &stream, now + 601, 64),
-        Err(Reason::Expired)
+    let body = unb64(case["body"].as_str().unwrap());
+    let header = case["stream_header"].as_str();
+    let view = ReqView {
+        method: FORMS_METHOD,
+        addr: None,
+        path: FORMS_PATH,
+        query: None,
+        request_signature: None,
+        stream_header: header,
+        content_type: case["media_type"].as_str(),
+        has_body: true,
+        content_length: Some(body.len() as u64),
+    };
+    let policy = Policy {
+        audience: API_AUD,
+        max_body: 64 << 20,
+        max_stream: 64 << 20,
+    };
+    match verifier.admit(&view, &policy).await? {
+        Plan::Stream(plan) => {
+            assert_eq!(case["form"], "stream", "{}", case["id"]);
+            let mut stream = plan.body;
+            let mut out = Vec::new();
+            for part in body.chunks(piece.max(1)) {
+                for chunk in stream.push(part)? {
+                    out.extend(chunk);
+                }
+            }
+            stream.finish()?;
+            Ok(out)
+        }
+        Plan::Message(pending) => {
+            assert_eq!(case["form"], "message", "{}", case["id"]);
+            let signed = pending.finish(&verifier, &body).await?;
+            assert_eq!(signed.identity.sub, "forms-person");
+            Ok(signed.body)
+        }
+        Plan::Done(_) | Plan::Buffer(_) => {
+            panic!("{}: a signed body is a stream or a message", case["id"])
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_case_of_forms_json_gets_its_answer_however_the_body_arrives() {
+    let forms = load("forms.json");
+    let now = forms["now"].as_i64().unwrap();
+    let (mut honest, mut refused) = (0, 0);
+    for case in forms["cases"].as_array().unwrap() {
+        let id = case["id"].as_str().unwrap();
+        // the whole body, a byte at a time, and in odd pieces: a chunk may be cut anywhere
+        for piece in [usize::MAX, 1, 7, 33] {
+            let got = run_case(&forms, case, piece, now).await;
+            if let Some(want) = case.get("data") {
+                let got =
+                    got.unwrap_or_else(|e| panic!("{id} in {piece}-byte reads: {}", e.as_str()));
+                assert_eq!(
+                    got,
+                    unb64(want.as_str().unwrap()),
+                    "{id} in {piece}-byte reads"
+                );
+            } else {
+                assert_eq!(
+                    got.map_err(Reason::as_str),
+                    Err(case["expect"].as_str().unwrap()),
+                    "{id} in {piece}-byte reads"
+                );
+            }
+        }
+        if case.get("data").is_some() {
+            honest += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(
+        honest >= 14 && refused >= 20,
+        "{honest} honest and {refused} refused cases"
     );
+}
+
+#[tokio::test]
+async fn the_forms_vectors_name_the_new_refusals() {
+    // the three reasons this wire adds are all exercised by the file, and each has its label and class of 415
+    let forms = load("forms.json");
+    let wanted: std::collections::HashSet<&str> = forms["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["expect"].as_str())
+        .collect();
+    for reason in [
+        Reason::UnsupportedMediaType,
+        Reason::ConfigMismatch,
+        Reason::MissingConfig,
+    ] {
+        assert!(wanted.contains(reason.as_str()), "{}", reason.as_str());
+    }
 }
 
 #[tokio::test]

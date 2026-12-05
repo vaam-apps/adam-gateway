@@ -37,10 +37,6 @@ PATH = "/v1/chat/completions"
 BODY = '{"model":"test-model","messages":[{"role":"user","content":"Summarise the open pull requests of the example repository."}],"stream":true}'
 SIGNING_CLIENTS = ["another-direct", "another-direct-software", "another-store", "another-web"]
 USE = {"statement": 1, "prompt": 2, "turn": 3, "request": 4}
-# A stream chunk is signed over a structure of its own, with its own context string, so that a chunk signature can never be read
-# as a COSE_Sign1; the header item names the chunk hash with a private (below -65536) label, not RFC 9995's 258.
-CHUNK_CONTEXT = "AnotherStreamChunk/1"
-CHUNK_HASH_LABEL = -70000
 TEST_ONLY_KEY = b"TEST ONLY: a published test-vector key of ADR-0033 and ADR-0034 (COSE). Never use it outside tests. opengrep-ignore\n"
 
 # ---- deterministic CBOR (RFC 8949 4.2.1), the subset the vectors use ---------------------------------
@@ -495,74 +491,6 @@ def record_vectors(pki: Pki):
         out.append({"stem": stem, "kid": kid.hex(), "sealed": b64u(seal)})
     return {"test_only": True, "description": "The record another-idp writes to Redis under cert:<kid> at issuance, sealed with its key.", "records": out}
 
-# ---- streams ------------------------------------------------------------------------------------------
-
-
-def stream_vectors(pki: Pki):
-    key = "request-ed25519"
-    kid = pki.kid(key)
-    def header_item(sid, nonce, kind, chunk, total=None, root=None, mode="sig"):
-        payload = {4: NOW + 600, 7: nonce, -1: 1, -2: sid, -3: -19, -4: chunk, -5: -16, -6: "application/octet-stream", -7: kind, -8: "PUT", -9: "/upload/golden", -10: "req-golden", -12: mode}
-        if total is not None: payload[-11] = total
-        if root is not None: payload[-13] = root
-        prot = enc({1: -19, 4: kid, CHUNK_HASH_LABEL: -16})
-        pay = enc(payload)
-        sig = pki.sign(key, enc(["Signature1", prot, b"", pay]))
-        return enc([prot, {}, pay, sig])
-    def chunks(item, sid, parts, kind):
-        hh = sha(item); prev = hh; out = []; total = 0
-        for i, (data, fin) in enumerate(parts):
-            total += len(data)
-            p = sid + i.to_bytes(8, "big") + bytes([1 if fin else 0]) + prev + sha(data) + (total.to_bytes(8, "big") if fin else b"")
-            sig = pki.sign(key, enc([CHUNK_CONTEXT, hh, b"", p]))
-            prev = sha(sig)
-            out.append(enc([i, fin, data, sig]))
-        return out
-    body = bytes((i * 3 + 1) & 255 for i in range(70))
-    sid, nonce = bytes([1] * 16), bytes([2] * 16)
-    item = header_item(sid, nonce, "bytes", 32)
-    parts = [(body[:32], False), (body[32:64], False), (body[64:], True)]
-    cs = chunks(item, sid, parts, "bytes")
-    honest = item + b"".join(cs)
-    sid2, nonce2 = bytes([3] * 16), bytes([4] * 16)
-    item2 = header_item(sid2, nonce2, "bytes", 32)
-    empty = item2 + chunks(item2, sid2, [(b"", True)], "bytes")[0]
-    sid3, nonce3 = bytes([5] * 16), bytes([6] * 16)
-    item3 = header_item(sid3, nonce3, "events", 64)
-    evs = [b'{"seq":0}', b'{"seq":1}', b'{"seq":2}']
-    ev = item3 + b"".join(chunks(item3, sid3, [(e, False) for e in evs] + [(b"", True)], "events"))
-    # a single request in one signature
-    sid4, nonce4 = bytes([7] * 16), bytes([8] * 16)
-    jb = b'{"model":"test-model","content":"hello"}'
-    item4 = header_item(sid4, nonce4, "bytes", 1 << 20, total=len(jb), root=sha(jb), mode="single")
-    single = item4 + enc([0, True, jb, b""])
-    # negatives are cuts and swaps of the honest stream
-    neg = {
-        "no_final_item": b"".join([item] + cs[:-1]),
-        "cut_mid_chunk": honest[:-30],
-        "cut_mid_header": item[:-5],
-        "reordered": item + cs[1] + cs[0] + cs[2],
-        "duplicated": item + cs[0] + cs[0] + cs[1] + cs[2],
-        "missing_chunk": item + cs[0] + cs[2],
-        "bytes_after_final": honest + b"\x00",
-        "changed_data": item + cs[0] + cs[1][:-70] + bytes([cs[1][-70] ^ 1]) + cs[1][-69:] + cs[2],
-    }
-    other_item = header_item(bytes([9] * 16), bytes([10] * 16), "bytes", 32)
-    other_cs = chunks(other_item, bytes([9] * 16), parts, "bytes")
-    neg["chunk_of_another_stream"] = item + cs[0] + other_cs[1] + cs[2]
-    # the header item travels twice, in `Stream-Header` and as the first item of the body: the two must be byte-identical
-    neg["header_copy_differs"] = other_item + b"".join(other_cs)
-    expect = {"no_final_item": "truncated", "cut_mid_chunk": "truncated", "cut_mid_header": "truncated", "reordered": "out_of_order", "duplicated": "out_of_order",
-              "missing_chunk": "out_of_order", "bytes_after_final": "malformed", "changed_data": "bad_signature", "chunk_of_another_stream": "bad_signature", "header_copy_differs": "mismatch"}
-    return {"test_only": True, "description": "Signed streams (application/vnd.another.cose-stream+cbor-seq) built from fixed inputs. `honest` has a body of 70 bytes in chunks of 32. Verify with the media type's parameters and the request PUT /upload/golden.",
-            "key": key, "kid": kid.hex(), "now": NOW,
-            "honest": {"media_type": "application/vnd.another.cose-stream+cbor-seq; v=1; chunk=32; alg=-19; kind=bytes; mode=sig", "stream": b64u(honest), "body": b64u(body)},
-            "empty": {"media_type": "application/vnd.another.cose-stream+cbor-seq; v=1; chunk=32; alg=-19; kind=bytes; mode=sig", "stream": b64u(empty), "body": ""},
-            "events": {"media_type": "application/vnd.another.cose-stream+cbor-seq; v=1; chunk=64; alg=-19; kind=events; mode=sig", "stream": b64u(ev), "events": [e.decode() for e in evs]},
-            "single": {"media_type": "application/vnd.another.cose-stream+cbor-seq; v=1; chunk=1048576; alg=-19; kind=bytes; mode=single", "stream": b64u(single), "body": b64u(jb)},
-            "stream_headers": {"honest": b64u(item), "empty": b64u(item2), "events": b64u(item3), "single": b64u(item4)},
-            "negatives": [{"id": k, "stream": b64u(v), "stream_header": b64u(item), "expect": expect[k]} for k, v in neg.items()]}
-
 # ---- output --------------------------------------------------------------------------------------------
 
 
@@ -584,7 +512,7 @@ def write(out: pathlib.Path):
                         "statement_skew_s": 60, "statement_lifetime_s": 86400, "envelope_window_s": {"before": 300, "after": 60}, "device_envelope_lifetime_s": 86400,
                         "turn_window_s": {"before": 300, "after": 60}, "crl_max_age_s": 7200, "kid_len": 8, "nonce_len": 8, "use": USE, "profile": 1},
              "key_registry": registry, "cases": build_cases(pki)}
-    for name, obj in (("calls.json", calls), ("streams.json", stream_vectors(pki)), ("assertions.json", assertion_vectors(pki)), ("records.json", record_vectors(pki)), ("kids.json", kid_vectors(pki)), ("envelope-p.json", p_vectors())):
+    for name, obj in (("calls.json", calls), ("assertions.json", assertion_vectors(pki)), ("records.json", record_vectors(pki)), ("kids.json", kid_vectors(pki)), ("envelope-p.json", p_vectors())):
         (out / name).write_text(json.dumps(obj, indent=1) + "\n")
 
 
@@ -611,7 +539,7 @@ if __name__ == "__main__":
                     if not q.exists() or not filecmp.cmp(p, q, shallow=False): drift.append(str(p.relative_to(tmp)))
             for q in sorted(HERE.rglob("*")):
                 rel = q.relative_to(HERE)
-                if q.is_file() and q.name not in ("generate.py", "README.md", "explain.py", "EXAMPLES.md") and not (tmp / rel).exists(): drift.append(f"{rel} (no longer written)")
+                if q.is_file() and q.name not in ("generate.py", "README.md", "explain.py", "EXAMPLES.md", "forms.json") and not (tmp / rel).exists(): drift.append(f"{rel} (no longer written)")
             if drift:
                 print("drift:", *drift, sep="\n  ")
                 sys.exit(1)

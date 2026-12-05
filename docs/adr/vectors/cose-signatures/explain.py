@@ -2,7 +2,7 @@
 """Prints the worked examples of ADR-0034 from the test vectors: CBOR diagnostic notation (RFC 8949 section 8), annotated hex
 and the bytes that are signed, for one message of each kind.
 
-It READS the vectors (`calls.json`, `streams.json`, `assertions.json`, `records.json`) and never writes them. It does not
+It READS the vectors (`calls.json`, `assertions.json`, `records.json`) and never writes them. It does not
 import `generate.py`, so the vectors cannot change by running it. Every example is verified against the public key of its
 leaf as it prints, so a wrong rebuild of `external_aad` shows as `signature: INVALID`.
 
@@ -32,7 +32,6 @@ from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 HERE = pathlib.Path(__file__).resolve().parent
 ADR = HERE.parent.parent / "0034-prompt-signatures-the-device-path-and-the-turn-signature.md"
 EXAMPLES = HERE / "EXAMPLES.md"
-CHUNK_CONTEXT = "AnotherStreamChunk/1"
 
 # ---- a strict CBOR decoder that remembers where every item sits ---------------------------------------
 
@@ -167,8 +166,6 @@ def sign1_spec(payload_label, payload_embed=False, payload_labels=None, keys=Non
 
 
 STATEMENT_FIELDS = ["context id", "message id", "agent", "thread", "SHA-256 of the content", "SHA-256 of the envelope's exact bytes, or null", "src"]
-STREAM_KEYS = {("2",): {4: "exp", 7: "nonce", -1: "version", -2: "stream id", -3: "alg", -4: "chunk size", -5: "hash algorithm", -6: "content type",
-                        -7: "kind", -8: "method", -9: "path", -10: "request id", -11: "total length", -12: "mode", -13: "body digest"}}
 ASSERT_KEYS = {("2",): {2: "sub", 4: "exp", 6: "iat"}, ("0",): {4: "kid: another-idp's signing key"}}
 
 
@@ -183,9 +180,6 @@ def spec_for(example: str) -> Spec:
         return sign1_spec("payload: nil, detached (the binding is in external_aad)")
     if example == "assertion":
         return sign1_spec("payload, attached: a bstr that holds a CWT claims map (RFC 8392)", True, None, ASSERT_KEYS)
-    if example == "stream-header":
-        return Spec({**SIGN1_LABELS, ("2",): "payload, attached: a bstr that holds the stream's parameters"},
-                    {("0",), ("2",)}, {**PROT_KEYS, **STREAM_KEYS})
     raise KeyError(example)
 
 
@@ -278,7 +272,7 @@ def load(name): return json.loads((HERE / name).read_text())
 
 class Vectors:
     def __init__(self):
-        self.calls, self.streams, self.assertions, self.records = load("calls.json"), load("streams.json"), load("assertions.json"), load("records.json")
+        self.calls, self.assertions, self.records = load("calls.json"), load("assertions.json"), load("records.json")
         self.cfg = self.calls["config"]
         self.reg = {r["kid"]: r for r in self.calls["key_registry"]}
         self.case = {c["id"]: c for c in self.calls["cases"]}
@@ -356,41 +350,6 @@ def assertion_example(V: Vectors) -> Example:
                    verify(pub, -19, sig, tbs), "idp-assertion", -19)
 
 
-def stream_examples(V: Vectors) -> dict:
-    s = V.streams
-    pub = V.leaf(s["kid"])[0].public_key()
-    stream = unb64(s["honest"]["stream"])
-    items = parse_all(stream)
-    head = items[0]
-    _, prot, payload, sig = sign1(head.raw)
-    htbs = enc(["Signature1", prot, b"", payload])
-    hh = sha(head.raw)
-    out = {"stream-header": Example("stream-header", "Stream header item", "honest", "streams.json, stream `honest`", "Stream-Header", "", head.raw, spec_for("stream-header"), [], [], htbs,
-                                    verify(pub, -19, sig, htbs), V.leaf(s["kid"])[1], -19, {"media": s["honest"]["media_type"]})}
-    sid = val(parse(payload))[-2]
-    prev, total = hh, 0
-    for i, it in enumerate(items[1:]):
-        idx, fin, data, csig = val(it)
-        total += len(data)
-        pl = sid + idx.to_bytes(8, "big") + bytes([1 if fin else 0]) + prev + sha(data) + (total.to_bytes(8, "big") if fin else b"")
-        tbs = enc([CHUNK_CONTEXT, hh, b"", pl])
-        ok = verify(pub, -19, csig, tbs)
-        key = "stream-chunk" if i == 0 else ("stream-final" if fin else None)
-        if key:
-            sp = Spec({(): "chunk: [idx, final, data, sig]", ("0",): "idx: 0, 1, 2 …", ("1",): "final: true on the last chunk only", ("2",): "data: the body's bytes", ("3",): "sig: 64 bytes"})
-            out[key] = Example(key, "A chunk item" if key == "stream-chunk" else "The final chunk item", "honest", f"streams.json, stream `honest`, item {i + 1}", "", "", it.raw, sp, [], [], tbs, ok,
-                               V.leaf(s["kid"])[1], -19, {"payload": pl, "sid": sid, "idx": idx, "fin": fin, "prev": prev, "data": data, "total": total})
-        prev = sha(csig)
-    sg = unb64(s["single"]["stream"])
-    sitems = parse_all(sg)
-    _, sprot, spay, ssig = sign1(sitems[0].raw)
-    stbs = enc(["Signature1", sprot, b"", spay])
-    sp = Spec({**SIGN1_LABELS, ("2",): "payload, attached: the stream's parameters"}, {("0",), ("2",)}, {**PROT_KEYS, **STREAM_KEYS})
-    out["stream-single"] = Example("stream-single", "A single request in one signature", "single", "streams.json, stream `single`", "Stream-Header", "", sitems[0].raw, sp, [], [], stbs,
-                                   verify(pub, -19, ssig, stbs), V.leaf(s["kid"])[1], -19, {"chunk_item": sitems[1], "media": s["single"]["media_type"], "body": unb64(s["single"]["body"])})
-    return out
-
-
 def record_example(V: Vectors) -> Example:
     r = next(x for x in V.records["records"] if x["stem"] == "request-ed25519")
     raw = unb64(r["sealed"])
@@ -426,13 +385,12 @@ CASES = [  # name, case, header, title
     ("request-es256", "Q2", "Request-Signature", "Request signature under a P-256 key"),
 ]
 ORDER = ["statement", "envelope-cloud", "envelope-device", "turn-cloud", "turn-device", "request", "request-es256", "assertion",
-         "stream-header", "stream-chunk", "stream-final", "stream-single", "cert-record"]
+         "cert-record"]
 
 
 def build_all(V: Vectors) -> dict:
     ex = {n: message_example(V, n, c, h, t, WHY[n]) for n, c, h, t in CASES}
     ex["assertion"] = assertion_example(V)
-    ex.update(stream_examples(V))
     ex["cert-record"] = record_example(V)
     return ex
 
@@ -448,9 +406,6 @@ def aad_line(e: Example, elide=False) -> str:
 def compact(e: Example) -> str:
     """What ADR-0034 quotes: the message in diagnostic notation, long byte strings elided, and its external_aad."""
     n = parse(e.wire)
-    if e.name.startswith("stream-") and e.name != "stream-header" and e.name != "stream-single":
-        d = f"[{', '.join(diag(k, e.spec, (str(i),), 0, True) for i, k in enumerate(n.kids))}]"
-        return d + f"\n/ signed: [\"{CHUNK_CONTEXT}\", SHA-256 of the header item, h'', p] /"
     out = diag(n, e.spec, (), 0, True)
     if e.aad_ctx: out += f"\nexternal_aad, rebuilt and never sent: {aad_line(e, True)}"
     return out
@@ -464,21 +419,9 @@ def full(e: Example) -> str:
     if e.extra and "media" in e.extra: L.append(f"- Media type: `{e.extra['media']}`.")
     L += ["", "On the wire, base64url:", "", "```text", b64u(e.wire), "```", "", "Diagnostic notation:", "", "```text", diag(n, e.spec), "```", "",
           "Annotated hex:", "", "```text", hexblock(hexrows(n, e.spec)), "```", ""]
-    if e.name.startswith("stream-") and e.name not in ("stream-header", "stream-single"):
-        x = e.extra
-        L += ["What is signed is not a `Signature1` structure. It is this array, with the context string of the stream:", "", "```text",
-              f'["{CHUNK_CONTEXT}", h\'{sha(parse_all(unb64(load("streams.json")["honest"]["stream"]))[0].raw).hex()}\', h\'\', p]',
-              f"p = stream id         {x['sid'].hex()}",
-              f"  || index (8 bytes)   {x['idx']:016x}",
-              f"  || final (1 byte)    {int(x['fin']):02x}",
-              f"  || SHA-256 of {'the header item (the first chunk)' if x['idx'] == 0 else 'the previous chunk' + chr(39) + 's signature'}",
-              f"                      {x['prev'].hex()}",
-              f"  || SHA-256 of data   {sha(x['data']).hex()}" + (f"\n  || total (8 bytes)   {x['total']:016x}" if x["fin"] else ""), "```", "",
-              f"The signature {'verifies' if e.sig_ok else 'DOES NOT VERIFY'} under the request key (`{e.key_stem}`).", ""]
-        return "\n".join(L)
     if e.name == "cert-record":
         L += ["What is signed: the bytes `\"cert-cache/1\" || kid || record`, where `record` is the inner bstr above.", "", "```text", f"kid    {e.extra['kid']}", "```", ""]
-    elif e.aad_ctx or e.name in ("assertion", "stream-header", "stream-single"):
+    elif e.aad_ctx or e.name == "assertion":
         tn = parse(e.tbs)
         sp = Spec({(): "Sig_structure", ("0",): "context string", ("1",): "body_protected: the message's protected bytes", ("2",): "external_aad: empty here, so no use or alg is bound",
                    ("3",): "payload: the message's payload, or empty when detached"}, {("1",)}, {})
@@ -531,20 +474,9 @@ Every key here is public and test-only. No private key appears on this page.
 - [Request signature](#request-signature)
 - [Request signature under a P-256 key](#request-signature-under-a-p-256-key)
 - [Role assertion](#role-assertion)
-- [Stream header item](#stream-header-item)
-- [A chunk item](#a-chunk-item)
-- [The final chunk item](#the-final-chunk-item)
-- [A single request in one signature](#a-single-request-in-one-signature)
 - [Sealed certificate record](#sealed-certificate-record)
 
 """
-
-
-def single_extra(e: Example) -> str:
-    ci = e.extra["chunk_item"]
-    sp = Spec({(): "the only chunk: [idx, final, data, sig]", ("0",): "idx", ("1",): "final: true", ("2",): "data: the whole body", ("3",): "sig: empty, the header's signature covers the body's digest"})
-    return "\n".join(["The one chunk item that follows the header. Its signature is empty, because the header holds the body's digest and length:", "", "```text",
-                      diag(ci, sp), "```", "", f"The body, decoded: `{e.extra['body'].decode()}`", ""])
 
 
 def render_examples(V: Vectors) -> str:
@@ -553,7 +485,6 @@ def render_examples(V: Vectors) -> str:
     for name in ORDER:
         e = ex[name]
         parts.append(full(e))
-        if name == "stream-single": parts.append(single_extra(e))
     return "\n".join(parts).rstrip() + "\n"
 
 
@@ -580,7 +511,7 @@ def check(V: Vectors) -> int:
             print(f"ADR-0034's external_aad line is stale: {n}")
             bad += 1
     for n in ex:
-        if n not in ("request-es256", "stream-single", "envelope-cloud", "turn-cloud") and f"<!-- explain:{n} -->" not in adr:
+        if n not in ("request-es256", "envelope-cloud", "turn-cloud") and f"<!-- explain:{n} -->" not in adr:
             print(f"ADR-0034 does not quote the example: {n}")
             bad += 1
     if not bad: print("the examples are current and every signature verifies")

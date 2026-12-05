@@ -1,9 +1,13 @@
 //! The decision: is this request signed by a key the identity provider vouches for, for this request and no other?
 //!
 //! Two credentials, one rule. A request is signed either with `Request-Signature` (use 4: a detached `COSE_Sign1` over
-//! `[audience, method, path, query, SHA-256 of the body]`, so the body is read before the answer) or with a signed stream in
-//! `mode=single` or `mode=sig` (`Stream-Header`: the signature covers the method, the path and the body's digest, so the edge
-//! decides on the headers and only compares the digest, or verifies the chunks, as the body flows).
+//! `[audience, method, path, query, SHA-256 of the body]`, so the body is read before the answer; the call a body does not
+//! follow keeps it) or with a signed body in `application/vnd.another.cose+cbor-seq; v=1`, which is the only body wire. It has
+//! two forms, told apart by the first item. A **stream** (`Stream-Header`, the base64url of item 0, the signed
+//! configuration, and item 1, the header) is decided on the headers, and the chunks are verified as the body flows. A **single
+//! message**, one `COSE_Sign1` with the body attached, has no header of its own: the media type says it is one, the whole
+//! body (at most [`MAX_MESSAGE_WIRE`] bytes) is read, and the decision follows. Any other `Content-Type` of the family, an
+//! unknown `v` or the type of the wire before it, is [`Reason::UnsupportedMediaType`] (415): nothing of the old wire is read.
 //!
 //! The order is cheap before dear: size, strict decode, the time window, then Redis for the sealed record and the denylist
 //! (one round trip), then the signature, and only then the replay claim, so a forged request never writes to Redis. The claim
@@ -40,14 +44,33 @@ use crate::ports::{
 use crate::record::{ISSUER_DEVICES, KeyRecord, PURPOSE_PROMPT, PURPOSE_REQUEST, open};
 use crate::record_cache::RecordCache;
 use crate::shed::Shed;
-use crate::stream::{Expect, HeaderItem, MAX_HEADER_B64, StreamBody};
+use crate::stream::{Expect, Form, Incoming, MAX_HEADER_B64, MediaType, StreamBody, Verified};
 use tokio::sync::{Mutex, OnceCell};
 
 /// The longest `Request-Signature` the edge decodes (base64url characters). A signature is about 207.
 pub const MAX_SIGNATURE_B64: usize = 1024;
 /// The longest WebSocket ticket the edge decodes (base64url characters). A ticket is about 150.
 pub const MAX_TICKET_B64: usize = 1024;
+/// The longest single message the verifier reads whole, in bytes: a body of at most 4096 bytes and the signed header around
+/// it. A larger body is a stream.
+pub const MAX_MESSAGE_WIRE: u64 = 8192;
+/// The first part of the media type of the signed body wire. Everything that starts so is a signed body (or a refused one):
+/// an unknown `v`, another parameter and the type of the wire before it answer [`Reason::UnsupportedMediaType`], never
+/// [`Reason::Missing`].
+const MEDIA_FAMILY: &str = "application/vnd.another.cose";
 const REPLAY_MARGIN_SECS: i64 = 5;
+
+/// Whether a `Content-Type` is of the signed body wire's family, with or without the right `v`. A request of this family with
+/// no `Stream-Header` is a single message.
+#[must_use]
+pub fn is_signed_body(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|ct| {
+        let base = ct.split(';').next().unwrap_or("").trim();
+        base.len() >= MEDIA_FAMILY.len()
+            && base.is_char_boundary(MEDIA_FAMILY.len())
+            && base[..MEDIA_FAMILY.len()].eq_ignore_ascii_case(MEDIA_FAMILY)
+    })
+}
 
 /// The time and size limits.
 #[derive(Clone, Copy, Debug)]
@@ -166,7 +189,7 @@ pub struct Policy<'a> {
     pub audience: &'a str,
     /// The largest buffered body.
     pub max_body: u64,
-    /// The largest signed stream.
+    /// The largest signed stream (the stream form's total).
     pub max_stream: u64,
 }
 
@@ -174,7 +197,7 @@ pub struct Policy<'a> {
 #[derive(Clone, Copy, Debug, serde::Deserialize, schemars::JsonSchema, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthMode {
-    /// A COSE request signature or signed stream, against the sealed records (ADR-0068).
+    /// A COSE request signature or signed body, against the sealed records (ADR-0068).
     Signature,
     /// An access token bound to a key, with its DPoP proof (RFC 9449).
     Dpop,
@@ -234,6 +257,28 @@ pub enum Plan {
     Buffer(Box<Pending>),
     /// The body is a signed stream: pass it through [`StreamBody`] and forward what verifies.
     Stream(Box<StreamPlan>),
+    /// The body is a single signed message: read it whole (at most `max`), then call [`PendingMessage::finish`].
+    Message(Box<PendingMessage>),
+}
+
+/// A single message waiting for its body: the media type is checked, the message itself is not read yet.
+pub struct PendingMessage {
+    media_type: String,
+    method: String,
+    path: String,
+    max_body: u64,
+    /// The most bytes of the message to read.
+    pub max: u64,
+}
+
+/// A verified single message.
+pub struct SignedMessage {
+    /// Who signed.
+    pub identity: Identity,
+    /// The signed content's type, for the upstream.
+    pub content_type: String,
+    /// The content, with the COSE framing removed.
+    pub body: Vec<u8>,
 }
 
 /// A request signature waiting for its body's hash.
@@ -380,7 +425,10 @@ impl Verifier {
     /// # Errors
     /// The [`Reason`] the request is refused for.
     pub async fn admit(&self, v: &ReqView<'_>, policy: &Policy<'_>) -> Result<Plan, Reason> {
-        if v.request_signature.is_none() && v.stream_header.is_none() {
+        if v.request_signature.is_none()
+            && v.stream_header.is_none()
+            && !is_signed_body(v.content_type)
+        {
             // no credential: nothing here reaches Redis, so there is nothing to count or to shed
             return Err(Reason::Missing);
         }
@@ -590,6 +638,7 @@ impl Verifier {
 
     async fn admit_credential(&self, v: &ReqView<'_>, policy: &Policy<'_>) -> Result<Plan, Reason> {
         match (v.request_signature, v.stream_header) {
+            (None, None) if is_signed_body(v.content_type) => admit_message(v, policy),
             (None, None) => Err(Reason::Missing),
             (Some(_), Some(_)) => Err(Reason::Malformed),
             (Some(sig), None) => self.admit_request(v, policy, sig).await,
@@ -842,35 +891,127 @@ impl Verifier {
         policy: &Policy<'_>,
         header: &str,
     ) -> Result<Plan, Reason> {
+        // the media type before Redis: a body of another wire never costs a lookup
+        check_media_type(v.content_type)?;
         if header.len() > MAX_HEADER_B64 {
             return Err(Reason::Malformed);
         }
         let declared = URL_SAFE_NO_PAD
             .decode(header)
             .map_err(|_| Reason::Malformed)?;
-        let item = HeaderItem::parse(&declared)?;
-        let record = self.record(&item.kid).await?;
+        let incoming = Incoming::parse(&declared)?;
+        // `Stream-Header` holds a stream's items 0 and 1: a single message has no header and never travels in one
+        if incoming.form() != Form::Stream {
+            return Err(Reason::Malformed);
+        }
+        let record = self.record(incoming.kid()).await?;
         let now = self.clock.now();
-        let hdr = item.verify(
+        let Verified::Stream(hdr) = incoming.verify(
             &record.key,
-            &Expect {
-                media_type: v.content_type.unwrap_or(""),
-                method: v.method,
-                path: v.path,
-                now,
-                max_lifetime: self.limits.max_stream_lifetime,
-                max_total: policy.max_stream,
-            },
-        )?;
-        self.claim(&item.kid, &hdr.nonce, hdr.exp, &record.sub)
+            &expect(v, now, self.limits.max_stream_lifetime, policy.max_stream),
+        )?
+        else {
+            return Err(Reason::Malformed);
+        };
+        self.claim(incoming.kid(), &hdr.nonce, hdr.exp, &record.sub)
             .await?;
-        let identity = identity(&item.kid, &record);
+        let identity = identity(incoming.kid(), &record);
         let content_type = hdr.content_type.clone();
         Ok(Plan::Stream(Box::new(StreamPlan {
             identity,
             content_type,
-            body: StreamBody::new(hdr, record.key.clone(), declared, policy.max_stream),
+            body: StreamBody::new(hdr, record.key.clone(), policy.max_stream),
         })))
+    }
+}
+
+/// The media type of a signed body, before anything is read: `application/vnd.another.cose+cbor-seq; v=1` and nothing else.
+fn check_media_type(content_type: Option<&str>) -> Result<(), Reason> {
+    MediaType::parse(content_type.unwrap_or(""))
+        .map(|_| ())
+        .map_err(|_| Reason::UnsupportedMediaType)
+}
+
+/// What the request says, for the codec's checks against the signed claims.
+fn expect<'a>(v: &ReqView<'a>, now: i64, max_lifetime: i64, max_total: u64) -> Expect<'a> {
+    Expect {
+        media_type: v.content_type.unwrap_or(""),
+        method: v.method,
+        path: v.path,
+        now,
+        max_lifetime,
+        max_total,
+    }
+}
+
+/// The decision on the headers of a single message: the media type, the size the body declares, and that a body follows.
+fn admit_message(v: &ReqView<'_>, policy: &Policy<'_>) -> Result<Plan, Reason> {
+    check_media_type(v.content_type)?;
+    if !v.has_body {
+        return Err(Reason::Malformed);
+    }
+    let max = MAX_MESSAGE_WIRE.min(policy.max_body);
+    if v.content_length.is_some_and(|n| n > max) {
+        return Err(Reason::TooLarge);
+    }
+    Ok(Plan::Message(Box::new(PendingMessage {
+        media_type: v.content_type.unwrap_or("").to_owned(),
+        method: v.method.to_owned(),
+        path: v.path.to_owned(),
+        max_body: policy.max_body,
+        max,
+    })))
+}
+
+impl PendingMessage {
+    /// The message is in: read it, find its key, check the signature, the claims and the configuration, then claim the nonce.
+    ///
+    /// # Errors
+    /// [`Reason::Malformed`] (not a single message, or a malformed one), [`Reason::UnknownKey`], [`Reason::BadSignature`],
+    /// [`Reason::Expired`], [`Reason::Oversize`], [`Reason::TooLarge`], [`Reason::Replayed`], [`Reason::Revoked`] or
+    /// [`Reason::Unavailable`].
+    pub async fn finish(self, verifier: &Verifier, body: &[u8]) -> Result<SignedMessage, Reason> {
+        if body.len() as u64 > self.max {
+            return Err(Reason::TooLarge);
+        }
+        let incoming = Incoming::parse(body)?;
+        // a stream's head is in `Stream-Header`; a body that starts like a stream, with none, has no signed head to decide on
+        if incoming.form() != Form::Message {
+            return Err(Reason::Malformed);
+        }
+        let record = verifier.record(incoming.kid()).await?;
+        let now = verifier.clock.now();
+        let view = ReqView {
+            method: &self.method,
+            addr: None,
+            path: &self.path,
+            query: None,
+            request_signature: None,
+            stream_header: None,
+            content_type: Some(&self.media_type),
+            has_body: true,
+            content_length: None,
+        };
+        let Verified::Message(message) = incoming.verify(
+            &record.key,
+            &expect(
+                &view,
+                now,
+                verifier.limits.max_stream_lifetime,
+                self.max_body,
+            ),
+        )?
+        else {
+            return Err(Reason::Malformed);
+        };
+        verifier
+            .claim(incoming.kid(), &message.nonce, message.exp, &record.sub)
+            .await?;
+        Ok(SignedMessage {
+            identity: identity(incoming.kid(), &record),
+            content_type: message.content_type,
+            body: message.body,
+        })
     }
 }
 

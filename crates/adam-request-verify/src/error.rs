@@ -27,6 +27,13 @@ pub enum Reason {
     Truncated,
     /// A stream's chunk index is not the next one.
     OutOfOrder,
+    /// The `Content-Type` is not `application/vnd.another.cose+cbor-seq; v=1`: an unknown `v`, another parameter, or the type
+    /// of the wire before it. The caller answers 415.
+    UnsupportedMediaType,
+    /// A stream's item 0 is not the configuration its header's protected header signs the hash of.
+    ConfigMismatch,
+    /// A stream has no item 0: its first item is the header.
+    MissingConfig,
     /// A chunk is over the stream's chunk size.
     Oversize,
     /// The body is over the route's limit.
@@ -95,6 +102,9 @@ impl Reason {
             Self::BadChain => "bad_chain",
             Self::Truncated => "truncated",
             Self::OutOfOrder => "out_of_order",
+            Self::UnsupportedMediaType => "unsupported_media_type",
+            Self::ConfigMismatch => "config_mismatch",
+            Self::MissingConfig => "missing_config",
             Self::Oversize => "oversize",
             Self::TooLarge => "too_large",
             Self::Unavailable => "unavailable",
@@ -132,6 +142,9 @@ impl From<adam_cose_stream::Error> for Reason {
             E::OutOfOrder => Self::OutOfOrder,
             E::Oversize => Self::Oversize,
             E::TooLarge => Self::TooLarge,
+            E::UnsupportedMediaType => Self::UnsupportedMediaType,
+            E::ConfigMismatch => Self::ConfigMismatch,
+            E::MissingConfig => Self::MissingConfig,
         }
     }
 }
