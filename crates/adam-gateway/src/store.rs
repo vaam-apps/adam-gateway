@@ -10,7 +10,7 @@
 //! rule, so a test sees the same behaviour.
 //!
 //! **What is stored.** The final `Response` object as the caller received it, the input items with their ids, the create's
-//! `instructions`, the catalogue's model id and the provider's id. Never a provider key, never a request header: nothing of
+//! `instructions`, the catalogue's model id, the provider's id and the provider's name for the model. Never a provider key, never a request header: nothing of
 //! the request but those fields reaches the store, by construction ([`StoredResponse`] has no other field).
 
 use std::collections::HashMap;
@@ -72,6 +72,11 @@ pub struct StoredResponse {
     pub model: String,
     /// The provider's id.
     pub provider: String,
+    /// The provider's name for the model: with `provider`, the upstream that served the response, which a call that
+    /// continues it goes back to (ADR-AG-0006). Absent in a record written before the gateway kept it: such a call is routed as one
+    /// that continues nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_model: Option<String>,
     /// The response was a `background: true` create, run by the gateway (ADR-AG-0001, decision 7). Its id is the
     /// gateway's own, so a later `previous_response_id` never passes it to the upstream as it is.
     #[serde(default)]
@@ -680,6 +685,26 @@ mod tests {
         assert!(items[0]["id"].as_str().unwrap_or("").starts_with("msg_"));
         assert_eq!(items[1]["id"], "keep");
         assert!(normalise_input(None).is_empty());
+    }
+
+    #[test]
+    fn a_record_keeps_its_upstream_and_an_older_one_still_reads() {
+        // An older record names the provider only: it reads, without a provider model (ADR-AG-0006).
+        let old = json!({"response": {"id": "resp_1"}, "instructions": null, "model": "m", "provider": "p"});
+        let record: StoredResponse = serde_json::from_value(old).expect("an older record reads");
+        assert_eq!(record.provider, "p");
+        assert_eq!(record.provider_model, None);
+        // A new record keeps both, and an older reader that does not know the field ignores it (no unknown-field refusal).
+        let new = StoredResponse {
+            provider_model: Some("p-model".to_owned()),
+            ..record
+        };
+        let written = serde_json::to_value(&new).expect("a record writes");
+        assert_eq!(written["provider_model"], "p-model");
+        assert_eq!(
+            serde_json::from_value::<StoredResponse>(written).expect("reads back"),
+            new
+        );
     }
 
     #[test]

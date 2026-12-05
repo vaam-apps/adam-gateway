@@ -200,6 +200,7 @@ struct Instruments {
     response_store_failures: Counter<u64>,
     response_upstream_delete_failures: Counter<u64>,
     upstream_fallbacks: Counter<u64>,
+    upstream_picks: Counter<u64>,
     budget_decisions: Counter<u64>,
     rate_limited: Counter<u64>,
     // The debit toward adam-treasury (`debit.rs`).
@@ -359,6 +360,10 @@ impl Telemetry {
                 .u64_counter("llm_response_upstream_delete_failures_total")
                 .build(),
             upstream_fallbacks: m.u64_counter("llm_upstream_fallbacks_total").build(),
+            upstream_picks: m
+                .u64_counter("llm_upstream_pick_total")
+                .with_description("Calls of a model that several providers serve, by model, the provider picked and the rule that picked it (chain, cache_key, conversation or account).")
+                .build(),
             budget_decisions: m.u64_counter("llm_budget_decisions_total").build(),
             rate_limited: m
                 .u64_counter("llm_rate_limited_total")
@@ -450,6 +455,19 @@ impl Telemetry {
             &[
                 KeyValue::new("from", "websocket"),
                 KeyValue::new("to", "sse"),
+            ],
+        );
+    }
+
+    /// A call of a model that several providers serve went to `provider`, by the rule `reason` (ADR-AG-0006). The labels
+    /// are the catalogue's model id, the configured provider id and a fixed word: never the routing key.
+    pub fn upstream_pick(&self, model: &str, provider: &str, reason: crate::routing::PickReason) {
+        self.0.i.upstream_picks.add(
+            1,
+            &[
+                KeyValue::new("model", model.to_owned()),
+                KeyValue::new("provider", provider.to_owned()),
+                KeyValue::new("reason", reason.as_str()),
             ],
         );
     }

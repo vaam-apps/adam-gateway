@@ -476,7 +476,7 @@ async fn create(
         // The store's path, as a `POST` create takes it. The history always goes into `input` (never the id upstream),
         // so the conversation this socket remembers of a `store: false` response is whole.
         match admit(gateway, headers, signed, Stateful::EmulateOnly, || {
-            Ok(asked)
+            Ok(asked.into())
         })
         .await
         {
@@ -503,7 +503,7 @@ async fn create(
             Wire::Responses.operation(),
             true,
             &mut obs,
-            || Ok(asked),
+            || Ok(asked.into()),
         )
         .await
     };
