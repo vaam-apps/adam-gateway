@@ -897,6 +897,8 @@ pub struct Options {
     pub signed_agents: Option<Arc<adam_gateway::signed_agents::SignedAgents>>,
     /// The per-model rate limits (`limits`): window, default, each model's own, and the counters' store and clock.
     pub limits: Option<LimitsSetup>,
+    /// The cap on a person's metered calls in flight (`budget.maxInFlight`, ADR-AG-0004), as `main` builds it.
+    pub in_flight: Option<adam_gateway::in_flight::InFlight>,
     pub usage: Option<Arc<dyn UsageSink>>,
     /// The response store (`responses.store`), as `main` builds it.
     pub responses: Option<Arc<dyn adam_gateway::store::ResponseStore>>,
@@ -930,6 +932,7 @@ impl Default for Options {
             identity: None,
             signed_agents: None,
             limits: None,
+            in_flight: None,
             usage: None,
             responses: None,
             pipelines: None,
@@ -1058,6 +1061,7 @@ pub async fn start(options: Options) -> Harness {
                 telemetry.clone(),
             )
         }),
+        in_flight: options.in_flight,
         responses: options.responses,
         budget: BudgetGate::new(mode, source, telemetry.clone()),
         usage: options

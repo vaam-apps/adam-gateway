@@ -43,9 +43,15 @@ pub enum GatewayError {
         /// Seconds until the window ends.
         retry_after: u64,
     },
-    /// The rate limit's counters could not be read, and the gateway fails closed.
+    /// The rate limit's counters, or the count of calls in flight, could not be read, and the gateway fails closed.
     #[error("rate limit unavailable")]
     LimitUnavailable,
+    /// The person already has `budget.maxInFlight` metered calls in flight (ADR-AG-0004).
+    #[error("too many calls in flight")]
+    TooManyInFlight {
+        /// The cap.
+        max: u64,
+    },
     /// The provider did not answer.
     #[error("upstream: {0}")]
     Upstream(#[from] ProviderError),
@@ -207,6 +213,15 @@ impl GatewayError {
                     ),
                 },
             ),
+            Self::TooManyInFlight { max } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "too_many_in_flight",
+                None,
+                format!(
+                    "You already have {max} model calls in flight, the most one account may run at once. Retry when one of them ends."
+                ),
+            ),
             Self::LimitUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "service_unavailable",
@@ -346,12 +361,14 @@ impl GatewayError {
         self.parts().2
     }
 
-    /// The `Retry-After` of a rate limit, seconds.
+    /// The `Retry-After` of a rate limit or of the in-flight cap, seconds.
     fn retry_after(&self) -> Option<HeaderValue> {
         match self {
             Self::RateLimited { retry_after, .. } => {
                 HeaderValue::try_from(retry_after.to_string()).ok()
             }
+            // A slot is free when a call ends, which nobody can foretell: a second is a polite first wait.
+            Self::TooManyInFlight { .. } => Some(HeaderValue::from_static("1")),
             _ => None,
         }
     }

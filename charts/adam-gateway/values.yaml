@@ -143,6 +143,11 @@ config:
   # The balance check (ADR-0058, slice 3). A deployment adds `treasury: { url: ... }` (adam-treasury in its
   # headers mode; no Secret, no idp client; see the service's config.example.yaml). Without it every metered
   # call is a 503 `budget_unavailable`.
+  # `maxInFlight` (ADR-AG-0004; the service's README, "The balance check") caps a person's metered calls in flight,
+  # 4 by default: a call past it is a 429 `too_many_in_flight`. It counts in the Redis of `limits` below, so it is on
+  # (at 4) only when the deployment adds `limits`, and a file that sets it without `limits` does not load. A deployment
+  # with `limits` that wants another cap adds it under `budget`:
+  #     maxInFlight: 4
   budget:
     mode: enforce
   # The rate limit of each model, per person and in total (default off: nothing is limited). A deployment adds, in
@@ -152,7 +157,8 @@ config:
   #     redis: { url: { file: /etc/another-llm-gateway/secrets/limits-redis/url } }
   #     default: { perAccount: 30 }
   #     models: { llama: { perAccount: 60, total: 600 } }
-  # It then also mounts that Redis URL as a Secret and lets the pods reach the Redis (egress). Redis down is a 503.
+  # It then also mounts that Redis URL as a Secret and lets the pods reach the Redis (egress). Redis down is a 503. The
+  # same Redis then also counts each person's calls in flight (`budget.maxInFlight`, above).
   usage:
     sink: otel
   telemetry:
