@@ -10,6 +10,7 @@ use adam_gateway::chat::{ChatFlavour, to_chat_request};
 use adam_gateway::gemini::{GeminiSettings, to_gemini_request};
 use adam_gateway::matrix::{self, Endpoint, Field, Handling, UNSUPPORTED};
 use adam_gateway::provider::{ResponsesEndpoint, UpstreamWire};
+use adam_gateway::provider_vertex::{DEFAULT_ANTHROPIC_VERSION, VertexSettings};
 use common::{Options, entry, start};
 use serde_json::{Map, Value, json};
 
@@ -108,7 +109,8 @@ fn body(extra: Value) -> Map<String, Value> {
 fn carries(wire: UpstreamWire, body: &Map<String, Value>) -> bool {
     match wire {
         UpstreamWire::ChatCompletions => to_chat_request(body, ChatFlavour::default()).is_ok(),
-        UpstreamWire::AnthropicMessages => {
+        // Vertex AI carries the same Messages body: the same translation decides.
+        UpstreamWire::AnthropicMessages | UpstreamWire::AnthropicVertex => {
             to_messages_request(body, &AnthropicSettings::default()).is_ok()
         }
         UpstreamWire::GeminiGenerateContent => {
@@ -199,6 +201,20 @@ async fn the_refusal_codes_are_the_ones_the_matrix_names() {
                 ..Options::default()
             },
             UpstreamWire::GeminiGenerateContent,
+        ),
+        (
+            Options {
+                vertex: Some((
+                    AnthropicSettings::default(),
+                    VertexSettings {
+                        project: "example-project".to_owned(),
+                        region: "global".to_owned(),
+                        anthropic_version: DEFAULT_ANTHROPIC_VERSION.to_owned(),
+                    },
+                )),
+                ..Options::default()
+            },
+            UpstreamWire::AnthropicVertex,
         ),
     ] {
         let harness = start(Options {

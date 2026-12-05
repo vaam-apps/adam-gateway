@@ -1027,3 +1027,183 @@ fn a_model_with_upstreams_is_checked() {
         "{neither}"
     );
 }
+
+/// A Google service account key made up for the test: a fresh RSA key in the JSON file Google issues.
+fn service_account_key() -> String {
+    use aws_lc_rs::encoding::AsDer as _;
+    use base64::Engine as _;
+    let pair = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+    let der: aws_lc_rs::encoding::Pkcs8V1Der<'static> = pair.as_der().unwrap();
+    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    serde_json::json!({
+        "type": "service_account",
+        "project_id": "example-project",
+        "private_key_id": "test-key-1",
+        "private_key": format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n"),
+        "client_email": "gateway@example-project.iam.gserviceaccount.com",
+        "token_uri": "https://oauth2.googleapis.com/token",
+    })
+    .to_string()
+}
+
+/// The example with its commented Vertex AI provider turned on (`providers[5]`), and a key file where it reads one.
+fn vertex_example(dir: &std::path::Path) -> String {
+    let text = example(dir);
+    std::fs::create_dir_all(dir.join("provider-vertex")).unwrap();
+    std::fs::write(
+        dir.join("provider-vertex/serviceAccount.json"),
+        service_account_key(),
+    )
+    .unwrap();
+    let start = text
+        .find("  # - id: vertex-anthropic\n")
+        .expect("the Vertex example");
+    let end = start + text[start..].find("  # A llama.cpp server").unwrap();
+    format!(
+        "{}{}{}",
+        &text[..start],
+        text[start..end].replace("  # ", "  "),
+        &text[end..]
+    )
+}
+
+#[test]
+fn the_commented_vertex_example_loads_with_a_service_account_key() {
+    use adam_gateway::provider::UpstreamWire;
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(&vertex_example(dir.path())).expect("the Vertex example is valid");
+    let vertex = &config.providers[5];
+    assert_eq!(vertex.id, "vertex-anthropic");
+    assert_eq!(vertex.upstream_wire, UpstreamWire::AnthropicVertex);
+    // No `baseUrl`: the host of the region.
+    assert_eq!(vertex.base_url, "https://aiplatform.googleapis.com/v1");
+    assert_eq!(vertex.genai_name, "gcp.vertex_ai");
+    assert!(vertex.key.is_none());
+    assert_eq!(vertex.anthropic.default_max_tokens, 8192);
+    let resolved = vertex.vertex.as_ref().expect("the Vertex settings");
+    assert_eq!(resolved.settings.project, "example-project");
+    assert_eq!(resolved.settings.region, "global");
+    assert_eq!(resolved.settings.anthropic_version, "vertex-2023-10-16");
+    assert_eq!(
+        resolved.account.client_email(),
+        "gateway@example-project.iam.gserviceaccount.com"
+    );
+    // The other providers have none, and nothing printed carries the key.
+    assert!(config.providers[3].vertex.is_none());
+    let printed = format!("{config:?}");
+    assert!(!printed.contains("PRIVATE KEY"), "{printed}");
+
+    // A region's own host, and a `baseUrl` that overrides it.
+    let regional =
+        vertex_example(dir.path()).replace("      region: global\n", "      region: us-east5\n");
+    assert_eq!(
+        load(&regional).unwrap().providers[5].base_url,
+        "https://us-east5-aiplatform.googleapis.com/v1"
+    );
+    let custom = vertex_example(dir.path()).replace(
+        "    upstreamWire: anthropic_vertex\n",
+        "    upstreamWire: anthropic_vertex\n    baseUrl: http://127.0.0.1:9/v1\n",
+    );
+    assert_eq!(
+        load(&custom).unwrap().providers[5].base_url,
+        "http://127.0.0.1:9/v1"
+    );
+}
+
+#[test]
+fn a_vertex_provider_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = vertex_example(dir.path());
+    let refused = |from: &str, to: &str, key: &str| {
+        let text = base.replacen(from, to, 1);
+        assert_ne!(text, base, "{from}");
+        let errors = errors_of(&text);
+        assert!(errors.contains(key), "{key}: {errors}");
+        errors
+    };
+    let errors = refused(
+        "      project: example-project\n",
+        "      project: Bad/Project-Name\n",
+        "providers[5].vertex.project",
+    );
+    assert!(!errors.contains("Bad/Project-Name"), "{errors}");
+    refused(
+        "      region: global\n",
+        "      region: us east5\n",
+        "providers[5].vertex.region",
+    );
+    refused(
+        "      anthropicVersion: vertex-2023-10-16\n",
+        "      anthropicVersion: \"\"\n",
+        "providers[5].vertex.anthropicVersion",
+    );
+    refused(
+        "    upstreamWire: anthropic_vertex\n",
+        "    upstreamWire: anthropic_vertex\n    apiKey: { file: /dev/null }\n",
+        "providers[5].apiKey",
+    );
+    refused(
+        "      defaultMaxTokens: 8192\n  # A llama",
+        "      defaultMaxTokens: 8192\n      version: \"2026-10-21\"\n  # A llama",
+        "providers[5].anthropic.version",
+    );
+    refused(
+        "      defaultMaxTokens: 8192\n  # A llama",
+        "      defaultMaxTokens: 8192\n      auth: bearer\n  # A llama",
+        "providers[5].anthropic.auth",
+    );
+    refused(
+        &format!(
+            "      credentials: {{ file: {}/provider-vertex/serviceAccount.json }}\n",
+            dir.path().display()
+        ),
+        "      credentials: { env: VERTEX_KEY }\n",
+        "providers[5].vertex.credentials",
+    );
+    // A `vertex` section on another wire, and an `anthropic_vertex` provider without one.
+    refused(
+        "    gemini:\n      thinking: default\n",
+        "    gemini:\n      thinking: default\n    vertex: { project: example-project, region: global, credentials: { file: /dev/null } }\n",
+        "providers[4].vertex",
+    );
+    let start = base.find("    vertex:\n").unwrap();
+    let end = start + base[start..].find("    anthropic:\n").unwrap();
+    let errors = errors_of(&format!("{}{}", &base[..start], &base[end..]));
+    assert!(
+        errors.contains("providers[5].vertex") && errors.contains("needs a `vertex` section"),
+        "{errors}"
+    );
+    // Every other wire still needs its `baseUrl`.
+    refused(
+        "    baseUrl: https://api.deepinfra.com/v1/openai\n",
+        "",
+        "providers[0].baseUrl",
+    );
+}
+
+#[test]
+fn a_credentials_file_that_is_not_a_service_account_key_is_refused_without_its_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = vertex_example(dir.path());
+    let path = dir.path().join("provider-vertex/serviceAccount.json");
+    std::fs::write(
+        &path,
+        r#"{"type": "service_account", "client_email": "a@b", "private_key": "sk-must-never-be-printed-7"}"#,
+    )
+    .unwrap();
+    let errors = errors_of(&text);
+    assert!(
+        errors.contains("providers[5].vertex.credentials"),
+        "{errors}"
+    );
+    assert!(errors.contains("serviceAccount.json"), "{errors}");
+    assert!(errors.contains("PKCS#8"), "{errors}");
+    assert!(!errors.contains("sk-must-never-be-printed-7"), "{errors}");
+    std::fs::remove_file(&path).unwrap();
+    let errors = errors_of(&text);
+    assert!(
+        errors.contains("providers[5].vertex.credentials")
+            && errors.contains("serviceAccount.json"),
+        "{errors}"
+    );
+}

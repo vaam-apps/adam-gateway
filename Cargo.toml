@@ -32,6 +32,10 @@ adam-service = { path = "crates/adam-service", default-features = false }
 anyhow = "1"
 async-stream = "0.3"
 async-trait = "0.1"
+# Tests only: an RSA key made up at run time (the gateway's Vertex AI service-account tests; ring cannot make one). Already in
+# the lockfile through rustls (reqwest's default TLS) with this feature, so it adds no crate. 1.19.0; on crates.io since 2023,
+# kept by AWS.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = "0.8"
 base64 = "0.23"
 bytes = "1"

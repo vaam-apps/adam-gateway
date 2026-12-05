@@ -237,6 +237,26 @@ providers:
     genaiName: gcp.gemini
     gemini:
       thinking: default
+  # Anthropic's models on Google Cloud Vertex AI: the same Messages translation as `anthropic_messages`, over Vertex's
+  # transport (`…/publishers/anthropic/models/{providerModel}:streamRawPredict`, docs read 2026-12-05). `vertex.region`
+  # chooses the host: `global` (aiplatform.googleapis.com), `us` or `eu` (a multi-region) or a region such as `us-east5`
+  # ({region}-aiplatform.googleapis.com). `baseUrl` is optional here and defaults to that host's `/v1`. `credentials` is
+  # the service account key Google issues (its JSON file); the gateway makes OAuth2 tokens from it for the cloud-platform
+  # scope and keeps each until five minutes before it expires. The account needs Vertex AI's predict permission (the
+  # Vertex AI User role). `anthropicVersion` goes in the body (default `vertex-2023-10-16`). The `anthropic` block takes
+  # `defaultMaxTokens` and `thinking` here, never `version` or `auth`. Input tokens are counted by the gateway with the
+  # model's `countTokenizer`. Which models a location serves is Google's list, not the gateway's.
+  # - id: vertex-anthropic
+  #   wires: [responses]
+  #   upstreamWire: anthropic_vertex
+  #   genaiName: gcp.vertex_ai
+  #   vertex:
+  #     project: example-project
+  #     region: global
+  #     credentials: { file: /secrets/provider-vertex/serviceAccount.json }
+  #     anthropicVersion: vertex-2023-10-16
+  #   anthropic:
+  #     defaultMaxTokens: 8192
   # A llama.cpp server, a typical self-hosted upstream. One request at a time per model, and a model
   # that is asleep is slow to answer. The host is a placeholder: a deployment's file names the real one, and
   # nothing about it is kept in Git. Whether the server answers `POST /responses` (and which stream events it

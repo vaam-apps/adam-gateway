@@ -16,6 +16,7 @@ use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode};
 use adam_gateway::provider_anthropic::AnthropicMessages;
 use adam_gateway::provider_chat::ChatCompletions;
 use adam_gateway::provider_gemini::GeminiGenerateContent;
+use adam_gateway::provider_vertex::{AnthropicVertex, ServiceAccount, VertexSettings};
 use adam_gateway::provider_ws::OpenAiWebSocket;
 use adam_gateway::telemetry::{Pipelines, Telemetry};
 use adam_gateway::testkit::MemoryUsageSink;
@@ -62,6 +63,33 @@ pub struct Stub {
     pub seen: Mutex<Vec<Seen>>,
     /// The streaming scripts wait here after their first event until a test says go.
     pub gate: Notify,
+    /// The access tokens the stub's Google token endpoint has issued.
+    pub tokens: std::sync::atomic::AtomicUsize,
+}
+
+/// A Google service account key made up for a test: a fresh RSA key, in the JSON file Google issues, whose `token_uri` is
+/// `token_uri`.
+pub fn test_service_account(token_uri: &str) -> String {
+    use aws_lc_rs::encoding::AsDer as _;
+    use base64::Engine as _;
+    let pair = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+    let der: aws_lc_rs::encoding::Pkcs8V1Der<'static> = pair.as_der().unwrap();
+    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    let lines: Vec<&str> = body
+        .as_bytes()
+        .chunks(64)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    json!({
+        "type": "service_account",
+        "project_id": "example-project",
+        "private_key_id": "test-key-1",
+        "private_key": format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", lines.join("\n")),
+        "client_email": "gateway@example-project.iam.gserviceaccount.com",
+        "client_id": "1",
+        "token_uri": token_uri,
+    })
+    .to_string()
 }
 
 fn record(stub: &Stub, path: &str, headers: &HeaderMap, body: &Bytes) -> Value {
@@ -372,6 +400,55 @@ async fn messages(
 ) -> Response<Body> {
     let request = record(&stub, "/messages", &headers, &body);
     let model = request["model"].as_str().unwrap_or("").to_owned();
+    messages_script(stub, &model)
+}
+
+/// The Token endpoint of Google's OAuth2 (`POST /token`, the JWT bearer grant): each grant answers a new token,
+/// `vertex-token-N`, valid for an hour. The form is recorded as JSON.
+async fn google_token(
+    State(stub): State<Arc<Stub>>,
+    headers: HeaderMap,
+    axum::extract::Form(form): axum::extract::Form<HashMap<String, String>>,
+) -> Response<Body> {
+    let body = Bytes::from(serde_json::to_vec(&form).unwrap());
+    record(&stub, "/token", &headers, &body);
+    let n = stub
+        .tokens
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    json_response(
+        StatusCode::OK,
+        &json!({"access_token": format!("vertex-token-{n}"), "expires_in": 3600, "token_type": "Bearer"}),
+    )
+}
+
+/// Vertex AI's Anthropic endpoint, `POST /v1/projects/{p}/locations/{l}/publishers/anthropic/models/{model}:streamRawPredict`:
+/// a bearer token the stub's token endpoint issued, else Google's `401`; then the Messages script of the model in the path.
+async fn vertex_predict(
+    State(stub): State<Arc<Stub>>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    record(&stub, uri.path(), &headers, &body);
+    let issued = stub.tokens.load(std::sync::atomic::Ordering::SeqCst);
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if issued == 0 || bearer != format!("Bearer vertex-token-{issued}") {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            &json!({"error": {"code": 401, "message": "Request had invalid authentication credentials.", "status": "UNAUTHENTICATED"}}),
+        );
+    }
+    let action = uri.path().rsplit('/').next().unwrap_or("");
+    let model = action.split(':').next().unwrap_or("").to_owned();
+    messages_script(stub, &model)
+}
+
+fn messages_script(stub: Arc<Stub>, model: &str) -> Response<Body> {
+    let model = model.to_owned();
     if model.starts_with("fail") {
         return json_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -715,6 +792,11 @@ pub async fn start_stub() -> (Arc<Stub>, std::net::SocketAddr) {
         .route("/v1/openai/chat/completions", post(chat_completions))
         .route("/v1/openai/messages", post(messages))
         .route("/v1/openai/models/{*rest}", post(generate_content))
+        .route("/token", post(google_token))
+        .route(
+            "/v1/projects/{project}/locations/{location}/publishers/anthropic/models/{action}",
+            post(vertex_predict),
+        )
         .with_state(Arc::clone(&stub));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -778,6 +860,8 @@ pub struct Options {
     pub anthropic: Option<AnthropicSettings>,
     /// A Gemini provider with these settings.
     pub gemini: Option<GeminiSettings>,
+    /// An Anthropic provider on Vertex AI with these settings, its token endpoint the stub's (`/token`).
+    pub vertex: Option<(AnthropicSettings, VertexSettings)>,
     pub budget: Option<(BudgetMode, Arc<dyn BudgetSource>)>,
     pub identity: Option<Arc<dyn CallerIdentity>>,
     /// The signed-agent path (`identity.signedAgents`), as `main` builds it.
@@ -812,6 +896,7 @@ impl Default for Options {
             chat: None,
             anthropic: None,
             gemini: None,
+            vertex: None,
             budget: None,
             identity: None,
             signed_agents: None,
@@ -856,7 +941,25 @@ pub async fn start(options: Options) -> Harness {
         .unwrap()
         .with_supports(supports.clone())
     };
-    let provider: Arc<dyn ModelProvider> = if let Some(settings) = options.gemini {
+    let provider: Arc<dyn ModelProvider> = if let Some((settings, vertex)) = options.vertex.clone()
+    {
+        let account =
+            ServiceAccount::from_json(&test_service_account(&format!("http://{addr}/token")))
+                .unwrap();
+        Arc::new(
+            AnthropicVertex::new(
+                "stub".to_owned(),
+                &format!("http://{addr}/v1"),
+                options.wires,
+                Arc::new(account),
+                "gcp.vertex_ai".to_owned(),
+                Duration::from_secs(10),
+                settings,
+                vertex,
+            )
+            .unwrap(),
+        )
+    } else if let Some(settings) = options.gemini {
         Arc::new(
             GeminiGenerateContent::new(
                 "stub".to_owned(),
