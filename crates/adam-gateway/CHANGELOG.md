@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.8.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.7.0...adam-gateway-v6.8.0) (2026-12-06)
+
+
+### Features
+
+* **speech:** text to speech through an OpenAI-compatible door, billed per character ([#112](https://github.com/vaam-apps/adam-gateway/issues/112)) ([0ed3762](https://github.com/vaam-apps/adam-gateway/commit/0ed3762fbd45e826c3125c174ee4bf09c913ab4d))
+
 ## [6.7.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.6.0...adam-gateway-v6.7.0) (2026-12-06)
 
 
