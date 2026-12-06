@@ -5,7 +5,7 @@ reads it, follows it as a stream, or cancels it. It needs `responses.store`. Wit
 
 - **Create.** The gateway stores the response as `queued`, answers `200` with that object, and runs the call in a task on the replica that
   received it. The task runs the same way for every upstream, whatever the wire: the gateway streams the upstream to its end, so a
-  Responses upstream's own background mode is never used. The call is metered as any create is (one usage event, operation `responses`).
+  Responses upstream's own background mode is never used. The call is metered as any create is (one usage event, operation `responses`), and its final object has `usage.billing_id` as a create's answer has ([DEBIT.md](../crates/adam-gateway/DEBIT.md)).
 - **Retrieve.** `GET {openai}/responses/{id}` returns the stored state: `queued`, `in_progress`, then `completed`, `failed`,
   `incomplete` or `cancelled`.
 - **Follow.** `GET {openai}/responses/{id}?stream=true&starting_after=N` sends the events of the response as SSE, starting with the

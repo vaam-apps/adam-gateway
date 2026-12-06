@@ -108,6 +108,8 @@ A deployment adds, in its own configuration repository:
 
 With `budget.treasury.debit` the gateway takes the balance down: after each metered answer it hands adam-treasury the call's tokens (`recordRawUsage`), once, off the answer's path, retried while adam-treasury is down. A debit dropped, refused or caught by a stop waits in an outbox in the response store's Redis and is sent again from there (ADR-AG-0003). ADR-0058, amended on 2026-12-03. What is sent, who pays, the failure policy, the outbox and the metrics: [DEBIT.md](DEBIT.md).
 
+A metered and debited call tells its caller the id it was debited under: `billing_id` in the final `usage` of the Responses answer (in the last event when streamed, also in a stored or background response), of Chat Completions and of Messages. The ledger's events for the call are `<billing_id>:<meter>`. A call that is not metered or not debited has no `billing_id` (the field is left out, not `null`).
+
 ## One model, several providers
 
 A model can name `upstreams` instead of `provider` and `providerModel`: a list of a provider, its name for a model and a `weight` in percent, summing to 100. One provider can serve several of its models, for example two models on Bedrock and one on Vertex AI. A second account or region is another provider. The model list, the display price, the limits and the debit are the model's. The usage record and the spans name the provider that served the call.

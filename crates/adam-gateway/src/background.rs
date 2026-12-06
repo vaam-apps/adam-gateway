@@ -448,7 +448,10 @@ impl Task {
                 };
                 self.finish(finalised, 0).await;
             }
-            Ok((Answer::Stream { chunks, .. }, _)) => self.follow_stream(chunks).await,
+            Ok((Answer::Stream { chunks, .. }, _)) => {
+                // The final object carries the call's `billing_id`, as a create's answer does.
+                self.follow_stream(chunks.stamping_raw()).await;
+            }
         }
     }
 
