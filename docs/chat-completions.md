@@ -92,7 +92,7 @@ participant name) and, on an assistant message, `refusal` and `reasoning_content
 
 The other refusals are the ones the OpenAI surface already gives, with the same status and code: `401` `missing_identity`, `404`
 `model_not_found`, `402` `budget_exhausted`, `503` `budget_unavailable`, `429` `rate_limit_exceeded` with `Retry-After`, and `400`
-`invalid_request` for a body that is not JSON or has no `model`. A provider's own error keeps its status and its message.
+`invalid_request` for a body that is not JSON or has no `model`. A provider's own error keeps its status and its message. What the gateway logs of it is in [logging.md](logging.md).
 
 ## The answer
 

@@ -216,7 +216,7 @@ shared crate exports `http_requests_total`, `http_request_duration_seconds`, `rp
 GenAI follows `open-telemetry/semantic-conventions-genai` v0.1.0 (*verified 2026-11-30*): a `CLIENT` inference span per provider
 call, the metrics `gen_ai.client.inference.*` and `gen_ai.server.*`. The gateway's own are `llm_usage_missing_total`,
 `llm_usage_sink_failures_total`, `llm_response_store_failures_total` (by `operation`), `llm_response_upstream_delete_failures_total`, `llm_budget_decisions_total`, `llm_reconcile_total` (by `outcome`, from the reconciler job), `llm_rate_limited_total` (by `model` and `scope`), `llm_streams_active`, `llm_flush_delay_seconds` and
-`llm_flush_late_total`, `llm_upstream_fallbacks_total`, `llm_upstream_pick_total` (by `model`, `provider` and `reason`). **The gateway exports no prompt, completion, instruction, reasoning or key.** No metric label names an
+`llm_flush_late_total`, `llm_upstream_fallbacks_total`, `llm_upstream_pick_total` (by `model`, `provider` and `reason`). **At its default log level the gateway exports no prompt, completion, instruction, reasoning or key**; the DEBUG and TRACE logs of a provider's refusal are off by default and can quote them ([docs/logging.md](../../docs/logging.md)). No metric label names an
 account. `traceparent` goes to the provider.
 
 The usage record's `reasoning_tokens` is absent when the provider did not report it, and then so is the trailer's key 4:

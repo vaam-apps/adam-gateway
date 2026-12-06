@@ -1,7 +1,7 @@
 //! `tracing`, plus OpenTelemetry when asked for.
 //!
 //! Logs always go to stdout (JSON unless `telemetry.logFormat` is `text`; `telemetry.logFilter`
-//! filters). Spans, metrics and logs are exported over OTLP/HTTP only when `telemetry.otlpEndpoint` is set ([`crate::metrics`] for the metrics side), so a
+//! filters; `RUST_LOG`, when set, takes precedence over it, see [`choose_filter`]). Spans, metrics and logs are exported over OTLP/HTTP only when `telemetry.otlpEndpoint` is set ([`crate::metrics`] for the metrics side), so a
 //! developer's `cargo run` and every test stay free of a collector, and a deployment turns all
 //! three signals on with one value. The OTLP log layer sits inside the same filters as the stdout
 //! line, so the two carry the same events and fields. The Alloy collector's OTLP receiver is the
@@ -56,7 +56,7 @@ use tracing_subscriber::{
 
 use crate::metrics::{self, MetricsGuard};
 
-/// Default `RUST_LOG` when unset.
+/// The log filter when neither `RUST_LOG` nor `telemetry.logFilter` is set.
 pub const DEFAULT_FILTER: &str = "info,tower_http=info";
 
 /// Every field name a log line or a span in this workspace may carry.
@@ -91,6 +91,18 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     // value that is a token, a code, a phone number or an email cannot reach it. It can still hold a plain word of the request
     // that the provider quotes: a reviewed trade the owner asked for (2026-12-06), to tell one refusal from another.
     "provider_message",
+    // The identifiers of that refusal's `error` object (`error.type`, `error.code`, `error.param`): each kept only when it is at most
+    // 64 characters of ASCII letters, digits, `_`, `-`, `.`, `[` and `]` (a number as its digits), else logged as empty. They
+    // cannot hold a sentence, so they cannot quote a prompt.
+    "error_type",
+    "error_code",
+    "error_param",
+    // The provider's reason and body, ONLY at DEBUG and TRACE under the target `adam_gateway::upstream`, off by default
+    // (`RUST_LOG=info,adam_gateway::upstream=debug`). They may quote the prompt or the model's output: an operator turns them on
+    // for a diagnosis and off after. `provider_reason` is the cleaned, cut `error.message`; `provider_body` is the body cut to
+    // 4096 bytes.
+    "provider_reason",
+    "provider_body",
     // The gateway's balance check against adam-treasury (ADR-0058 slice 3): `check` is adam-treasury's fixed refusal word
     // (`balance`, `debt_limit`, `member_cap`, `unknown_account`), `class` the client's error class word, `timeout_ms`
     // the configured limit. None is an amount, an id or anything a caller sent.
@@ -455,8 +467,8 @@ pub fn init_with(
 /// Install the global subscriber from a service's `telemetry` settings (ADR-0053). Idempotent for
 /// the subscriber (`try_init`); a failure to build the exporter is logged and tracing continues
 /// without it, because losing traces must never stop the service from serving. The filter is
-/// `log_filter`, or the default when absent; an invalid directive is reported on stderr and the
-/// default is used. `RUST_LOG` is not read.
+/// `RUST_LOG` when it is set and not blank, else `log_filter`, else the default ([`choose_filter`]); an invalid directive is
+/// reported on stderr and the next source is used. [`redaction_filter`] holds whatever the filter says.
 pub fn init_configured(
     service_name: &str,
     log_format: Option<&str>,
@@ -464,6 +476,71 @@ pub fn init_configured(
     otlp_endpoint: Option<&str>,
 ) -> TelemetryGuard {
     init_configured_with_headers(service_name, log_format, log_filter, otlp_endpoint, &[])
+}
+
+/// Where the log filter came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterSource {
+    /// The `RUST_LOG` environment variable.
+    Env,
+    /// `telemetry.logFilter` of the configuration file.
+    Config,
+    /// [`DEFAULT_FILTER`].
+    Default,
+}
+
+impl FilterSource {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Env => "RUST_LOG",
+            Self::Config => "telemetry.logFilter",
+            Self::Default => "the default filter",
+        }
+    }
+}
+
+/// The filter [`choose_filter`] picked.
+#[derive(Debug)]
+pub struct ChosenFilter {
+    /// The filter to install.
+    pub filter: EnvFilter,
+    /// Where it came from.
+    pub source: FilterSource,
+    /// The sources that were set but not valid directives, in the order they were tried.
+    pub invalid: Vec<FilterSource>,
+}
+
+/// Picks the log filter: `rust_log` (the value of `RUST_LOG`) when set and not blank, else `log_filter`
+/// (`telemetry.logFilter`), else [`DEFAULT_FILTER`]. A value that is not a valid directive is skipped and named in
+/// `invalid`, and the next source is tried. It reads no environment, so a test passes the value in.
+///
+/// Whatever it picks, [`redaction_filter`] still holds: another library's events stay at INFO and above, and its spans are
+/// dropped, however verbose the directive.
+#[must_use]
+pub fn choose_filter(rust_log: Option<&str>, log_filter: Option<&str>) -> ChosenFilter {
+    let mut invalid = Vec::new();
+    let candidates = [
+        (FilterSource::Env, rust_log.filter(|v| !v.trim().is_empty())),
+        (FilterSource::Config, log_filter),
+    ];
+    for (source, directive) in candidates {
+        let Some(directive) = directive else { continue };
+        match EnvFilter::try_new(directive) {
+            Ok(filter) => {
+                return ChosenFilter {
+                    filter,
+                    source,
+                    invalid,
+                };
+            }
+            Err(_) => invalid.push(source),
+        }
+    }
+    ChosenFilter {
+        filter: EnvFilter::new(DEFAULT_FILTER),
+        source: FilterSource::Default,
+        invalid,
+    }
 }
 
 /// Whether the stdout log is JSON lines: always, unless the format is `text` (owner, 2026-12-01: every
@@ -482,13 +559,14 @@ pub fn init_configured_with_headers(
     otlp_endpoint: Option<&str>,
     headers: &[(String, String)],
 ) -> TelemetryGuard {
-    let filter = match log_filter {
-        Some(directive) => EnvFilter::try_new(directive).unwrap_or_else(|_| {
-            eprintln!("telemetry: log filter is not a valid directive; using the default");
-            EnvFilter::new(DEFAULT_FILTER)
-        }),
-        None => EnvFilter::new(DEFAULT_FILTER),
-    };
+    let chosen = choose_filter(std::env::var("RUST_LOG").ok().as_deref(), log_filter);
+    for source in &chosen.invalid {
+        eprintln!(
+            "telemetry: {} is not a valid log filter directive; ignored",
+            source.name()
+        );
+    }
+    let filter = chosen.filter;
 
     // A tracer provider exists whether or not anything exports from it. Without one the bridge
     // layer has no tracer, `Context::current()` carries no span context, and nothing is injected on
@@ -927,7 +1005,7 @@ mod metric_labels_template_tests {
 
 #[cfg(test)]
 mod log_format_tests {
-    use super::wants_json;
+    use super::{DEFAULT_FILTER, EnvFilter, FilterSource, choose_filter, wants_json};
 
     #[test]
     fn json_is_the_default_and_only_text_turns_it_off() {
@@ -940,5 +1018,44 @@ mod log_format_tests {
         );
         assert!(!wants_json(Some("text")));
         assert!(!wants_json(Some(" Text ")));
+    }
+
+    #[test]
+    fn the_filter_comes_from_rust_log_then_the_file_then_the_default() {
+        let pick = |env, file| {
+            let chosen = choose_filter(env, file);
+            (chosen.source, chosen.filter.to_string(), chosen.invalid)
+        };
+        let (source, text, invalid) = pick(Some("debug"), Some("warn"));
+        assert_eq!(
+            (source, text.as_str(), invalid.len()),
+            (FilterSource::Env, "debug", 0)
+        );
+        let (source, text, _) = pick(None, Some("warn"));
+        assert_eq!((source, text.as_str()), (FilterSource::Config, "warn"));
+        // A blank RUST_LOG is not set.
+        let (source, _, invalid) = pick(Some("  "), Some("warn"));
+        assert_eq!((source, invalid.len()), (FilterSource::Config, 0));
+        let (source, text, _) = pick(None, None);
+        assert_eq!(
+            (source, text.as_str()),
+            (
+                FilterSource::Default,
+                EnvFilter::new(DEFAULT_FILTER).to_string().as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn an_invalid_directive_falls_back_to_the_next_source() {
+        let chosen = choose_filter(Some("info,[bad"), Some("warn"));
+        assert_eq!(chosen.source, FilterSource::Config);
+        assert_eq!(chosen.invalid, vec![FilterSource::Env]);
+        let chosen = choose_filter(Some("info,[bad"), Some("also[bad"));
+        assert_eq!(chosen.source, FilterSource::Default);
+        assert_eq!(
+            chosen.invalid,
+            vec![FilterSource::Env, FilterSource::Config]
+        );
     }
 }
