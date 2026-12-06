@@ -185,6 +185,8 @@ fn event(id: &str, account: &str) -> UsageEvent {
         cache_write_tokens: 0,
         reasoning_tokens: None,
         trace: None,
+        audio_ms: None,
+        billed_seconds: None,
     }
 }
 

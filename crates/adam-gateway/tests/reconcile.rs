@@ -764,6 +764,8 @@ async fn the_batch_rebuilt_from_a_live_record_is_the_one_the_live_debit_sent() {
             cache_write_tokens: 150,
             reasoning_tokens: None,
             trace: None,
+            audio_ms: None,
+            billed_seconds: None,
         })
         .await
         .unwrap();

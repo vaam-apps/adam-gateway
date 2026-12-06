@@ -24,6 +24,7 @@
 //! | `ResponseStore` | [`store`] | `RedisResponseStore` (`responses.store.redis`) and `MemoryResponseStore` (ADR-AG-0001) |
 //! | `DocumentText` | [`document`] | `PlainText`; `NoDocumentText` refuses every call. [`files`] checks an `input_file` first (ADR-AG-0009). Nothing in the request path calls them yet |
 //! | `FileSource` | [`file_source`] | `NoFileSource` refuses every call; the S3 adapter comes with the wiring. A file id is read for the caller's account only |
+//! | `Transcriber` | [`transcribe`] | `OpenAiAudio` ([`provider_openai_audio`], `POST {baseUrl}/audio/transcriptions`) and `WhisperCpp` ([`provider_whispercpp`], `POST {baseUrl}/inference`); the door is [`transcriptions`], billed per audio second |
 //!
 //! Identity comes from the edge in front (`x-edge-*`), or, with `identity.signedAgents`, from a cloud agent's signed call
 //! that the gateway checks itself with the edge's verifier and bills to the person whose device signed the prompt the call carries
@@ -32,6 +33,7 @@
 
 pub mod anthropic;
 pub mod api;
+pub mod audio;
 pub mod background;
 pub(crate) mod billing_id;
 pub mod budget;
@@ -64,6 +66,7 @@ pub mod input_tokens;
 pub mod limits;
 pub mod matrix;
 pub mod messages;
+pub mod multipart;
 pub mod provider;
 pub mod provider_anthropic;
 pub mod provider_bedrock;
@@ -72,9 +75,11 @@ pub mod provider_deepinfra;
 pub mod provider_fireworks;
 pub mod provider_gemini;
 pub mod provider_mistral;
+pub mod provider_openai_audio;
 pub mod provider_openrouter;
 pub mod provider_together;
 pub mod provider_vertex;
+pub mod provider_whispercpp;
 pub mod provider_ws;
 pub mod reconcile;
 pub mod redis_store;
@@ -89,6 +94,8 @@ pub mod store;
 pub mod telemetry;
 pub mod testkit;
 pub mod tokens;
+pub mod transcribe;
+pub mod transcriptions;
 pub mod upstream_failure;
 pub mod usage;
 pub mod wire;

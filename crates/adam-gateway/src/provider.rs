@@ -61,6 +61,20 @@ pub enum UpstreamWire {
     /// Anthropic's Messages API on Google Cloud Vertex AI (`…/publishers/anthropic/models/{model}:streamRawPredict`), the same
     /// translation as [`UpstreamWire::AnthropicMessages`] over Vertex's URL, body version and OAuth2 token.
     AnthropicVertex,
+    /// Speech to text through the file API that OpenAI, DeepInfra, Groq and whisper.cpp's OpenAI-compatible server speak:
+    /// `POST {baseUrl}/audio/transcriptions`, multipart (`provider_openai_audio.rs`). Only with `wires: [transcriptions]`.
+    OpenaiTranscriptions,
+    /// Speech to text on whisper.cpp's own server: `POST {baseUrl}/inference`, multipart (`provider_whispercpp.rs`). Only
+    /// with `wires: [transcriptions]`.
+    WhisperCpp,
+}
+
+impl UpstreamWire {
+    /// Whether this is a speech-to-text wire, served by a `Transcriber` and not by a `ModelProvider`.
+    #[must_use]
+    pub fn is_speech(self) -> bool {
+        matches!(self, Self::OpenaiTranscriptions | Self::WhisperCpp)
+    }
 }
 
 /// An optional Responses endpoint a Responses upstream may implement (ADR-AG-0001, decision 11). A provider names the

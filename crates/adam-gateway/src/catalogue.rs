@@ -55,6 +55,17 @@ pub enum CountTokenizer {
     Cl100kBase,
 }
 
+/// What a model does (`models[].kind`). A catalogue entry is one of these; a front door serves only the kind it is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelKind {
+    /// A text model: the Responses, Messages and Chat Completions doors. The default.
+    #[default]
+    Text,
+    /// A speech-to-text model: `POST {openai}/audio/transcriptions`, served by a `Transcriber`, never by a `ModelProvider`.
+    Transcription,
+}
+
 /// What a model's reasoning looks like to a caller: OpenRouter's `reasoning` object, field for field
 /// (`mandatory`, `default_enabled`, `supported_efforts`, `default_effort`). Each effort is a value of the
 /// Responses API's `reasoning.effort`, so a caller passes one through unchanged.
@@ -82,6 +93,8 @@ pub struct RequestLimits {
 /// The OpenRouter fields beyond OpenAI's own. Every one is optional in the file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelExtras {
+    /// What the model does. Not listed in the model list; its modalities tell a caller.
+    pub kind: ModelKind,
     /// `description` (an empty string when the file names none: OpenRouter's is always a string).
     pub description: String,
     /// `canonical_slug` (the id when the file names none).

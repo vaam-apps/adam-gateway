@@ -290,6 +290,8 @@ pub struct UsageRecord {
     pub cached_tokens: u64,
     /// Input tokens written to the provider's cache.
     pub cache_write_tokens: u64,
+    /// The seconds a transcription is billed: the record's `billed_seconds` attribute, 0 when it has none.
+    pub billed_seconds: u64,
     /// The debit's `occurredAt`: the record's `occurred_at` attribute.
     pub occurred_at: DateTime<Utc>,
     /// `true` when the record had no `occurred_at` and `occurred_at` is the log record's own time.
@@ -308,6 +310,7 @@ impl UsageRecord {
             completion_tokens: self.completion_tokens,
             cached_tokens: self.cached_tokens,
             cache_write_tokens: self.cache_write_tokens,
+            billed_seconds: self.billed_seconds,
         }
     }
 
@@ -391,6 +394,7 @@ fn usage_record(record: &Value) -> Option<UsageRecord> {
         completion_tokens,
         cached_tokens: number(record, "cached_tokens").unwrap_or(0),
         cache_write_tokens: number(record, "cache_write_tokens").unwrap_or(0),
+        billed_seconds: number(record, "billed_seconds").unwrap_or(0),
         occurred_at,
         time_from_log,
     })
@@ -781,6 +785,8 @@ mod tests {
             cache_write_tokens: written,
             reasoning_tokens: None,
             trace: None,
+            audio_ms: None,
+            billed_seconds: None,
         }
     }
 
@@ -798,6 +804,9 @@ mod tests {
         ];
         if event.cache_write_tokens > 0 {
             attributes.push(i("cache_write_tokens", event.cache_write_tokens));
+        }
+        if let Some(seconds) = event.billed_seconds {
+            attributes.push(i("billed_seconds", seconds));
         }
         if stamped {
             attributes.push(s(
@@ -1021,6 +1030,39 @@ mod tests {
                 ("e1:output".to_owned(), "tokens.output".to_owned(), 64),
             ]
         );
+    }
+
+    #[test]
+    fn a_transcription_record_builds_the_same_audio_seconds_batch_as_the_live_debit() {
+        let call = UsageEvent {
+            operation: "transcription",
+            audio_ms: Some(2_300),
+            billed_seconds: Some(3),
+            ..event(0, 0, 0, 0)
+        };
+        let reads = read_records(otlp(&call, true).to_string().as_bytes()).unwrap();
+        let Read::Usage(record) = &reads[0] else {
+            panic!("a usage record")
+        };
+        assert_eq!(record.billed_seconds, 3);
+        for meter in [false, true] {
+            let live = Batch::with_cache_write_meter(&call, call.occurred_at, meter).unwrap();
+            assert_eq!(record.batch(meter), Some(live.clone()));
+            let sent: Vec<_> = live
+                .usage()
+                .into_iter()
+                .map(|e| (e.event_id, e.meter, e.quantity, e.dimensions))
+                .collect();
+            assert_eq!(
+                sent,
+                [(
+                    "e1:seconds".to_owned(),
+                    "audio.seconds".to_owned(),
+                    3,
+                    vec![("model".to_owned(), "m".to_owned())]
+                )]
+            );
+        }
     }
 
     #[test]

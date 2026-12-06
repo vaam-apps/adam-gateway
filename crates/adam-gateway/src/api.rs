@@ -53,6 +53,10 @@ pub struct Gateway {
     pub catalogue: Arc<dyn Catalogue>,
     /// The providers by id.
     pub providers: HashMap<String, Arc<dyn ModelProvider>>,
+    /// The speech-to-text providers by id (`wires: [transcriptions]`), which serve the models of kind `transcription`.
+    pub transcribers: HashMap<String, Arc<dyn crate::transcribe::Transcriber>>,
+    /// The limits of the speech doors (`speech`).
+    pub speech: crate::transcriptions::SpeechSettings,
     /// Who is calling.
     pub identity: Arc<dyn CallerIdentity>,
     /// The signed-agent path (`identity.signedAgents`), when it is on: a cloud agent's signed call, checked here.
@@ -167,6 +171,13 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
             post(crate::input_tokens::count_input_tokens),
         )
         .route("/responses/compact", post(compact))
+        // Speech to text (the speech slice): OpenAI's file API. Its own body limit, from `speech.transcription.maxBodyBytes`,
+        // applies to this route alone: the layer on the route is inside the router's.
+        .route(
+            "/audio/transcriptions",
+            post(crate::transcriptions::transcribe)
+                .layer(DefaultBodyLimit::max(gateway.speech.max_body_bytes)),
+        )
         // Legacy (the owner's decision of 2026-12-04): for clients that still speak Chat Completions.
         .route(
             "/chat/completions",
@@ -198,9 +209,10 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
 async fn ready(State(gateway): State<Arc<Gateway>>) -> StatusCode {
     let models = gateway.catalogue.models();
     if !models.is_empty()
-        && models
-            .iter()
-            .all(|model| gateway.providers.contains_key(&model.provider))
+        && models.iter().all(|model| {
+            gateway.providers.contains_key(&model.provider)
+                || gateway.transcribers.contains_key(&model.provider)
+        })
     {
         StatusCode::OK
     } else {
@@ -458,6 +470,10 @@ pub(crate) async fn admit(
             entry
         }
     };
+    // A speech model is served by the speech door only.
+    if entry.extras.kind != crate::catalogue::ModelKind::Text {
+        return Err(GatewayError::UnsupportedWire);
+    }
     let object = request.as_object().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
     ))?;
@@ -999,6 +1015,8 @@ impl Recorder {
                         duration_ms,
                         first_token_ms,
                         trace,
+                        audio_ms: None,
+                        billed_seconds: None,
                     };
                     spawn_record(&gateway, event, slot);
                 }
@@ -1014,7 +1032,11 @@ impl Recorder {
 
 /// Hand `event` to the usage sink from a task of its own. `slot` is held until the sink has taken it: the debiting sink puts
 /// the debit on its queue first, so the in-flight cap counts the call until its debit is queued (ADR-AG-0004).
-fn spawn_record(gateway: &Arc<Gateway>, event: UsageEvent, slot: Option<crate::in_flight::Slot>) {
+pub(crate) fn spawn_record(
+    gateway: &Arc<Gateway>,
+    event: UsageEvent,
+    slot: Option<crate::in_flight::Slot>,
+) {
     let sink = Arc::clone(&gateway.usage);
     let telemetry = gateway.telemetry.clone();
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {

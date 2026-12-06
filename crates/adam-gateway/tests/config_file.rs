@@ -12,6 +12,8 @@ const KEY: &str = "sk-live-must-never-be-printed-42";
 fn example(dir: &std::path::Path) -> String {
     std::fs::create_dir_all(dir.join("provider-deepinfra")).unwrap();
     std::fs::create_dir_all(dir.join("provider-llama")).unwrap();
+    std::fs::create_dir_all(dir.join("provider-speech")).unwrap();
+    std::fs::write(dir.join("provider-speech/apiKey"), "speech-key\n").unwrap();
     std::fs::create_dir_all(dir.join("otel")).unwrap();
     std::fs::write(dir.join("provider-deepinfra/apiKey"), format!("{KEY}\n")).unwrap();
     std::fs::create_dir_all(dir.join("provider-fireworks")).unwrap();
@@ -48,7 +50,7 @@ fn errors_of(text: &str) -> String {
 fn the_example_loads_and_the_keys_are_read_from_their_files() {
     let dir = tempfile::tempdir().unwrap();
     let config = load(&example(dir.path())).expect("the example is valid");
-    assert_eq!(config.models.len(), 4);
+    assert_eq!(config.models.len(), 6);
     // The shared model: one catalogue entry, its first upstream's provider, and the three upstreams with their weights.
     let shared = &config.upstreams["example-shared-model"];
     assert_eq!(
@@ -114,6 +116,7 @@ fn the_example_loads_and_the_keys_are_read_from_their_files() {
         "an-key",
         "fw-key",
         "mi-key",
+        "speech-key",
     ] {
         assert!(!printed.contains(secret), "Debug printed {secret}");
     }
@@ -1728,5 +1731,183 @@ fn the_files_setting_is_checked_key_by_key() {
             .unwrap()
             .images
             .takes(adam_gateway::image_convert::ImageKind::Gif)
+    );
+}
+
+/// The example, which holds the speech providers and models these tests change one thing of.
+fn speech_example(dir: &std::path::Path) -> String {
+    example(dir)
+}
+
+#[test]
+fn the_example_declares_two_speech_providers_and_two_transcription_models() {
+    use adam_gateway::catalogue::ModelKind;
+    use adam_gateway::provider::UpstreamWire;
+    use adam_gateway::wire::Wire;
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(&speech_example(dir.path())).expect("the example is valid");
+    let hosted = config
+        .providers
+        .iter()
+        .find(|p| p.id == "speech-hosted")
+        .unwrap();
+    assert_eq!(hosted.upstream_wire, UpstreamWire::OpenaiTranscriptions);
+    assert_eq!(hosted.wires, [Wire::Transcriptions]);
+    assert_eq!(hosted.key.as_ref().unwrap().expose(), "speech-key");
+    let local = config
+        .providers
+        .iter()
+        .find(|p| p.id == "speech-local")
+        .unwrap();
+    assert_eq!(local.upstream_wire, UpstreamWire::WhisperCpp);
+    assert!(local.key.is_none());
+    let model = config
+        .models
+        .iter()
+        .find(|m| m.id == "example-transcription-model")
+        .unwrap();
+    assert_eq!(model.extras.kind, ModelKind::Transcription);
+    assert_eq!(model.input_modalities, ["audio"]);
+    assert_eq!(model.output_modalities, ["text"]);
+    // A text model's kind is `text`, and its other keys are as they were.
+    assert!(
+        config
+            .models
+            .iter()
+            .filter(|m| !m.id.contains("transcription"))
+            .all(|m| m.extras.kind == ModelKind::Text && m.context_length > 0)
+    );
+}
+
+#[test]
+fn the_speech_limits_have_defaults_and_are_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let config = load(&base).unwrap();
+    assert_eq!(config.speech.max_seconds, 120);
+    assert_eq!(config.speech.max_body_bytes, 26_214_400);
+    let without = base.replace(
+        "speech:\n  transcription:\n    maxSeconds: 120\n    maxBodyBytes: 26214400\n",
+        "",
+    );
+    assert!(!without.contains("maxSeconds: 120"));
+    let config = load(&without).unwrap();
+    assert_eq!(
+        (config.speech.max_seconds, config.speech.max_body_bytes),
+        (120, 25 << 20)
+    );
+    let set = base
+        .replace("maxSeconds: 120", "maxSeconds: 30")
+        .replace("maxBodyBytes: 26214400", "maxBodyBytes: 1048576");
+    let config = load(&set).unwrap();
+    assert_eq!(
+        (config.speech.max_seconds, config.speech.max_body_bytes),
+        (30, 1 << 20)
+    );
+    for (from, to, key) in [
+        (
+            "maxSeconds: 120",
+            "maxSeconds: 0",
+            "speech.transcription.maxSeconds",
+        ),
+        (
+            "maxSeconds: 120",
+            "maxSeconds: 7201",
+            "speech.transcription.maxSeconds",
+        ),
+        (
+            "maxBodyBytes: 26214400",
+            "maxBodyBytes: 0",
+            "speech.transcription.maxBodyBytes",
+        ),
+        (
+            "maxBodyBytes: 26214400",
+            "maxBodyBytes: 999999999999",
+            "speech.transcription.maxBodyBytes",
+        ),
+        (
+            "maxBodyBytes: 26214400",
+            "maxBodyBytes: lots",
+            "speech.transcription.maxBodyBytes",
+        ),
+        ("maxSeconds: 120", "maxSecs: 120", "speech.transcription"),
+    ] {
+        let errors = errors_of(&base.replace(from, to));
+        assert!(errors.contains(key), "{to}: {errors}");
+    }
+}
+
+#[test]
+fn a_speech_provider_is_checked_against_its_wire_its_models_and_the_text_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    // `transcriptions` goes with a speech upstream wire, and a speech wire with `transcriptions`.
+    let wrong_wire = base.replace("upstreamWire: whisper_cpp", "upstreamWire: deepinfra");
+    assert!(
+        errors_of(&wrong_wire).contains("upstreamWire"),
+        "{}",
+        errors_of(&wrong_wire)
+    );
+    let no_wire = base.replace("    upstreamWire: openai_transcriptions\n", "");
+    assert!(errors_of(&no_wire).contains("upstreamWire"));
+    let text_with_speech_wire = base.replace(
+        "    wires: [responses]\n    upstreamWire: fireworks",
+        "    wires: [responses]\n    upstreamWire: whisper_cpp",
+    );
+    assert!(errors_of(&text_with_speech_wire).contains("wires"));
+    // A speech provider speaks nothing else, and reads no person's file.
+    let mixed = base.replace(
+        "wires: [transcriptions]\n    upstreamWire: whisper_cpp",
+        "wires: [transcriptions, responses]\n    upstreamWire: whisper_cpp",
+    );
+    assert!(errors_of(&mixed).contains("wires"));
+    let files = base.replace(
+        "    upstreamWire: whisper_cpp\n",
+        "    upstreamWire: whisper_cpp\n    files: extract\n",
+    );
+    assert!(errors_of(&files).contains("files"));
+    // A transcription model needs a speech provider, and a text model must not name one.
+    let text_provider = base.replace("    provider: speech-local\n", "    provider: llama\n");
+    assert!(
+        errors_of(&text_provider).contains("models[5].provider"),
+        "{}",
+        errors_of(&text_provider)
+    );
+    let speech_for_text = base.replace(
+        "    provider: llama\n    providerModel: example-local-model",
+        "    provider: speech-local\n    providerModel: example-local-model",
+    );
+    assert!(
+        errors_of(&speech_for_text).contains("provider"),
+        "{}",
+        errors_of(&speech_for_text)
+    );
+    // A transcription model takes one provider, never `upstreams`.
+    let shared = base.replace(
+        "    kind: transcription\n    provider: speech-hosted\n    providerModel: example-transcribe\n",
+        "    kind: transcription\n    upstreams:\n      - { provider: speech-hosted, providerModel: a, weight: 60 }\n      - { provider: speech-local, providerModel: b, weight: 40 }\n",
+    );
+    assert!(
+        errors_of(&shared).contains("upstreams"),
+        "{}",
+        errors_of(&shared)
+    );
+    // An unknown kind is refused by the schema, and a text model still needs its window and its price.
+    let unknown = base.replace(
+        "kind: transcription\n    provider: speech-hosted",
+        "kind: translation\n    provider: speech-hosted",
+    );
+    assert!(
+        errors_of(&unknown).contains("kind"),
+        "{}",
+        errors_of(&unknown)
+    );
+    let no_window = base.replace("    contextLength: 170000\n", "");
+    assert!(errors_of(&no_window).contains("contextLength"));
+    let no_price = base.replacen("    displayPricing: { inputNanoPerMillion: 1000000000, cachedInputNanoPerMillion: 100000000, outputNanoPerMillion: 2000000000 }\n  - id: example-local-vision-model", "  - id: example-local-vision-model", 1);
+    assert!(
+        errors_of(&no_price).contains("displayPricing"),
+        "{}",
+        errors_of(&no_price)
     );
 }

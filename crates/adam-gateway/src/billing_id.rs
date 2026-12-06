@@ -292,6 +292,8 @@ mod tests {
                                 cache_write_tokens: usage.cache_write_tokens,
                                 reasoning_tokens: None,
                                 trace: None,
+                                audio_ms: None,
+                                billed_seconds: None,
                             };
                             let batch = Batch::with_cache_write_meter(
                                 &event,

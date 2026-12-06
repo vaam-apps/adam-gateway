@@ -27,6 +27,7 @@ stays here, in `crates/adam-gateway/src/redis_store.rs`, because that repository
 | `GET /openai/v1/responses/{id}/context` | How much of the context window a stored conversation uses, by category ([docs](docs/context.md)) |
 | `GET /openai/v1/models`, `GET /openai/v1/models/{id}` | The model list |
 | `POST /openai/v1/chat/completions` | **Legacy.** Chat Completions, for old clients. Use the Responses API ([docs](docs/chat-completions.md)) |
+| `POST /openai/v1/audio/transcriptions` | Speech to text, OpenAI's file API, billed per audio second ([docs](docs/speech.md)) |
 | `POST /anthropic/v1/messages` | The Messages API |
 | `GET /anthropic/v1/models`, `GET /anthropic/v1/models/{id}` | The model list in Anthropic's shape |
 | `GET /.well-known/api-catalog` | The API catalogue (RFC 9727) |

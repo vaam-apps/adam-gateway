@@ -129,6 +129,8 @@ fn carries(wire: UpstreamWire, body: &Map<String, Value>) -> bool {
         }
         UpstreamWire::AnthropicBedrock => to_invoke_body(body, &BedrockSettings::default()).is_ok(),
         UpstreamWire::Responses => true,
+        // A speech provider carries no Responses body: it is not a column of the matrix.
+        UpstreamWire::OpenaiTranscriptions | UpstreamWire::WhisperCpp => false,
     }
 }
 
