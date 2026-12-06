@@ -91,6 +91,10 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     // value that is a token, a code, a phone number or an email cannot reach it. It can still hold a plain word of the request
     // that the provider quotes: a reviewed trade the owner asked for (2026-12-06), to tell one refusal from another.
     "provider_message",
+    // A person's file toward a provider (the model gateway, `input_files.rs`, ADR-AG-0009): its size in bytes and the outcome, one of
+    // `native`, `text`, `image`, `refused` (a fixed set). Never an id, a name, bytes or text.
+    "file_bytes",
+    "file_outcome",
     // The identifiers of that refusal's `error` object (`error.type`, `error.code`, `error.param`): each kept only when it is at most
     // 64 characters of ASCII letters, digits, `_`, `-`, `.`, `[` and `]` (a number as its digits), else logged as empty. They
     // cannot hold a sentence, so they cannot quote a prompt.

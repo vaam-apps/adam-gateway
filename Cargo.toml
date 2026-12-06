@@ -72,6 +72,10 @@ redis = { version = "1.8", default-features = false, features = ["tokio-comp", "
 # always had the defaults name them below.
 reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }
 ring = "0.17"
+# Image conversion toward an upstream that does not take a format (ADR-AG-0009, the owner's row 670): decode and re-encode in pure
+# Rust, bounded by size, pixels and time (image_convert.rs). 0.25.10 of 2026-03-10, MIT OR Apache-2.0; *verified* 2026-12-06 on the
+# crates.io API (latest stable). Only the four codecs the gateway reads: no default features, so no rayon, no AVIF, no TIFF.
+image = { version = "0.25.10", default-features = false, features = ["png", "gif", "jpeg", "webp"] }
 # The child's limits (RLIMIT_*, no_new_privs) through safe calls, so `unsafe_code = "forbid"` holds (document_pdf.rs). Already in the
 # lockfile (1.1.6) through other crates; these are its features.
 rustix = { version = "1", default-features = false, features = ["std", "process", "thread", "stdio", "param"] }

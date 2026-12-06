@@ -1629,3 +1629,104 @@ fn the_files_store_rules_name_the_key_and_never_a_value() {
     );
     assert!(!errors.contains("files-secret"));
 }
+
+fn with_provider_files(base: &str, lines: &str) -> String {
+    base.replacen(
+        "    wires: [responses]\n",
+        &format!("    wires: [responses]\n{lines}"),
+        1,
+    )
+}
+
+#[test]
+fn a_providers_files_setting_is_read_and_lists_file_in_its_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let plain = load(&base).unwrap();
+    assert!(plain.providers[0].files.is_none());
+    assert!(
+        !plain.models[0].input_modalities.iter().any(|m| m == "file"),
+        "off unless configured"
+    );
+    let on = load(&with_provider_files(&base, "    files: extract\n")).unwrap();
+    let files = on.providers[0].files.expect("files is set");
+    assert_eq!(files.mode, adam_gateway::input_files::FilesMode::Extract);
+    // The upstream wire is `responses`, which is not known to take fewer formats.
+    assert_eq!(files.images, adam_gateway::image_convert::ImageFormats::ALL);
+    let served: Vec<_> = on
+        .models
+        .iter()
+        .filter(|m| m.provider == on.providers[0].id)
+        .collect();
+    assert!(!served.is_empty());
+    assert!(
+        served
+            .iter()
+            .all(|m| m.input_modalities.iter().any(|x| x == "file"))
+    );
+    // `refuse` reads no file: the model does not list `file`.
+    let refused = load(&with_provider_files(&base, "    files: refuse\n")).unwrap();
+    assert!(
+        refused
+            .models
+            .iter()
+            .all(|m| !m.input_modalities.iter().any(|x| x == "file"))
+    );
+    // The formats the provider takes replace the wire's.
+    let narrowed = load(&with_provider_files(
+        &base,
+        "    files: native\n    imageFormats: [png, jpeg, webp]\n",
+    ))
+    .unwrap();
+    let images = narrowed.providers[0].files.unwrap().images;
+    assert!(!images.takes(adam_gateway::image_convert::ImageKind::Gif));
+    assert!(images.takes(adam_gateway::image_convert::ImageKind::Png));
+}
+
+#[test]
+fn the_files_setting_is_checked_key_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let errors = errors_of(&with_provider_files(&base, "    imageFormats: [png]\n"));
+    assert!(errors.contains("providers[0].imageFormats"), "{errors}");
+    let errors = errors_of(&with_provider_files(
+        &base,
+        "    files: extract\n    imageFormats: []\n",
+    ));
+    assert!(errors.contains("providers[0].imageFormats"), "{errors}");
+    let errors = errors_of(&with_provider_files(&base, "    files: sometimes\n"));
+    assert!(errors.contains("files"), "{errors}");
+    // `native` is for a wire that carries an `input_file`: the Responses one.
+    let fireworks = base.replacen(
+        "upstreamWire: fireworks",
+        "upstreamWire: fireworks\n    files: native",
+        1,
+    );
+    assert!(fireworks != base, "the example's Fireworks provider moved");
+    let errors = errors_of(&fireworks);
+    assert!(errors.contains("providers[1].files"), "{errors}");
+    assert!(
+        errors.contains("only with `upstreamWire: responses`"),
+        "{errors}"
+    );
+    // `extract` works on any wire, and a named wire's formats are the provider's own.
+    let extract = base.replacen(
+        "upstreamWire: fireworks",
+        "upstreamWire: fireworks\n    files: extract",
+        1,
+    );
+    assert!(load(&extract).is_ok());
+    let deepinfra = base.replacen(
+        "upstreamWire: fireworks",
+        "upstreamWire: deepinfra\n    files: extract",
+        1,
+    );
+    let loaded = load(&deepinfra).unwrap();
+    assert!(
+        !loaded.providers[1]
+            .files
+            .unwrap()
+            .images
+            .takes(adam_gateway::image_convert::ImageKind::Gif)
+    );
+}

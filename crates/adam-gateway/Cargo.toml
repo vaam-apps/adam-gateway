@@ -70,6 +70,8 @@ ring.workspace = true
 # The PDF adapter (ADR-AG-0009): the parser, and the child's limits.
 pdf-extract.workspace = true
 rustix.workspace = true
+# The conversion of an image an upstream does not take (image_convert.rs).
+image.workspace = true
 tiktoken-rs.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true

@@ -76,6 +76,8 @@ use crate::catalogue::{
 };
 use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
 use crate::gemini::{GeminiSettings, GeminiThinking};
+use crate::image_convert::{ImageFormats, ImageKind, accepted_by};
+use crate::input_files::{FilesMode, ProviderFiles};
 use crate::provider::{ResponsesEndpoint, TransportMode, UpstreamWire};
 use crate::provider_bedrock::{BEDROCK_VERSION, BedrockSettings, is_region};
 use crate::wire::Wire;
@@ -1374,6 +1376,14 @@ pub struct ProviderSection {
     /// Where an Anthropic model on Vertex AI is, and the service account that calls it. Required with, and only with,
     /// `upstreamWire: anthropic_vertex`.
     pub vertex: Option<VertexSection>,
+    /// What this provider does with a person's files (ADR-AG-0009, the owner's rows 667 to 670): `native` passes an `input_file`
+    /// on with its bytes (only with `upstreamWire: responses`), `extract` sends its text, marked as data, and `refuse` refuses an
+    /// `input_file`. Absent: the gateway touches no file or image of a call to this provider. A file by `file_id` also needs
+    /// `files.store`; images by id are resolved with any of the three.
+    pub files: Option<FilesMode>,
+    /// The image formats this provider takes: `png`, `jpeg`, `gif`, `webp`. An image in any other is converted to PNG before the
+    /// call leaves (row 670). Absent: what the upstream wire is known to take (`image_convert::accepted_by`). Only with `files`.
+    pub image_formats: Option<Vec<ImageKind>>,
 }
 
 /// What an Anthropic provider on Google Cloud Vertex AI needs (epic #50, story 3; facts in `provider_vertex.rs`).
@@ -2006,6 +2016,24 @@ impl Rules for FileConfig {
                 ));
             }
             bedrock_rules(&key, provider, wire, &mut errors);
+            if provider.files == Some(FilesMode::Native) && wire != UpstreamWire::Responses {
+                errors.push(FileError::rule(
+                    format!("{key}.files"),
+                    "`native` only with `upstreamWire: responses`: no other wire carries an `input_file`; use `extract`",
+                ));
+            }
+            if provider.image_formats.is_some() && provider.files.is_none() {
+                errors.push(FileError::rule(
+                    format!("{key}.imageFormats"),
+                    "only with `files`",
+                ));
+            }
+            if provider.image_formats.as_ref().is_some_and(Vec::is_empty) {
+                errors.push(FileError::rule(
+                    format!("{key}.imageFormats"),
+                    "name at least one format",
+                ));
+            }
             if provider.chat.is_some() && !chat {
                 errors.push(FileError::rule(
                     format!("{key}.chat"),
@@ -2193,6 +2221,8 @@ pub struct ProviderSettings {
     pub bedrock: BedrockSettings,
     /// With `upstreamWire: anthropic_vertex`: where the model is, and the service account read from its file.
     pub vertex: Option<VertexProvider>,
+    /// What it does with a person's files and images, when `files` is set.
+    pub files: Option<ProviderFiles>,
 }
 
 /// `providers[].vertex`, resolved: the settings and the service account key, read and checked at start.
@@ -2587,6 +2617,13 @@ impl Config {
                         })
                     }),
                     vertex,
+                    files: provider.files.map(|mode| ProviderFiles {
+                        mode,
+                        images: provider.image_formats.as_deref().map_or_else(
+                            || accepted_by(provider.upstream_wire.unwrap_or_default()),
+                            ImageFormats::of,
+                        ),
+                    }),
                     wires: provider.wires.clone(),
                     key,
                     genai_name: provider
@@ -2856,6 +2893,13 @@ impl Config {
             })
         });
         errors.extend(late_errors);
+        // The providers whose calls take a file, read natively or as text.
+        let reads_files: BTreeSet<&str> = file
+            .providers
+            .iter()
+            .filter(|p| matches!(p.files, Some(FilesMode::Native | FilesMode::Extract)))
+            .map(|p| p.id.as_str())
+            .collect();
         let base_path =
             BasePath::parse(file.listen.base_path.as_deref().unwrap_or("/")).unwrap_or_default();
         let catalog = match base_path.catalog(&file.catalog).build() {
@@ -2964,7 +3008,19 @@ impl Config {
                     provider_model: m.upstreams().swap_remove(0).provider_model,
                     created: m.created.unwrap_or(0),
                     context_length: m.context_length,
-                    input_modalities: strings(m.input_modalities.as_ref()),
+                    input_modalities: {
+                        let mut modalities = strings(m.input_modalities.as_ref());
+                        // `GET /models` lists `file` for a model whose every route reads files (ADR-AG-0009, decision 8).
+                        let upstreams = m.upstreams();
+                        if upstreams
+                            .iter()
+                            .all(|u| reads_files.contains(u.provider.as_str()))
+                            && !modalities.iter().any(|x| x == "file")
+                        {
+                            modalities.push("file".to_owned());
+                        }
+                        modalities
+                    },
                     output_modalities: strings(m.output_modalities.as_ref()),
                     supported_parameters: m.supported_parameters.clone(),
                     top_provider_context_length: m

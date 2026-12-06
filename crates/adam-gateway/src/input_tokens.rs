@@ -56,7 +56,7 @@ async fn count(
     body: &Bytes,
 ) -> Result<Response, GatewayError> {
     // The caller first: a call without identity is a 401 whatever its body. Nothing below meters, limits or bills.
-    caller_of(gateway, headers, signed).await?;
+    let caller = caller_of(gateway, headers, signed).await?;
     let Value::Object(mut request) = serde_json::from_slice::<Value>(body)
         .map_err(|_| GatewayError::InvalidRequest("the body is not JSON"))?
     else {
@@ -79,6 +79,14 @@ async fn count(
         .filter(|provider| provider.speaks(Wire::Responses))
         .ok_or(GatewayError::UnsupportedWire)?;
 
+    // A file the call names counts as what the model would read: its marked text, or its bytes (ADR-AG-0009, decision 8).
+    let files_held = match &gateway.files {
+        Some(files) => files
+            .resolve(&entry.provider, &caller, &mut request)
+            .await
+            .map_err(GatewayError::File)?,
+        None => crate::input_files::Held::default(),
+    };
     // The provider knows the model by its own name.
     let mut upstream = request.clone();
     upstream.insert(
@@ -99,6 +107,7 @@ async fn count(
         })
         .await?;
 
+    drop(files_held);
     let (status, body) = match counted {
         Some(answer) => (
             StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY),
