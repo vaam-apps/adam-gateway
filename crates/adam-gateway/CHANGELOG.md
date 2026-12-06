@@ -1,5 +1,13 @@
 # Changelog
 
+## [6.7.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.6.0...adam-gateway-v6.7.0) (2026-12-06)
+
+
+### Features
+
+* **gateway:** a live dictation session on GET /speech/v1/stream, billed per audio second ([#111](https://github.com/vaam-apps/adam-gateway/issues/111)) ([832fce8](https://github.com/vaam-apps/adam-gateway/commit/832fce8d8891530be3b9d7dadc12d2f8b50abe39))
+* **gateway:** transcribe audio through a provider adapter at POST /audio/transcriptions, billed per audio second ([#109](https://github.com/vaam-apps/adam-gateway/issues/109)) ([d182a47](https://github.com/vaam-apps/adam-gateway/commit/d182a471d07ceb5edb00fb543a54bdcd178bade3))
+
 ## [6.6.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.5.0...adam-gateway-v6.6.0) (2026-12-06)
 
 
