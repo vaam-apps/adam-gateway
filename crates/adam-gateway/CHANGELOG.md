@@ -1,5 +1,14 @@
 # Changelog
 
+## [6.5.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.4.0...adam-gateway-v6.5.0) (2026-12-06)
+
+
+### Features
+
+* **gateway:** S3FileSource, a person's file read by id from S3 (G3) ([#106](https://github.com/vaam-apps/adam-gateway/issues/106)) ([6217661](https://github.com/vaam-apps/adam-gateway/commit/621766147d0f4d4b1f7a07b60e408e093086eb60))
+* **gateway:** the DocumentText and FileSource ports and the input_file check ([#103](https://github.com/vaam-apps/adam-gateway/issues/103)) ([bcbce4f](https://github.com/vaam-apps/adam-gateway/commit/bcbce4f1b04f0b5e1290003dcc630dc4a1c0db16))
+* **gateway:** the PDF adapter of DocumentText, in a child process (G2) ([#104](https://github.com/vaam-apps/adam-gateway/issues/104)) ([7eca0d1](https://github.com/vaam-apps/adam-gateway/commit/7eca0d193232d00b58d32bfe76489e48cd0ea5ea))
+
 ## [6.4.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.3.1...adam-gateway-v6.4.0) (2026-12-06)
 
 
