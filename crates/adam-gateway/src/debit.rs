@@ -14,6 +14,10 @@
 //! * **A transcription** (`POST {openai}/audio/transcriptions`) is one raw event, `audio.seconds`: the audio's length in seconds
 //!   rounded up, at least one, with the same dimension `model`. Its event id is the `event_id` and the suffix `:seconds`. No other
 //!   meter is sent, since it has no tokens.
+//! * **A live dictation session** (`GET {speech}/stream`) is the same meter in blocks: one `audio.seconds` event for each full minute
+//!   of audio received, put on the queue as the minute completes, and one for the rest at the end, rounded up. Their ids are
+//!   `<event_id>:seconds:<n>` from 0 ([`audio_blocks`]). The session's usage record (it has `upstream_audio_ms`) does not debit
+//!   again, and the reconciler builds the blocks from its `billed_seconds`: the same ids and quantities.
 //! * **Not on the answer's path.** [`DebitQueue::submit`] never waits: it puts the event on a bounded queue and returns.
 //!   Workers send it after the answer has gone.
 //! * **At least once, bounded.** A worker retries an unreachable adam-treasury (or a 5xx) with exponential backoff and
@@ -118,6 +122,8 @@ pub struct Call<'a> {
     pub cache_write_tokens: u64,
     /// The seconds of audio a transcription is billed, rounded up (0 for any other call).
     pub billed_seconds: u64,
+    /// Whether the call is a live dictation session: its seconds are debited in blocks ([`audio_blocks`]), not as one event.
+    pub streamed: bool,
 }
 
 impl UsageEvent {
@@ -133,6 +139,7 @@ impl UsageEvent {
             cached_tokens: self.cached_tokens,
             cache_write_tokens: self.cache_write_tokens,
             billed_seconds: self.billed_seconds.unwrap_or(0),
+            streamed: self.is_stream(),
         }
     }
 }
@@ -206,12 +213,25 @@ impl Batch {
             .prompt_tokens
             .saturating_sub(call.cached_tokens)
             .saturating_sub(written);
-        let meters: Vec<Meter> = [
+        // A file's audio is one `audio.seconds` event; a live session's is one for each block of its seconds, the very events
+        // the session put on the queue while it ran (`AudioBlock::meter`), so a replay of the record repeats them exactly.
+        let audio: Vec<Meter> = if call.streamed {
+            audio_blocks(call.billed_seconds)
+                .into_iter()
+                .map(|block| block.meter(call.event_id))
+                .collect()
+        } else {
+            vec![Meter {
+                event_id: format!("{}:seconds", call.event_id),
+                meter: METER_AUDIO_SECONDS.to_owned(),
+                quantity: i64::try_from(call.billed_seconds).unwrap_or(i64::MAX),
+            }]
+        };
+        let mut meters: Vec<Meter> = [
             (METER_INPUT, "input", fresh),
             (METER_CACHED, "cached", call.cached_tokens),
             (METER_CACHE_WRITE, "cache_write", written),
             (METER_OUTPUT, "output", call.completion_tokens),
-            (METER_AUDIO_SECONDS, "seconds", call.billed_seconds),
         ]
         .into_iter()
         .filter(|(_, _, quantity)| *quantity > 0)
@@ -221,6 +241,9 @@ impl Batch {
             quantity: i64::try_from(quantity).unwrap_or(i64::MAX),
         })
         .collect();
+        if call.billed_seconds > 0 {
+            meters.extend(audio);
+        }
         (!meters.is_empty()).then(|| Self {
             event_id: call.event_id.to_owned(),
             owner: call.account_id.to_owned(),
@@ -256,6 +279,49 @@ impl Batch {
             subject: self.member.clone(),
         })
     }
+}
+
+/// The seconds of one debit block of a live dictation session.
+pub const AUDIO_BLOCK_SECONDS: u64 = 60;
+
+/// One block of a live dictation session's audio: a full minute while it runs, then the rest at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioBlock {
+    /// The block's number, from 0.
+    pub index: u64,
+    /// Its seconds: [`AUDIO_BLOCK_SECONDS`], or less for the last block.
+    pub seconds: u64,
+}
+
+impl AudioBlock {
+    /// The meter of this block of the call `event_id`: `audio.seconds`, with the event id `<event_id>:seconds:<index>`.
+    #[must_use]
+    pub fn meter(self, event_id: &str) -> Meter {
+        Meter {
+            event_id: format!("{event_id}:seconds:{}", self.index),
+            meter: METER_AUDIO_SECONDS.to_owned(),
+            quantity: i64::try_from(self.seconds).unwrap_or(i64::MAX),
+        }
+    }
+}
+
+/// The blocks that make `billed_seconds`: whole minutes, then the rest. The session puts them on the queue as it goes (a minute
+/// when it is complete, the rest at the end) and the reconciler derives them from the record's `billed_seconds`, so both
+/// give the same event ids and quantities.
+#[must_use]
+pub fn audio_blocks(billed_seconds: u64) -> Vec<AudioBlock> {
+    let full = billed_seconds / AUDIO_BLOCK_SECONDS;
+    let rest = billed_seconds % AUDIO_BLOCK_SECONDS;
+    (0..full)
+        .map(|index| AudioBlock {
+            index,
+            seconds: AUDIO_BLOCK_SECONDS,
+        })
+        .chain((rest > 0).then_some(AudioBlock {
+            index: full,
+            seconds: rest,
+        }))
+        .collect()
 }
 
 /// The raw usage events of one metered call, none with a zero quantity. Empty when the call used nothing.
@@ -409,6 +475,24 @@ impl DebitQueue {
         else {
             return;
         };
+        self.enqueue(batch);
+    }
+
+    /// Queue the debit of one block of a live dictation session's audio, as [`DebitQueue::submit`] queues a call's. Its
+    /// `occurredAt` is the session's, like every block's and the record's, so a replay repeats it.
+    pub fn submit_block(&self, event: &UsageEvent, block: AudioBlock) {
+        let meter = block.meter(&event.event_id);
+        self.enqueue(Batch {
+            event_id: meter.event_id.clone(),
+            owner: event.account_id.clone(),
+            member: event.account_id.clone(),
+            model: event.model.clone(),
+            occurred_at: event.occurred_at,
+            meters: vec![meter],
+        });
+    }
+
+    fn enqueue(&self, batch: Batch) {
         self.pending.fetch_add(1, Ordering::SeqCst);
         self.telemetry.debit_pending(1);
         if let Err(error) = self.sender.try_send(batch) {
@@ -601,18 +685,44 @@ impl DebitingSink {
 #[async_trait]
 impl UsageSink for DebitingSink {
     async fn record(&self, event: UsageEvent) -> Result<(), UsageError> {
-        self.queue.submit(&event);
+        // A session's seconds went to the queue block by block while it ran: its record only completes the log.
+        if !event.is_stream() {
+            self.queue.submit(&event);
+        }
         self.inner.record(event).await
     }
 
     fn debits(&self) -> bool {
         true
     }
+
+    fn debit_block(&self, event: &UsageEvent, block: AudioBlock) {
+        self.queue.submit_block(event, block);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sessions_seconds_are_whole_minutes_then_the_rest_with_distinct_ids() {
+        let seconds = |n| {
+            audio_blocks(n)
+                .iter()
+                .map(|b| b.seconds)
+                .collect::<Vec<_>>()
+        };
+        assert!(seconds(0).is_empty());
+        assert_eq!(seconds(59), [59]);
+        assert_eq!(seconds(60), [60]);
+        assert_eq!(seconds(131), [60, 60, 11]);
+        let ids: Vec<_> = audio_blocks(131)
+            .into_iter()
+            .map(|b| b.meter("e").event_id)
+            .collect();
+        assert_eq!(ids, ["e:seconds:0", "e:seconds:1", "e:seconds:2"]);
+    }
 
     fn event(prompt: u64, cached: u64, completion: u64) -> UsageEvent {
         UsageEvent {
@@ -636,6 +746,9 @@ mod tests {
             trace: None,
             audio_ms: None,
             billed_seconds: None,
+            upstream_audio_ms: None,
+            segments: None,
+            first_partial_ms: None,
         }
     }
 

@@ -63,6 +63,7 @@ dependencies = [
  "image",
  "opentelemetry",
  "opentelemetry_sdk",
+ "opus-decoder",
  "pdf-extract",
  "redis",
  "reqwest",
@@ -2523,6 +2524,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-stream",
+]
+
+[[package]]
+name = "opus-decoder"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15ae32c275dabb0cd2c863460bf349e9abc3568ba2abf0f9eb7b7d2edeeed07e"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

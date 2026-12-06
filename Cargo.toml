@@ -57,6 +57,12 @@ http-body-util = "0.1"
 jsonschema = { version = "0.63", default-features = false }
 jsonwebtoken = "12"
 openbilling-sdk = "=0.12.0"
+# The live dictation session (docs/speech.md) decodes the Opus packets of a client in the gateway (speech_opus.rs). 0.1.1 of 2026-03-12, MIT OR Apache-2.0; pure Rust,
+# `#![forbid(unsafe_code)]`, no FFI, so the static musl and distroless image is unchanged, and its one dependency (thiserror 2)
+# is already here. A single maintainer (TadeuszWolfGang), on crates.io since 2026-03-12, 285k downloads; it passes the
+# twelve RFC 8251 vectors. Pinned exactly: it parses a stranger's bytes, so a bump is a decision. *Verified* 2026-12-06 on the
+# crates.io API (latest stable), and by `tools/ci/deny.sh` (licences, advisories, sources).
+opus-decoder = "=0.1.1"
 opentelemetry = "0.33"
 opentelemetry-appender-tracing = "0.33"
 opentelemetry-otlp = { version = "0.33", default-features = false }

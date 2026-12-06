@@ -419,6 +419,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         providers,
         transcribers,
         speech: config.speech,
+        stream: adam_gateway::speech_stream::Stream::new(config.stream),
         identity,
         signed_agents,
         limits,

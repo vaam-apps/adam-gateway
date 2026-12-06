@@ -72,6 +72,8 @@ pdf-extract.workspace = true
 rustix.workspace = true
 # The conversion of an image an upstream does not take (image_convert.rs).
 image.workspace = true
+# The live dictation session's Opus decoder (speech_opus.rs): pure Rust, no unsafe, no C.
+opus-decoder.workspace = true
 tiktoken-rs.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true

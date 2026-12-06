@@ -3,7 +3,7 @@
 //!
 //! ```yaml
 //! listen: { port: 3010, basePath: /llm }  # basePath defaults to `/`
-//! surfaces: { openai: { basePath: /openai/v1 }, anthropic: { basePath: /anthropic/v1 } }  # the defaults
+//! surfaces: { openai: { basePath: /openai/v1 }, anthropic: { basePath: /anthropic/v1 }, speech: { basePath: /speech/v1 } }  # the defaults
 //! identity:
 //!   mode: edge
 //!   accountHeader: x-account-id
@@ -140,6 +140,36 @@ pub struct SpeechSection {
     /// The limits of `POST {openai}/audio/transcriptions`.
     #[serde(default)]
     pub transcription: TranscriptionSection,
+    /// The live dictation session, `GET {speech}/stream`.
+    #[serde(default)]
+    pub stream: StreamSection,
+}
+
+/// `speech.stream`: the live dictation session's limits and timings. Every key has a default.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StreamSection {
+    /// The longest session, in seconds of audio (default 120, 1 to 3600). After it the client gets `error time_limit`, once
+    /// the finals owed are sent.
+    pub max_session_seconds: Option<u64>,
+    /// The socket closes after this many seconds with no audio (default 30, 1 to 600).
+    pub idle_seconds: Option<u64>,
+    /// How many sessions one person may have open at once on a replica (default 2, 1 to 100). One more is a 429
+    /// `too_many_sessions` at the upgrade.
+    pub max_sessions_per_person: Option<u64>,
+    /// Quiet that closes a segment, in milliseconds (default 600, 100 to 10000).
+    pub silence_ms: Option<u64>,
+    /// The longest segment, in milliseconds (default 15000, 1000 to 30000).
+    pub max_segment_ms: Option<u64>,
+    /// How much new audio in the open segment makes the next `partial`, in milliseconds (default 1000, 200 to 10000).
+    pub partial_interval_ms: Option<u64>,
+    /// A 20 ms window whose RMS is under this, on the 16-bit sample scale, is quiet (default 400, 1 to 10000).
+    pub silence_rms: Option<u32>,
+    /// The largest frame, in bytes (default 65536, 1024 to 1048576).
+    pub max_frame_bytes: Option<u64>,
+    /// The model of a `start` that names none (a catalogue id of `kind: transcription`). Without it, the catalogue's only
+    /// transcription model.
+    pub default_model: Option<String>,
 }
 
 /// `speech.transcription`.
@@ -152,6 +182,70 @@ pub struct TranscriptionSection {
     /// The largest request body, in bytes (default 26214400, 25 MiB, the limit of OpenAI's own file API; at most 268435456).
     /// A larger body is refused with a 413 before it is read.
     pub max_body_bytes: Option<u64>,
+}
+
+impl StreamSection {
+    /// The settings, with the defaults where the file is silent. Run the rules first.
+    fn settings(&self) -> crate::speech_stream::StreamSettings {
+        let d = crate::speech_stream::StreamSettings::default();
+        crate::speech_stream::StreamSettings {
+            max_session_secs: self.max_session_seconds.unwrap_or(d.max_session_secs),
+            idle_secs: self.idle_seconds.unwrap_or(d.idle_secs),
+            max_sessions: self
+                .max_sessions_per_person
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(d.max_sessions),
+            silence_ms: self.silence_ms.unwrap_or(d.silence_ms),
+            max_segment_ms: self.max_segment_ms.unwrap_or(d.max_segment_ms),
+            partial_interval_ms: self.partial_interval_ms.unwrap_or(d.partial_interval_ms),
+            silence_rms: self.silence_rms.unwrap_or(d.silence_rms),
+            max_frame_bytes: self
+                .max_frame_bytes
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(d.max_frame_bytes),
+            default_model: self.default_model.clone(),
+        }
+    }
+}
+
+/// The rules of `speech.stream`.
+fn stream_rules(section: &StreamSection, errors: &mut Vec<FileError>) {
+    let mut range = |key: &str, value: Option<u64>, low: u64, high: u64| {
+        if let Some(value) = value
+            && !(low..=high).contains(&value)
+        {
+            errors.push(FileError::rule(
+                format!("speech.stream.{key}"),
+                format!("expected {low} to {high}"),
+            ));
+        }
+    };
+    range("maxSessionSeconds", section.max_session_seconds, 1, 3600);
+    range("idleSeconds", section.idle_seconds, 1, 600);
+    range(
+        "maxSessionsPerPerson",
+        section.max_sessions_per_person,
+        1,
+        100,
+    );
+    range("silenceMs", section.silence_ms, 100, 10_000);
+    range("maxSegmentMs", section.max_segment_ms, 1000, 30_000);
+    range(
+        "partialIntervalMs",
+        section.partial_interval_ms,
+        200,
+        10_000,
+    );
+    range("silenceRms", section.silence_rms.map(u64::from), 1, 10_000);
+    range("maxFrameBytes", section.max_frame_bytes, 1024, 1 << 20);
+    if let (Some(silence), Some(longest)) = (section.silence_ms, section.max_segment_ms)
+        && silence >= longest
+    {
+        errors.push(FileError::rule(
+            "speech.stream.silenceMs",
+            "must be under `speech.stream.maxSegmentMs`",
+        ));
+    }
 }
 
 /// The largest `speech.transcription.maxSeconds`.
@@ -535,6 +629,9 @@ pub struct SurfacesSection {
     /// Anthropic's Messages surface (the Messages API and its model list), default `/anthropic/v1`.
     #[serde(default)]
     pub anthropic: SurfaceSection,
+    /// The speech surface (the live dictation session, `{speech}/stream`), default `/speech/v1`.
+    #[serde(default)]
+    pub speech: SurfaceSection,
 }
 
 /// One surface.
@@ -556,6 +653,7 @@ impl SurfacesSection {
                 "surfaces.anthropic.basePath",
                 self.anthropic.base_path.as_deref(),
             ),
+            ("surfaces.speech.basePath", self.speech.base_path.as_deref()),
         ] {
             let refused = BasePath::rules(key, raw);
             if refused.is_empty() && raw == Some("/") {
@@ -571,6 +669,12 @@ impl SurfacesSection {
             errors.push(FileError::rule(
                 "surfaces.anthropic.basePath",
                 "must differ from `surfaces.openai.basePath`: each surface has a prefix of its own",
+            ));
+        }
+        if prefixes.speech == prefixes.openai || prefixes.speech == prefixes.anthropic {
+            errors.push(FileError::rule(
+                "surfaces.speech.basePath",
+                "must differ from the other surfaces' prefixes: each surface has a prefix of its own",
             ));
         }
         errors
@@ -589,6 +693,9 @@ impl SurfacesSection {
             .and_then(BasePath::parse)
         {
             surfaces.anthropic = anthropic;
+        }
+        if let Some(speech) = self.speech.base_path.as_deref().and_then(BasePath::parse) {
+            surfaces.speech = speech;
         }
         surfaces
     }
@@ -1988,6 +2095,8 @@ impl Rules for FileConfig {
             only_files(&mut errors, format!("{key}.value"), &header.value);
         }
         speech_section_rules(&self.speech.transcription, &mut errors);
+        stream_rules(&self.speech.stream, &mut errors);
+        stream_model_rules(self, &mut errors);
         let mut provider_ids = BTreeSet::new();
         for (index, provider) in self.providers.iter().enumerate() {
             let key = format!("providers[{index}]");
@@ -2252,6 +2361,23 @@ fn model_kind_rules(
                 ));
             }
         }
+    }
+}
+
+/// `speech.stream.defaultModel` names a model of `kind: transcription`.
+fn stream_model_rules(file: &FileConfig, errors: &mut Vec<FileError>) {
+    let Some(id) = file.speech.stream.default_model.as_deref() else {
+        return;
+    };
+    let speech = file
+        .models
+        .iter()
+        .any(|m| m.id == id && m.kind == Some(ModelKind::Transcription));
+    if !speech {
+        errors.push(FileError::rule(
+            "speech.stream.defaultModel",
+            "must name a model of `kind: transcription`",
+        ));
     }
 }
 
@@ -2586,6 +2712,8 @@ pub struct Config {
     pub files: Option<FilesSettings>,
     /// The limits of the speech doors (`speech`).
     pub speech: crate::transcriptions::SpeechSettings,
+    /// The live dictation session's limits and timings (`speech.stream`).
+    pub stream: crate::speech_stream::StreamSettings,
 }
 
 fn strings(values: Option<&Vec<String>>) -> Vec<String> {
@@ -3170,6 +3298,7 @@ impl Config {
                 otlp_headers: headers,
             },
             catalog,
+            stream: file.speech.stream.settings(),
             speech: crate::transcriptions::SpeechSettings {
                 max_seconds: file
                     .speech

@@ -242,6 +242,21 @@ speech:
   transcription:
     maxSeconds: 120
     maxBodyBytes: 26214400
+  # The live dictation session (`GET /speech/v1/stream`, docs/speech.md). Every key is optional; these are the defaults.
+  # A session ends after `maxSessionSeconds` of audio, and its socket closes after `idleSeconds` with no audio. A segment closes
+  # after `silenceMs` of quiet (a 20 ms window whose RMS is under `silenceRms`, on the 16-bit scale) or at `maxSegmentMs`; the
+  # open segment goes upstream again for a `partial` each `partialIntervalMs` of new audio. `defaultModel` is the model of a
+  # `start` that names none (else the catalogue's only transcription model).
+  stream:
+    maxSessionSeconds: 120
+    idleSeconds: 30
+    maxSessionsPerPerson: 2            # at once, on a replica
+    silenceMs: 600
+    maxSegmentMs: 15000
+    partialIntervalMs: 1000
+    silenceRms: 400
+    maxFrameBytes: 65536
+    # defaultModel: example-transcription-model
 
 providers:
   - id: deepinfra
