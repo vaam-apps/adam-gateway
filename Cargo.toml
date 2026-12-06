@@ -63,12 +63,18 @@ opentelemetry-otlp = { version = "0.33", default-features = false }
 # The OTLP wire types a test decodes when it runs a collector in-process.
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
 opentelemetry_sdk = "0.33"
+# The text of a PDF (ADR-AG-0009), read in a child process (document_pdf.rs). 0.12.1 of 2026-09-16, MIT, pure Rust over lopdf; *verified*
+# 2026-12-06 on the crates.io API (latest stable). Pinned exactly: the parser sits at a trust boundary, so a bump is a decision.
+pdf-extract = "=0.12.1"
 prost = "0.14"
 redis = { version = "1.8", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "connection-manager", "script"] }
 # Defaults off, so a member that must not link reqwest's bundled aws-lc-rs provider can say so; the members that
 # always had the defaults name them below.
 reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }
 ring = "0.17"
+# The child's limits (RLIMIT_*, no_new_privs) through safe calls, so `unsafe_code = "forbid"` holds (document_pdf.rs). Already in the
+# lockfile (1.1.6) through other crates; these are its features.
+rustix = { version = "1", default-features = false, features = ["std", "process", "thread", "stdio", "param"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rustls-pki-types = "1"
 rustls-webpki = { version = "0.103", default-features = false }

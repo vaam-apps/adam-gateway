@@ -634,8 +634,27 @@ async fn subcommand(config: &Config, command: &str, args: &[String]) -> std::pro
     }
 }
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
+/// `adam-gateway document-text [max text bytes]` is the PDF reader's child (ADR-AG-0009, `document_pdf`). It runs before
+/// anything else: no configuration file, no telemetry and no runtime (a runtime's threads would count against the
+/// address-space limit the child sets on itself), and it reads no environment.
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(adam_gateway::document_pdf::CHILD_COMMAND) {
+        return adam_gateway::document_pdf::child_main(&args[1..]);
+    }
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(serve_main()),
+        Err(error) => {
+            eprintln!("{SERVICE}: the runtime could not start: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn serve_main() -> std::process::ExitCode {
     // Before any connection: the Redis client's TLS config needs a process default (crypto.rs).
     adam_gateway::crypto::install_default_provider();
     let invocation = match Invocation::from_env() {

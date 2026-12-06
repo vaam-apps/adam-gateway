@@ -201,8 +201,27 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `BudgetSource` | `budget`, `budget_treasury` | `TreasuryBudget`: adam-treasury's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
 | `ResponseStore` | `store` | `RedisResponseStore` (the limits' Redis client) and `MemoryResponseStore`; `FailingResponseStore` in `testkit` |
-| `DocumentText` | `document`, `files` | `PlainText` (a UTF-8 check and the 256 KiB cap) and `NoDocumentText` (refuses every call); `FakeDocumentText` and the `document_text_conformance!` macro in `testkit`. `files` checks an `input_file`: a `file_id` (through `FileSource`) or a base64 `data:` URL, at most 10 MiB, type read from the bytes; a `file_url` is refused and the marked text that replaces it (ADR-AG-0009). Nothing in the request path calls them yet |
+| `DocumentText` | `document`, `document_pdf`, `files` | `PdfInChild`: a PDF's text through `pdf-extract` 0.12.1 in a child of this binary (see below). `PlainText` (a UTF-8 check and the 256 KiB cap) and `NoDocumentText` (refuses every call); `FakeDocumentText` and the `document_text_conformance!` macro in `testkit`. `files` checks an `input_file`: a `file_id` (through `FileSource`) or a base64 `data:` URL, at most 10 MiB, type read from the bytes; a `file_url` is refused and the marked text that replaces it (ADR-AG-0009). Nothing in the request path calls them yet |
 | `FileSource` | `file_source` | `NoFileSource` (refuses every call); `FakeFileSource` and the `file_source_conformance!` macro in `testkit`. It resolves a `file_id` to bytes and a media type for the caller's account only: an id of another account is `NotFound`, the same answer as an unknown id. `files::resolve_input_file` uses it; the S3 adapter comes with the wiring (ADR-AG-0009). Nothing in the request path calls it yet |
+
+### The PDF reader's child
+
+`PdfInChild` runs `adam-gateway document-text <max text bytes>` (a subcommand handled before any configuration, telemetry or
+runtime): the PDF on standard input, its text on standard output. A hostile file can then kill only the child. Nothing in the
+request path calls it yet (ADR-AG-0009).
+
+| Limit | Value |
+|---|---|
+| Environment | none (`env_clear`) |
+| Wall clock | the call's `timeout`, 15 s by default; past it the child is killed (`TimedOut`) |
+| Memory | `RLIMIT_AS` = what the binary already maps + 256 MiB |
+| CPU, files | 10 s CPU; no file written (`RLIMIT_FSIZE` 0, no core file); 16 open files; `no_new_privs` |
+| Concurrency | one parse at a time per replica; a call that waits over 5 s is `Busy` |
+| Text | over the cap (256 KiB) is `TooLarge`, never cut; a panic, a signal or a non-zero exit is `Unreadable` |
+| Cache | extracted text by SHA-256, at most 32 MiB per replica |
+
+The limits are Linux's; elsewhere the child refuses to parse. They are set through `rustix`'s safe calls, so `unsafe_code = "forbid"` holds.
+
 
 ## Compact
 

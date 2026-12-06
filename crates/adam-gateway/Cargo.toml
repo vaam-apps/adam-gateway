@@ -58,7 +58,8 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+# `process` and `io-util`: the PDF reader's child (document_pdf.rs).
+tokio = { workspace = true, features = ["process", "io-util"] }
 # The WebSocket client toward a provider (ADR-0058, 2026-12-02): `connect` and rustls with an explicit provider (provider_ws.rs), never a process default.
 tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-webpki-roots"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
@@ -66,6 +67,9 @@ webpki-roots.workspace = true
 # `upstreamWire: anthropic_vertex`: the RS256 signature of a service account's token request (provider_vertex.rs). The ring
 # that rustls already links here, so no new crate.
 ring.workspace = true
+# The PDF adapter (ADR-AG-0009): the parser, and the child's limits.
+pdf-extract.workspace = true
+rustix.workspace = true
 tiktoken-rs.workspace = true
 tracing.workspace = true
 tracing-opentelemetry.workspace = true

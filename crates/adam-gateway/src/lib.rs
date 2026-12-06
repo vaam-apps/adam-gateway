@@ -47,6 +47,7 @@ pub mod crypto;
 pub mod debit;
 pub mod debit_outbox;
 pub mod document;
+pub mod document_pdf;
 pub mod error;
 pub mod event;
 pub mod eventstream;
