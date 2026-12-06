@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.6.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.5.0...adam-gateway-v6.6.0) (2026-12-06)
+
+
+### Features
+
+* **gateway:** resolve a person's files toward the provider, and convert images it does not take (G4) ([#107](https://github.com/vaam-apps/adam-gateway/issues/107)) ([1eb8449](https://github.com/vaam-apps/adam-gateway/commit/1eb844999da0ba9cacec9e8a9b35e09aefe66b20))
+
 ## [6.5.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.4.0...adam-gateway-v6.5.0) (2026-12-06)
 
 
