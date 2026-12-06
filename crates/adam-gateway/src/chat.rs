@@ -705,6 +705,7 @@ impl<A: ChatAdapter> ChatDecoder<A> {
             model: self.model.clone(),
             service_tier: self.tier.clone(),
             finish_reasons: vec![recorded.to_owned()],
+            billing_id: None,
         };
         events.push(match finish {
             Finish::Failed => Event::Failed { meta },

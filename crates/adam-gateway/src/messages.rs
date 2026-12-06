@@ -623,9 +623,11 @@ impl Assembler {
                 }
                 self.close(out);
                 let reason = self.stop_reason(ending, &meta);
+                let mut usage = usage_json(meta.usage);
+                crate::billing_id::insert(&mut usage, meta.billing_id.as_deref());
                 out.push(json!({"type": "message_delta",
                     "delta": {"stop_reason": reason, "stop_sequence": self.stopped},
-                    "usage": usage_json(meta.usage)}));
+                    "usage": usage}));
                 out.push(json!({"type": "message_stop"}));
                 self.ended = true;
             }
@@ -887,11 +889,17 @@ async fn render(answer: Answer, entry: &ModelEntry, ask: &Ask) -> Response {
     let assembler = Assembler::new(ask, entry.id.clone());
     match answer {
         Answer::Full { status, body, .. } if !status.is_success() => provider_error(status, &body),
-        Answer::Full { body, .. } => {
+        Answer::Full {
+            body, billing_id, ..
+        } => {
             let mut assembler = assembler;
             let mut out = Vec::new();
             assembler.start(&mut out);
-            for event in events_of_response(&body) {
+            let mut events = events_of_response(&body);
+            if let Some(id) = &billing_id {
+                crate::billing_id::tag(&mut events, id);
+            }
+            for event in events {
                 assembler.on_event(event, &mut out);
             }
             if !assembler.is_ended() {

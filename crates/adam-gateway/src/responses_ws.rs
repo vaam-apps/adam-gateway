@@ -543,7 +543,9 @@ async fn create(
                 emit(sink, &provider_error(status.as_u16(), parsed.as_ref())).await
             }
         }
-        Answer::Stream { mut chunks, .. } => {
+        Answer::Stream { chunks, .. } => {
+            // The last event carries the call's `billing_id` in its `usage`.
+            let mut chunks = chunks.stamping_raw();
             let mut reader = SseReader::new();
             let mut ended = false;
             let mut finished: Option<Value> = None;

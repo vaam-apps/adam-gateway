@@ -140,6 +140,9 @@ pub struct ResponseMeta {
     pub finish_reasons: Vec<String>,
     /// The service tier that served it (`gen_ai.response.service_tier`).
     pub service_tier: Option<String>,
+    /// The id the call is debited under (`billing_id`), set by the gateway on the answer's last event, never read from
+    /// a provider: the front doors write it into their `usage`.
+    pub billing_id: Option<String>,
 }
 
 fn short(value: &Value, key: &str) -> Option<String> {
@@ -163,6 +166,7 @@ impl ResponseMeta {
             .service_tier
             .clone()
             .or_else(|| self.service_tier.take());
+        self.billing_id = other.billing_id.clone().or_else(|| self.billing_id.take());
         self.finish_reasons
             .extend(other.finish_reasons.iter().cloned());
     }

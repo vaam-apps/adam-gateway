@@ -289,8 +289,11 @@ pub(crate) enum Answer {
         status: StatusCode,
         /// The provider's `content-type`.
         content_type: Option<String>,
-        /// The body, as the provider's adapter rendered it (Responses JSON, or OpenAI's error shape).
+        /// The body, as the provider's adapter rendered it (Responses JSON, or OpenAI's error shape), with the call's
+        /// `billing_id` in its `usage` when it has one.
         body: Bytes,
+        /// The id the call is debited under, when it is metered and debited ([`crate::billing_id`]).
+        billing_id: Option<String>,
     },
     /// A streamed answer, recorded when it ends or is dropped.
     Stream {
@@ -682,9 +685,20 @@ pub(crate) async fn dispatch(
         obs: std::mem::take(obs),
         slot,
     };
+    // The id the debit goes under is told to the caller, but only of a call that can be metered and debited (the owner's
+    // decision of 2026-12-06): a 2xx answer, on a gateway whose usage sink debits.
+    let billing =
+        (status.is_success() && gateway.usage.debits()).then(|| recorder.event_id.clone());
     let answer = match upstream.body {
         UpstreamBody::Full(body) => {
-            recorder.finish(ResponseMeta::from_body(&body), None);
+            let meta = ResponseMeta::from_body(&body);
+            let billing_id =
+                billing.filter(|_| meta.usage.as_ref().is_some_and(crate::billing_id::bills));
+            let body = match &billing_id {
+                Some(id) => crate::billing_id::stamp_body(body, id),
+                None => body,
+            };
+            recorder.finish(meta, None);
             if let Some(keep) = keep
                 && status.is_success()
             {
@@ -694,6 +708,7 @@ pub(crate) async fn dispatch(
                 status,
                 content_type: upstream.content_type,
                 body,
+                billing_id,
             }
         }
         UpstreamBody::Stream(stream) => Answer::Stream {
@@ -706,6 +721,7 @@ pub(crate) async fn dispatch(
                 capture: keep
                     .filter(|_| status.is_success())
                     .map(crate::responses::Capture::new),
+                billing: billing.map(|id| Billing { id, raw: None }),
                 error: None,
                 done: false,
             }),
@@ -756,6 +772,7 @@ async fn proxy(
             status,
             content_type,
             body,
+            ..
         } => (status, content_type, Response::new(Body::from(body))),
         Answer::Stream {
             status,
@@ -768,7 +785,10 @@ async fn proxy(
                 Response::new(Body::from_stream(body))
             } else {
                 Response::new(Body::from_stream(
-                    chunks.map_ok(|chunk| chunk.raw).map_err(io::Error::other),
+                    chunks
+                        .stamping_raw()
+                        .map_ok(|chunk| chunk.raw)
+                        .map_err(io::Error::other),
                 ))
             };
             // Tell proxies in front not to hold the events back.
@@ -841,6 +861,7 @@ fn whole(answer: Answer) -> Result<(StatusCode, Option<String>, Bytes), GatewayE
             status,
             content_type,
             body,
+            ..
         } => Ok((status, content_type, body)),
         Answer::Stream { .. } => Err(GatewayError::Upstream(ProviderError::Interrupted)),
     }
@@ -1009,18 +1030,61 @@ pub(crate) struct Tapped {
     recorder: Option<Recorder>,
     /// Reads the terminal event for the response store, when the create is kept.
     capture: Option<crate::responses::Capture>,
+    /// The call's `billing_id`, until it is known the call cannot have one.
+    billing: Option<Billing>,
     error: Option<String>,
     done: bool,
+}
+
+/// What stamps the `billing_id` of a streamed call into its last event ([`crate::billing_id`]).
+struct Billing {
+    /// The call's `event_id`.
+    id: String,
+    /// Writes it into the Responses SSE bytes. Only a front door that forwards them has one ([`Tapped::stamping_raw`]); the
+    /// others write their own `usage` from the events.
+    raw: Option<crate::billing_id::Stamper>,
+}
+
+impl Billing {
+    /// Stamp one chunk: the id goes into the terminal events, and into the bytes of the terminal event when they are forwarded.
+    fn stamp(&mut self, chunk: &mut Chunk) {
+        let terminal = chunk.events.iter().any(crate::event::Event::is_terminal);
+        crate::billing_id::tag(&mut chunk.events, &self.id);
+        if let Some(stamper) = self.raw.as_mut() {
+            // A chunk with no bytes but events is the end of the stream: events that complete only there.
+            let end = chunk.raw.is_empty() && !chunk.events.is_empty();
+            chunk.raw = stamper.push(&chunk.raw, terminal, end);
+        }
+    }
+}
+
+impl Tapped {
+    /// For a front door that forwards the provider's Responses SSE bytes (`raw`): the terminal event goes out with the call's
+    /// `billing_id` in its `usage`, and what a response store or a background response keeps from it has it too. Whole events
+    /// are passed on, so the end of an event waits for its last byte.
+    pub(crate) fn stamping_raw(mut self: Box<Self>) -> Box<Self> {
+        if let Some(billing) = self.billing.as_mut() {
+            let id = billing.id.clone();
+            billing.raw = Some(crate::billing_id::Stamper::new(id));
+        }
+        self
+    }
 }
 
 impl Stream for Tapped {
     type Item = Result<Chunk, ProviderError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.done {
+            return Poll::Ready(None);
+        }
         match self.inner.as_mut().poll_next(cx) {
-            Poll::Ready(Some(Ok(chunk))) => {
+            Poll::Ready(Some(Ok(mut chunk))) => {
                 if let Some(recorder) = self.recorder.as_mut() {
                     recorder.obs.first_chunk();
+                }
+                if let Some(billing) = self.billing.as_mut() {
+                    billing.stamp(&mut chunk);
                 }
                 self.tap.feed(&chunk.events);
                 if let Some(capture) = self.capture.as_mut() {
@@ -1034,7 +1098,24 @@ impl Stream for Tapped {
             }
             Poll::Ready(None) => {
                 self.done = true;
-                Poll::Ready(None)
+                // What the stamper still holds is not an event of the answer (a comment, say): it goes out as it came.
+                let rest = self
+                    .billing
+                    .as_mut()
+                    .and_then(|billing| billing.raw.as_mut())
+                    .and_then(crate::billing_id::Stamper::finish);
+                match rest {
+                    Some(raw) => {
+                        if let Some(capture) = self.capture.as_mut() {
+                            capture.feed(&raw);
+                        }
+                        Poll::Ready(Some(Ok(Chunk {
+                            raw,
+                            events: Vec::new(),
+                        })))
+                    }
+                    None => Poll::Ready(None),
+                }
             }
             Poll::Pending => Poll::Pending,
         }

@@ -115,7 +115,10 @@ back for the caller:
 - `cache_read_input_tokens` is the cached tokens;
 - `cache_creation_input_tokens` is the tokens written to the cache;
 - `output_tokens` is the output, reasoning included;
-- `output_tokens_details.thinking_tokens` is the reasoning count, only when the provider gave one.
+- `output_tokens_details.thinking_tokens` is the reasoning count, only when the provider gave one;
+- `billing_id` is the id the call is debited under, so the ledger's events for it are `<billing_id>:<meter>`
+  ([DEBIT.md](../crates/adam-gateway/DEBIT.md)). A streamed answer has it in the `usage` of the last `message_delta`. A call that
+  was not metered or not debited has no `billing_id` (the field is left out, not `null`).
 
 A provider that reports no count gives zeros here. The usage record then has no row, and `llm_usage_missing_total`
 counts the call, as on `/openai/v1/responses`.

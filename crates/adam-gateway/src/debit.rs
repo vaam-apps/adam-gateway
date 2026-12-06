@@ -594,6 +594,10 @@ impl UsageSink for DebitingSink {
         self.queue.submit(&event);
         self.inner.record(event).await
     }
+
+    fn debits(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
