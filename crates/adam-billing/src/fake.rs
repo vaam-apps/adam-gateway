@@ -299,10 +299,11 @@ impl Billing for FakeBilling {
             .unwrap_or_else(|| Allowed::Refused("balance".to_owned())))
     }
 
-    async fn record_usage(
+    async fn record_usage_keyed(
         &self,
         who: &Caller,
         events: &[MeteredUsage],
+        _key_prefix: &str,
     ) -> Result<Recorded, BillingError> {
         self.state()
             .await
@@ -311,15 +312,26 @@ impl Billing for FakeBilling {
         self.check().await?;
         let mut state = self.state().await;
         let (mut accepted, mut replayed) = (0, 0);
+        let mut answers = Vec::with_capacity(events.len());
         for event in events {
-            if state.usage.contains_key(&event.event_id) {
+            let answer = if state.usage.contains_key(&event.event_id) {
                 replayed += 1;
+                "replayed"
             } else {
                 state.usage.insert(event.event_id.clone(), event.clone());
                 accepted += 1;
-            }
+                "accepted"
+            };
+            answers.push(crate::EventAnswer {
+                event_id: event.event_id.clone(),
+                answer: answer.to_owned(),
+            });
         }
-        Ok(Recorded { accepted, replayed })
+        Ok(Recorded {
+            accepted,
+            replayed,
+            answers,
+        })
     }
 
     async fn credits(

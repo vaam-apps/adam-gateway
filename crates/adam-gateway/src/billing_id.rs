@@ -284,6 +284,7 @@ mod tests {
                                 provider: "p".into(),
                                 duration_ms: 1,
                                 first_token_ms: None,
+                                occurred_at: chrono::Utc::now(),
                                 prompt_tokens: usage.input_tokens,
                                 completion_tokens: usage.output_tokens,
                                 total_tokens: usage.total_tokens,

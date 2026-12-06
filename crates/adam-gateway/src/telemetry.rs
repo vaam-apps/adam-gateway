@@ -208,6 +208,8 @@ struct Instruments {
     debit_retries: Counter<u64>,
     debit_pending: UpDownCounter<i64>,
     debit_outbox: Gauge<u64>,
+    // The reconciler's own (`reconcile.rs`, ADR-AG-0008).
+    reconcile_total: Counter<u64>,
     // The Responses WebSocket mode's own (ADR-AG-0002).
     websocket_opened: Counter<u64>,
     websocket_closed: Counter<u64>,
@@ -386,6 +388,10 @@ impl Telemetry {
                 .u64_gauge("llm_debit_outbox")
                 .with_description("Debits waiting in the outbox, by reason (dropped, refused, stopped). Every replica reports the same numbers.")
                 .build(),
+            reconcile_total: m
+                .u64_counter("llm_reconcile_total")
+                .with_description("Usage events the reconciler sent again to adam-treasury, by outcome: replayed (it had them), accepted (it had not: the debit was lost) or refused.")
+                .build(),
             websocket_opened: m
                 .u64_counter("llm_websocket_opened_total")
                 .with_description("Responses WebSocket connections accepted.")
@@ -488,6 +494,14 @@ impl Telemetry {
             .i
             .debit_total
             .add(1, &[KeyValue::new("outcome", outcome)]);
+    }
+
+    /// `count` events of the reconciler (ADR-AG-0008) had this outcome: `replayed`, `accepted` or `refused`.
+    pub fn reconcile_outcome(&self, outcome: &'static str, count: u64) {
+        self.0
+            .i
+            .reconcile_total
+            .add(count, &[KeyValue::new("outcome", outcome)]);
     }
 
     /// A debit is sent again.

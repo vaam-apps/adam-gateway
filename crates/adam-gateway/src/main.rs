@@ -11,8 +11,9 @@ use adam_gateway::budget_treasury::TreasuryBudget;
 use adam_gateway::catalogue::ConfigCatalogue;
 use adam_gateway::chat::ChatAdapter;
 use adam_gateway::config::{
-    Config, FileConfig, IdentityMode, LimitsSettings, ProviderSettings, ResponseStoreSettings,
-    ResponsesSettings, SignedAgentsSettings, TreasurySettings, UsageDestination,
+    Config, FileConfig, IdentityMode, LimitsSettings, ProviderSettings, ReconcileRun,
+    ResponseStoreSettings, ResponsesSettings, SignedAgentsSettings, TreasurySettings,
+    UsageDestination,
 };
 use adam_gateway::debit::{DebitQueue, DebitingSink};
 use adam_gateway::debit_outbox::{Outbox, OutboxStore, RedisOutbox, Resender};
@@ -559,7 +560,51 @@ fn treasury(settings: &TreasurySettings) -> Result<TreasuryBudget> {
     Ok(TreasuryBudget::new(Arc::new(billing), settings.timeout))
 }
 
-/// A subcommand of the binary. The only one is `purge-account <account_id>`.
+/// `adam-gateway reconcile` (ADR-AG-0008): resend the debit of each usage record in the window to adam-treasury and report
+/// what it had not recorded. It reads the collector's archive in S3 and calls adam-treasury; it opens no Redis and needs no
+/// provider key. Exit codes: 0 nothing failed (events it accepted are logged, not failures), 1 a batch was refused or not
+/// answered or an S3 read failed, 78 the settings are refused (the same as a configuration error).
+async fn reconcile(run: ReconcileRun) -> std::process::ExitCode {
+    // The one telemetry pipeline, as the server's: the counters and the log line leave through it, and dropping the guard
+    // flushes them before the process exits.
+    let guard = run.telemetry.init(SERVICE);
+    let telemetry = Telemetry::from_shared(&guard);
+    let code = match reconcile_run(&run, &telemetry).await {
+        Ok(summary) => summary.exit_code(),
+        Err(error) => {
+            tracing::error!(error = %format!("{error:#}"), "reconcile did not run");
+            match error.downcast_ref::<adam_gateway::reconcile::ReconcileError>() {
+                Some(_) => adam_service::config::file::CONFIG_EXIT,
+                None => 1,
+            }
+        }
+    };
+    drop(guard);
+    std::process::ExitCode::from(code)
+}
+
+async fn reconcile_run(
+    run: &ReconcileRun,
+    telemetry: &Telemetry,
+) -> Result<adam_gateway::reconcile::Summary> {
+    let billing = treasury_client(&run.treasury)?;
+    let source = adam_gateway::s3::S3Client::new(run.s3.clone())
+        .map_err(|_| anyhow!("the HTTP client of the archive could not be built"))?;
+    Ok(adam_gateway::reconcile::run(
+        chrono::Utc::now(),
+        run.lookback_days,
+        run.settle_minutes,
+        run.intake_window_days,
+        &run.partition,
+        &source,
+        &billing,
+        telemetry,
+        &adam_gateway::reconcile::Options::new(run.cache_write_meter),
+    )
+    .await?)
+}
+
+/// A subcommand of the binary: `purge-account <account_id>`; `reconcile` is handled before the whole file is loaded.
 async fn subcommand(config: &Config, command: &str, args: &[String]) -> std::process::ExitCode {
     match (command, args) {
         ("purge-account", [account]) if adam_gateway::identity::usable(account) => {
@@ -581,7 +626,9 @@ async fn subcommand(config: &Config, command: &str, args: &[String]) -> std::pro
             std::process::ExitCode::from(2)
         }
         _ => {
-            eprintln!("{SERVICE}: unknown command `{command}`; the only one is purge-account");
+            eprintln!(
+                "{SERVICE}: unknown command `{command}`; the commands are purge-account and reconcile"
+            );
             std::process::ExitCode::from(2)
         }
     }
@@ -589,6 +636,8 @@ async fn subcommand(config: &Config, command: &str, args: &[String]) -> std::pro
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
+    // Before any connection: the Redis client's TLS config needs a process default (crypto.rs).
+    adam_gateway::crypto::install_default_provider();
     let invocation = match Invocation::from_env() {
         Ok(invocation) => invocation,
         Err(error) => {
@@ -596,6 +645,20 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    if invocation.rest.first().map(String::as_str) == Some("reconcile") {
+        if invocation.rest.len() > 1 {
+            eprintln!(
+                "{SERVICE}: usage: reconcile (it takes no argument; its settings are the file's `reconcile`)"
+            );
+            return std::process::ExitCode::from(2);
+        }
+        let run = settings_or_exit::<FileConfig, ReconcileRun>(
+            SERVICE,
+            &invocation,
+            Config::reconcile_from_file,
+        );
+        return reconcile(run).await;
+    }
     let config = settings_or_exit::<FileConfig, Config>(SERVICE, &invocation, Config::from_file);
     if let Some(command) = invocation.rest.first() {
         return subcommand(&config, command, &invocation.rest[1..]).await;

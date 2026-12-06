@@ -82,6 +82,10 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     // The model gateway's provider id (ADR-0058): the name a provider has in the gateway's configuration file (`deepinfra`,
     // `openai`), never a URL, a key or a model's answer.
     "provider",
+    // A model provider's own refusal (the model gateway, `upstream_failure.rs`): the HTTP status it answered and the length of its
+    // body in bytes. Numbers only; the provider's text is never logged.
+    "upstream_status",
+    "body_bytes",
     // The gateway's balance check against adam-treasury (ADR-0058 slice 3): `check` is adam-treasury's fixed refusal word
     // (`balance`, `debt_limit`, `member_cap`, `unknown_account`), `class` the client's error class word, `timeout_ms`
     // the configured limit. None is an amount, an id or anything a caller sent.

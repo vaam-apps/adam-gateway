@@ -9,8 +9,8 @@ use openbilling_sdk::{Client, Error as SdkError, ErrorClass as SdkClass, Idempot
 
 use crate::{
     AccountBalance, Allowed, Balance, Billing, BillingError, Caller, Credit, CreditSource,
-    DayUsage, ErrorClass, Lot, LotKind, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp,
-    rule_of,
+    DayUsage, ErrorClass, EventAnswer, Lot, LotKind, MeteredUsage, Opened, Recorded, Settled,
+    Stamp, TopUp, rule_of,
 };
 
 /// How many lots one page asks for. An account holds a handful.
@@ -360,21 +360,24 @@ impl Billing for Treasury {
         }
     }
 
-    async fn record_usage(
+    async fn record_usage_keyed(
         &self,
         who: &Caller,
         events: &[MeteredUsage],
+        key_prefix: &str,
     ) -> Result<Recorded, BillingError> {
         let Some(first) = events.first() else {
             return Ok(Recorded {
                 accepted: 0,
                 replayed: 0,
+                answers: Vec::new(),
             });
         };
         let client = self.client(who).await?;
-        // The key of the batch is its first event's id: a retry of the same bytes is the same key, and adam-treasury's own
-        // once-only by event id and day is what makes a retry of any batch safe.
-        let key = IdempotencyKey::new(format!("adam-gateway:record-usage:{}", first.event_id))
+        // The key of the batch is the sender's prefix and its first event's id: a retry of the same bytes is the same key,
+        // and adam-treasury's own once-only by event id and day is what makes a retry of any batch safe. The live debit's
+        // prefix is `LIVE_USAGE_KEY_PREFIX`; the reconciler sends its own (ADR-AG-0008).
+        let key = IdempotencyKey::new(format!("{key_prefix}{}", first.event_id))
             .map_err(|_| BillingError::BadValue("an event id that is not a valid key"))?;
         let events = events
             .iter()
@@ -409,6 +412,14 @@ impl Billing for Treasury {
         Ok(Recorded {
             accepted: u32::try_from(result.accepted).unwrap_or(u32::MAX),
             replayed: u32::try_from(result.replayed).unwrap_or(u32::MAX),
+            answers: result
+                .answers
+                .into_iter()
+                .map(|answer| EventAnswer {
+                    event_id: answer.eventId,
+                    answer: answer.answer,
+                })
+                .collect(),
         })
     }
 

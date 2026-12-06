@@ -26,7 +26,13 @@ async fn harness(transport: TransportMode) -> Harness {
 /// The facts of a usage event that do not depend on the clock or on the call's own id.
 fn facts(event: &UsageEvent) -> Value {
     let mut value = serde_json::to_value(event).unwrap();
-    for key in ["event_id", "duration_ms", "first_token_ms", "trace"] {
+    for key in [
+        "event_id",
+        "occurred_at",
+        "duration_ms",
+        "first_token_ms",
+        "trace",
+    ] {
         value.as_object_mut().unwrap().remove(key);
     }
     value

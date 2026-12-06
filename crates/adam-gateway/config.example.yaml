@@ -190,6 +190,34 @@ responses:
     idleTimeout: 5m          # no frame from the client and no response running for this long closes the socket (1s to 60m)
     maxMessageBytes: 33554432  # a larger frame is refused (`message_too_large`) and the socket closes (code 1009)
 
+# The debit reconciler (ADR-AG-0008): `adam-gateway --config FILE reconcile`, run as a daily CronJob from this image. It reads the
+# collector's archive of usage records in S3 (read-only, never writes), resends the debit of each call in the window to
+# adam-treasury, and reports what adam-treasury had not recorded. adam-treasury takes an event once by its id, so a resend
+# of a debit it has charges nothing. It needs `budget.treasury` with the debit on, reads no provider key and opens no Redis.
+# Only that subcommand reads this section; the serving process ignores it. Every key but `s3.bucket` and the two keys is optional.
+# Exit codes: 0 nothing failed; 1 a batch was refused or not answered, or an S3 read failed; 78 the settings are refused.
+reconcile:
+  lookbackDays: 3            # the far end: records up to this many days old (1 to 90). Must be below intakeWindowDays
+  settleMinutes: 120         # the near end: records younger than this are left to the live debit
+  intakeWindowDays: 7        # the age past which adam-treasury no longer takes an event in; set to its own. The job refuses to start
+                             # when lookbackDays is at or above it
+  s3:
+    endpoint: https://s3.example.com   # S3-compatible; absent: https://s3.{region}.amazonaws.com
+    region: us-east-1
+    bucket: telemetry
+    # The collector's `awss3` exporter writes `{prefix}/{partition}/{filePrefix}logs_{id}.json.gz`: gzip OTLP JSON. These
+    # three are its `s3_base_prefix`/`s3_prefix`, `s3_partition_format` and `s3_partition_timezone` (set that one to UTC),
+    # and its `file_prefix`. The job lists the partition days of the window, so the format should start with date directories.
+    prefix: llm-usage
+    partitionFormat: "year=%Y/month=%m/day=%d/hour=%H"   # the default: hourly. Add "/minute=%M" if the exporter writes it
+    partitionTimezone: UTC
+    # filePrefix: ""
+    # pathStyle: true          # {endpoint}/{bucket}/{key}; false: {bucket}.{host}
+    # timeoutSecs: 60
+    # A read-only credential, from the job's environment or a mounted file.
+    accessKeyId: { env: RECONCILE_S3_ACCESS_KEY_ID }
+    secretAccessKey: { env: RECONCILE_S3_SECRET_ACCESS_KEY }
+
 providers:
   - id: deepinfra
     baseUrl: https://api.deepinfra.com/v1/openai
