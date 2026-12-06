@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.4.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.3.1...adam-gateway-v6.4.0) (2026-12-06)
+
+
+### Features
+
+* **gateway:** log a provider's error identifiers, and its reason and body at DEBUG and TRACE ([#101](https://github.com/vaam-apps/adam-gateway/issues/101)) ([b37b0cf](https://github.com/vaam-apps/adam-gateway/commit/b37b0cfd243745c78ee06c331b10e38eb31334f2))
+
 ## [6.3.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.3.0...adam-gateway-v6.3.1) (2026-12-06)
 
 
