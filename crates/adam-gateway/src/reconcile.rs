@@ -292,6 +292,8 @@ pub struct UsageRecord {
     pub cache_write_tokens: u64,
     /// The seconds a transcription is billed: the record's `billed_seconds` attribute, 0 when it has none.
     pub billed_seconds: u64,
+    /// Whether the record is a live dictation session's (it has `upstream_audio_ms`): its seconds are debited in blocks.
+    pub streamed: bool,
     /// The debit's `occurredAt`: the record's `occurred_at` attribute.
     pub occurred_at: DateTime<Utc>,
     /// `true` when the record had no `occurred_at` and `occurred_at` is the log record's own time.
@@ -311,6 +313,7 @@ impl UsageRecord {
             cached_tokens: self.cached_tokens,
             cache_write_tokens: self.cache_write_tokens,
             billed_seconds: self.billed_seconds,
+            streamed: self.streamed,
         }
     }
 
@@ -395,6 +398,7 @@ fn usage_record(record: &Value) -> Option<UsageRecord> {
         cached_tokens: number(record, "cached_tokens").unwrap_or(0),
         cache_write_tokens: number(record, "cache_write_tokens").unwrap_or(0),
         billed_seconds: number(record, "billed_seconds").unwrap_or(0),
+        streamed: number(record, "upstream_audio_ms").is_some(),
         occurred_at,
         time_from_log,
     })
@@ -787,6 +791,9 @@ mod tests {
             trace: None,
             audio_ms: None,
             billed_seconds: None,
+            upstream_audio_ms: None,
+            segments: None,
+            first_partial_ms: None,
         }
     }
 
@@ -807,6 +814,9 @@ mod tests {
         }
         if let Some(seconds) = event.billed_seconds {
             attributes.push(i("billed_seconds", seconds));
+        }
+        if let Some(upstream) = event.upstream_audio_ms {
+            attributes.push(i("upstream_audio_ms", upstream));
         }
         if stamped {
             attributes.push(s(
@@ -1062,6 +1072,57 @@ mod tests {
                     vec![("model".to_owned(), "m".to_owned())]
                 )]
             );
+        }
+    }
+
+    #[test]
+    fn a_session_record_builds_the_same_block_events_as_the_live_session_queued() {
+        use crate::debit::{AUDIO_BLOCK_SECONDS, AudioBlock, audio_blocks};
+        for billed in [1_u64, 59, 60, 61, 131, 180] {
+            let call = UsageEvent {
+                operation: "transcription",
+                audio_ms: Some(billed * 1000),
+                billed_seconds: Some(billed),
+                upstream_audio_ms: Some(billed * 1000 + 700),
+                segments: Some(2),
+                first_partial_ms: Some(900),
+                ..event(0, 0, 0, 0)
+            };
+            let reads = read_records(otlp(&call, true).to_string().as_bytes()).unwrap();
+            let Read::Usage(record) = &reads[0] else {
+                panic!("a usage record")
+            };
+            assert!(record.streamed);
+            // What the session queued: a block when each minute completes, then the rest.
+            let live: Vec<_> = (0..billed / AUDIO_BLOCK_SECONDS)
+                .map(|index| AudioBlock {
+                    index,
+                    seconds: AUDIO_BLOCK_SECONDS,
+                })
+                .chain((billed % AUDIO_BLOCK_SECONDS > 0).then_some(AudioBlock {
+                    index: billed / AUDIO_BLOCK_SECONDS,
+                    seconds: billed % AUDIO_BLOCK_SECONDS,
+                }))
+                .map(|block| block.meter("e1"))
+                .collect();
+            assert_eq!(audio_blocks(billed).len(), live.len());
+            let batch = record.batch(false).expect("a batch");
+            assert_eq!(batch.meters, live, "{billed} s");
+            assert_eq!(
+                batch.meters.iter().map(|m| m.quantity).sum::<i64>(),
+                billed as i64
+            );
+            assert!(batch.meters.iter().all(|m| m.meter == "audio.seconds"));
+            // The same record without `upstream_audio_ms` is a file's: one event.
+            let file = UsageEvent {
+                upstream_audio_ms: None,
+                ..call
+            };
+            let reads = read_records(otlp(&file, true).to_string().as_bytes()).unwrap();
+            let Read::Usage(record) = &reads[0] else {
+                panic!("a usage record")
+            };
+            assert_eq!(record.batch(false).unwrap().meters.len(), 1);
         }
     }
 

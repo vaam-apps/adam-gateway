@@ -401,6 +401,9 @@ async fn proxy(
         trace: obs.trace_ids(),
         audio_ms: Some(measured.duration_ms),
         billed_seconds: Some(billed),
+        upstream_audio_ms: None,
+        segments: None,
+        first_partial_ms: None,
     };
     spawn_record(gateway, event, slot);
     std::mem::take(obs).finish(&Outcome {

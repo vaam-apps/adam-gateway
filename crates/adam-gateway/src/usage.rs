@@ -74,6 +74,25 @@ pub struct UsageEvent {
     /// Absent from every other record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub billed_seconds: Option<u64>,
+    /// A live dictation session's audio resent upstream, in milliseconds: each partial sends the open segment again, so it is
+    /// more than `audio_ms`. Present on the record of a session only, which is how the debit and the reconciler tell it from a
+    /// file (a session's debit is one `audio.seconds` event for each block of 60 seconds, [`crate::debit::audio_blocks`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_audio_ms: Option<u64>,
+    /// How many segments a session closed (a count; no text).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u64>,
+    /// Milliseconds from the start of a session to its first `partial`, when it sent one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_partial_ms: Option<u64>,
+}
+
+impl UsageEvent {
+    /// Whether this is the record of a live dictation session, whose debit goes block by block while it runs.
+    #[must_use]
+    pub fn is_stream(&self) -> bool {
+        self.upstream_audio_ms.is_some()
+    }
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -104,6 +123,11 @@ pub trait UsageSink: Send + Sync {
     fn debits(&self) -> bool {
         false
     }
+
+    /// Debit one block of a live dictation session's audio, now, while the session runs ([`crate::debit::AudioBlock`]). The
+    /// session's own usage record comes later, through [`UsageSink::record`], and does not debit these seconds again. A sink
+    /// that does not debit ignores it, and so does the default.
+    fn debit_block(&self, _event: &UsageEvent, _block: crate::debit::AudioBlock) {}
 }
 
 /// The first adapter: one JSON object per line, appended to a file a collector tails (the
@@ -230,6 +254,15 @@ impl UsageSink for OtelLogSink {
         if let Some(seconds) = event.billed_seconds {
             attributes.push(("billed_seconds".into(), int(seconds)));
         }
+        if let Some(upstream) = event.upstream_audio_ms {
+            attributes.push(("upstream_audio_ms".into(), int(upstream)));
+        }
+        if let Some(segments) = event.segments {
+            attributes.push(("segments".into(), int(segments)));
+        }
+        if let Some(first) = event.first_partial_ms {
+            attributes.push(("first_partial_ms".into(), int(first)));
+        }
         if let Some(azp) = event.azp {
             attributes.push(("azp".into(), azp.into()));
         }
@@ -276,6 +309,9 @@ mod tests {
             trace: None,
             audio_ms: None,
             billed_seconds: None,
+            upstream_audio_ms: None,
+            segments: None,
+            first_partial_ms: None,
         }
     }
 

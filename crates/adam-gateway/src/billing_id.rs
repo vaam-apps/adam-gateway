@@ -294,6 +294,9 @@ mod tests {
                                 trace: None,
                                 audio_ms: None,
                                 billed_seconds: None,
+                                upstream_audio_ms: None,
+                                segments: None,
+                                first_partial_ms: None,
                             };
                             let batch = Batch::with_cache_write_meter(
                                 &event,

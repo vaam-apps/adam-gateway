@@ -57,6 +57,8 @@ pub struct Gateway {
     pub transcribers: HashMap<String, Arc<dyn crate::transcribe::Transcriber>>,
     /// The limits of the speech doors (`speech`).
     pub speech: crate::transcriptions::SpeechSettings,
+    /// The live dictation session (`speech.stream`): its limits and the count of each person's open sessions.
+    pub stream: crate::speech_stream::Stream,
     /// Who is calling.
     pub identity: Arc<dyn CallerIdentity>,
     /// The signed-agent path (`identity.signedAgents`), when it is on: a cloud agent's signed call, checked here.
@@ -94,6 +96,8 @@ pub struct Surfaces {
     /// Anthropic's Messages surface: `{anthropic}/messages`, `{anthropic}/models` and
     /// `{anthropic}/models/{id}` (default [`DEFAULT_ANTHROPIC`]).
     pub anthropic: BasePath,
+    /// The speech surface: `{speech}/stream`, the live dictation session (default [`DEFAULT_SPEECH`]).
+    pub speech: BasePath,
 }
 
 /// The OpenAI-compatible surface's default prefix: `/v1` of OpenAI's own API, under `/openai`.
@@ -102,11 +106,15 @@ pub const DEFAULT_OPENAI: &str = "/openai/v1";
 /// Anthropic's Messages surface's default prefix: `/v1` of Anthropic's own API, under `/anthropic`.
 pub const DEFAULT_ANTHROPIC: &str = "/anthropic/v1";
 
+/// The speech surface's default prefix: `/speech/v1`, beside `/openai/v1` and `/anthropic/v1`.
+pub const DEFAULT_SPEECH: &str = "/speech/v1";
+
 impl Default for Surfaces {
     fn default() -> Self {
         Self {
             openai: BasePath::parse(DEFAULT_OPENAI).unwrap_or_default(),
             anthropic: BasePath::parse(DEFAULT_ANTHROPIC).unwrap_or_default(),
+            speech: BasePath::parse(DEFAULT_SPEECH).unwrap_or_default(),
         }
     }
 }
@@ -135,9 +143,11 @@ pub fn router_under(base: &BasePath, surfaces: &Surfaces, gateway: Arc<Gateway>)
             under(&surfaces.anthropic).nest(
                 crate::messages::router()
                     .layer(DefaultBodyLimit::max(MAX_BODY))
-                    .with_state(gateway),
+                    .with_state(gateway.clone()),
             ),
-        );
+        )
+        // The live dictation session: a WebSocket upgrade, read like the Responses mode's (the stamp before any frame).
+        .merge(under(&surfaces.speech).nest(speech_surface(gateway)));
     // The signed-agent path sees the path as the signer signed it: outside the nests, before any prefix is taken off.
     let calls = match signed {
         Some(signed) => calls.layer(axum::middleware::from_fn_with_state(
@@ -201,6 +211,13 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
             get(crate::context::context),
         )
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .with_state(gateway)
+}
+
+/// The speech surface: the live dictation session.
+fn speech_surface(gateway: Arc<Gateway>) -> Router {
+    Router::new()
+        .route("/stream", get(crate::speech_stream::upgrade))
         .with_state(gateway)
 }
 
@@ -1017,6 +1034,9 @@ impl Recorder {
                         trace,
                         audio_ms: None,
                         billed_seconds: None,
+                        upstream_audio_ms: None,
+                        segments: None,
+                        first_partial_ms: None,
                     };
                     spawn_record(&gateway, event, slot);
                 }

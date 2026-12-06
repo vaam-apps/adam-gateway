@@ -1786,10 +1786,12 @@ fn the_speech_limits_have_defaults_and_are_checked_key_by_key() {
     let config = load(&base).unwrap();
     assert_eq!(config.speech.max_seconds, 120);
     assert_eq!(config.speech.max_body_bytes, 26_214_400);
-    let without = base.replace(
-        "speech:\n  transcription:\n    maxSeconds: 120\n    maxBodyBytes: 26214400\n",
-        "",
-    );
+    let from = base.find("speech:\n  transcription:").unwrap();
+    let to = base
+        .find("    # defaultModel: example-transcription-model\n")
+        .unwrap()
+        + "    # defaultModel: example-transcription-model\n".len();
+    let without = format!("{}{}", &base[..from], &base[to..]);
     assert!(!without.contains("maxSeconds: 120"));
     let config = load(&without).unwrap();
     assert_eq!(
@@ -1834,6 +1836,136 @@ fn the_speech_limits_have_defaults_and_are_checked_key_by_key() {
     ] {
         let errors = errors_of(&base.replace(from, to));
         assert!(errors.contains(key), "{to}: {errors}");
+    }
+}
+
+#[test]
+fn the_live_session_has_defaults_and_each_key_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let config = load(&base).unwrap();
+    let defaults = adam_gateway::speech_stream::StreamSettings::default();
+    assert_eq!(config.stream, defaults);
+    assert_eq!(
+        (
+            defaults.max_session_secs,
+            defaults.idle_secs,
+            defaults.max_sessions,
+            defaults.silence_ms,
+            defaults.max_segment_ms,
+            defaults.partial_interval_ms
+        ),
+        (120, 30, 2, 600, 15_000, 1000)
+    );
+    // The section may be left out, and a key set changes only itself.
+    let start = base.find("  stream:\n").unwrap();
+    let end = base[start..].find("# defaultModel").unwrap() + start;
+    let without = format!("{}{}", &base[..start], &base[end..]);
+    assert_eq!(load(&without).unwrap().stream, defaults);
+    let set = base
+        .replace("maxSessionSeconds: 120", "maxSessionSeconds: 60")
+        .replace("idleSeconds: 30", "idleSeconds: 5")
+        .replace("maxSessionsPerPerson: 2", "maxSessionsPerPerson: 1")
+        .replace("silenceMs: 600", "silenceMs: 300")
+        .replace(
+            "# defaultModel: example-transcription-model",
+            "defaultModel: example-transcription-model",
+        );
+    let config = load(&set).unwrap();
+    assert_eq!(
+        (
+            config.stream.max_session_secs,
+            config.stream.idle_secs,
+            config.stream.max_sessions,
+            config.stream.silence_ms,
+            config.stream.default_model.as_deref()
+        ),
+        (60, 5, 1, 300, Some("example-transcription-model"))
+    );
+    for (from, to, key) in [
+        (
+            "maxSessionSeconds: 120",
+            "maxSessionSeconds: 0",
+            "speech.stream.maxSessionSeconds",
+        ),
+        (
+            "maxSessionSeconds: 120",
+            "maxSessionSeconds: 3601",
+            "speech.stream.maxSessionSeconds",
+        ),
+        (
+            "idleSeconds: 30",
+            "idleSeconds: 0",
+            "speech.stream.idleSeconds",
+        ),
+        (
+            "maxSessionsPerPerson: 2",
+            "maxSessionsPerPerson: 0",
+            "speech.stream.maxSessionsPerPerson",
+        ),
+        ("silenceMs: 600", "silenceMs: 20", "speech.stream.silenceMs"),
+        (
+            "silenceMs: 600",
+            "silenceMs: 20000",
+            "speech.stream.silenceMs",
+        ),
+        (
+            "maxSegmentMs: 15000",
+            "maxSegmentMs: 500",
+            "speech.stream.maxSegmentMs",
+        ),
+        (
+            "partialIntervalMs: 1000",
+            "partialIntervalMs: 50",
+            "speech.stream.partialIntervalMs",
+        ),
+        (
+            "silenceRms: 400",
+            "silenceRms: 0",
+            "speech.stream.silenceRms",
+        ),
+        (
+            "maxFrameBytes: 65536",
+            "maxFrameBytes: 10",
+            "speech.stream.maxFrameBytes",
+        ),
+        // Quiet that closes a segment must be shorter than the segment.
+        (
+            "silenceMs: 600",
+            "silenceMs: 16000",
+            "speech.stream.silenceMs",
+        ),
+        (
+            "# defaultModel: example-transcription-model",
+            "defaultModel: nope",
+            "speech.stream.defaultModel",
+        ),
+        (
+            "# defaultModel: example-transcription-model",
+            "defaultModel: example-model",
+            "speech.stream.defaultModel",
+        ),
+        ("idleSeconds: 30", "idleSecs: 30", "speech.stream"),
+    ] {
+        let errors = errors_of(&base.replace(from, to));
+        assert!(errors.contains(key), "{to}: {errors}");
+    }
+}
+
+#[test]
+fn the_speech_surface_has_a_prefix_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    assert_eq!(
+        load(&base).unwrap().surfaces,
+        adam_gateway::api::Surfaces::default()
+    );
+    let with = format!("{base}\nsurfaces:\n  speech:\n    basePath: /dictation/v2\n");
+    let config = load(&with).unwrap();
+    assert_eq!(config.surfaces.speech.as_str(), "/dictation/v2");
+    for same in ["/openai/v1", "/anthropic/v1"] {
+        let with = format!("{base}\nsurfaces:\n  speech:\n    basePath: {same}\n");
+        assert!(errors_of(&with).contains("surfaces.speech.basePath"));
     }
 }
 

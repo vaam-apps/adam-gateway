@@ -214,6 +214,10 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "model",
     "wire",
     "decision",
+    // A live dictation session's end (the model gateway, `speech_stream.rs`): how many segments it closed and how many seconds it
+    // was billed. Two counts. Never audio, a word of the text, or a person's id; the reason it ended is `reason`, from a fixed set.
+    "segments",
+    "billed_seconds",
     // The model gateway's signed agent calls (ADR-0058): the thread and the message a person's signed prompt names, ids the
     // gateway reads only when they are at most 128 characters of `A-Z a-z 0-9 _ . : @ -`; never the prompt's words.
     "thread_id",
