@@ -384,6 +384,7 @@ impl GeminiDecoder {
             model: self.model.clone(),
             service_tier: None,
             finish_reasons: vec![finish.to_owned()],
+            billing_id: None,
         };
         events.push(if self.blocked {
             Event::Done {

@@ -413,6 +413,7 @@ impl MessagesDecoder {
                 model: self.model.clone(),
                 service_tier: self.tier.clone(),
                 finish_reasons: vec![finish.to_owned()],
+                billing_id: None,
             },
         });
     }

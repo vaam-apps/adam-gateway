@@ -22,6 +22,7 @@
   (best effort, `llm_response_upstream_delete_failures_total`). `GET …/input_items` takes `after`, `limit` (1 to 100, default 20),
   `order` (`asc` or `desc`, default `desc`) and `include[]`. A read is not metered, needs the identity a create needs (`401`), and
   the limits and the balance do not apply to it. A store that does not answer is `503` `response_store_unavailable`.
+- **The billing id.** A response of a metered and debited call keeps `usage.billing_id`, the id its debit goes under ([DEBIT.md](../crates/adam-gateway/DEBIT.md)), so a read gives the value the create gave. A call that was not debited has none.
 - **Context.** `GET {openai}/responses/{id}/context` reads the chain that ends with `{id}` and answers how much of the model's
   context window it uses, by category. The same rules apply as for the other reads. Details: [context breakdown](context.md).
 - **`previous_response_id`.** With a store, an id the account does not have is `404`. On a model that several providers serve, the
