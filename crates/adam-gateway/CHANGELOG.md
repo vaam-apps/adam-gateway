@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.3.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.3.0...adam-gateway-v6.3.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **deepinfra:** send the history's reasoning back as reasoning_content, and log the provider's refusal message ([#99](https://github.com/vaam-apps/adam-gateway/issues/99)) ([182933e](https://github.com/vaam-apps/adam-gateway/commit/182933e15e2ff4cacea04d4f47f24fe3dcd47df7))
+
 ## [6.3.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.2.1...adam-gateway-v6.3.0) (2026-12-06)
 
 
