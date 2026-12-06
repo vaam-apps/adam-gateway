@@ -98,6 +98,7 @@ usage:
 # signals and the usage record go through the same exporter). Header values are files.
 telemetry:
   logFormat: json
+  # `RUST_LOG`, when set, takes precedence over logFilter. docs/logging.md has the levels.
   logFilter: info
   otlpEndpoint: http://otel-collector.observability.svc.cluster.local:4318
   otlpHeaders:

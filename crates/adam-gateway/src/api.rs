@@ -655,19 +655,13 @@ pub(crate) async fn dispatch(
     }
 
     let mut upstream = upstream;
-    // The provider's own refusal: logged with its status and a short reason, and a body that is too long, or a model's
-    // unusable tool call, is not passed on as it came (upstream_failure.rs).
+    // The provider's own refusal: logged at three levels (WARN with the identifiers of its error and no text, DEBUG with its
+    // reason, TRACE with its body), and a body that is too long, or a model's unusable tool call, is not passed on as it came
+    // (upstream_failure.rs).
     if let UpstreamBody::Full(body) = &upstream.body
         && let Some(verdict) = crate::upstream_failure::judge(upstream.status, body)
     {
-        tracing::warn!(
-            provider = provider.id(),
-            upstream_status = upstream.status,
-            reason = verdict.code.unwrap_or("provider_refused"),
-            body_bytes = verdict.body_len,
-            "{}",
-            verdict.reason
-        );
+        crate::upstream_failure::log(provider.id(), upstream.status, &verdict, body);
         upstream.status = verdict.status.as_u16();
         if let Some(replacement) = verdict.body {
             upstream.content_type = Some("application/json".to_owned());

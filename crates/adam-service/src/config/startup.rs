@@ -318,8 +318,9 @@ impl AuthSection {
 pub struct TelemetrySection {
     /// `json` (default) or `text`.
     pub log_format: Option<LogFormat>,
-    /// A `tracing` filter directive (default `info,tower_http=info`). `RUST_LOG` is not read when a
-    /// file is.
+    /// A `tracing` filter directive (default `info,tower_http=info`). The `RUST_LOG` environment variable, when set and not
+    /// empty, takes precedence over it; an invalid one is reported on stderr and this value is used. Other libraries stay at
+    /// INFO whatever either says.
     pub log_filter: Option<String>,
     /// The OTLP/HTTP collector for traces, logs and metrics; none when absent.
     pub otlp_endpoint: Option<String>,

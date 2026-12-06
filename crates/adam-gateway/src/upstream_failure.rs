@@ -1,9 +1,22 @@
-//! What the gateway does with a provider's own error answer (HTTP 4xx and 5xx): it logs the status and a short reason, tells a
+//! What the gateway does with a provider's own error answer (HTTP 4xx and 5xx): it logs why the provider refused, tells a
 //! model that wrote an unusable tool call apart from an outage, and never forwards a long body.
 //!
-//! The log gets the status, a fixed sentence and the body's length, never the provider's text: it can quote the prompt or what
-//! the model wrote. A caller of a body over [`BODY_PASS_MAX_BYTES`] gets the provider's `error.message`, cleaned and cut to
-//! [`REASON_MAX_CHARS`] characters. No request body, header or key is read here.
+//! The log of it has three levels, all under the one target [`LOG_TARGET`], so an operator turns the detail up for a diagnosis
+//! with `RUST_LOG=info,adam_gateway::upstream=debug` (or `trace`) and down again after:
+//!
+//! - **WARN, always on:** the provider, the status, a fixed sentence, the body's length and three identifiers from the body's
+//!   `error` object, `type`, `code` and `param` (`error_type`, `error_code`, `error_param`). An identifier is kept only when it
+//!   is a string of at most [`IDENT_MAX_CHARS`] ASCII letters, digits, `_`, `-`, `.`, `[` and `]` (a numeric `code` is kept as
+//!   its decimal text); anything else, such as a sentence, is dropped. That alphabet has no space and no quote, so a value that
+//!   passes is a name, not a quotation of the prompt or of the model's output. The provider's text is not logged at this level.
+//! - **DEBUG, off by default:** the provider's reason (`provider_reason`), [`reason_of`]: `error.message`, control characters
+//!   turned to spaces, words of [`LONGEST_WORD`] characters or more cut out, at most [`REASON_MAX_CHARS`] characters. It is the
+//!   text a caller of a large body already gets. It can still quote the prompt or what the model wrote.
+//! - **TRACE, off by default:** the body as received (`provider_body`): lossy UTF-8, control characters turned to spaces, cut
+//!   to [`BODY_PASS_MAX_BYTES`] bytes. It can quote the prompt or the model's output.
+//!
+//! DEBUG and TRACE are built only when the level is enabled. No request body, header or key is read here. A caller of a body over
+//! [`BODY_PASS_MAX_BYTES`] gets the provider's `error.message`, cleaned and cut to [`REASON_MAX_CHARS`] characters.
 
 use axum::http::StatusCode;
 use bytes::Bytes;
@@ -11,6 +24,12 @@ use serde_json::{Value, json};
 
 /// The longest reason that is logged or sent to a caller, in characters.
 pub const REASON_MAX_CHARS: usize = 300;
+
+/// The target of the three log events of a provider's error answer (see the module docs).
+pub const LOG_TARGET: &str = "adam_gateway::upstream";
+
+/// The longest identifier kept for the log, in characters.
+pub const IDENT_MAX_CHARS: usize = 64;
 
 /// A provider's error body above this size is replaced by a short one. A smaller one is passed as it came.
 pub const BODY_PASS_MAX_BYTES: usize = 4096;
@@ -31,6 +50,87 @@ pub struct Verdict {
     pub body_len: usize,
     /// The stable code of the refusal, when the gateway knows it.
     pub code: Option<&'static str>,
+    /// The provider's `error.type`, when it is an identifier (see [`identifier`]). For the log.
+    pub error_type: Option<String>,
+    /// The provider's `error.code`, when it is an identifier or a number. For the log.
+    pub error_code: Option<String>,
+    /// The provider's `error.param`, when it is an identifier. For the log.
+    pub error_param: Option<String>,
+}
+
+/// The value as a log identifier: a string of 1 to [`IDENT_MAX_CHARS`] ASCII letters, digits, `_`, `-`, `.`, `[` and `]`,
+/// or a number as its decimal text. Anything else is `None`: prose can quote the prompt, an identifier cannot.
+#[must_use]
+pub fn identifier(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+        _ => return None,
+    };
+    let fits = !text.is_empty()
+        && text.len() <= IDENT_MAX_CHARS
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'[' | b']'));
+    fits.then_some(text)
+}
+
+/// The body as text for the TRACE log: lossy UTF-8, control characters turned to spaces, cut to [`BODY_PASS_MAX_BYTES`] bytes
+/// on a character boundary.
+#[must_use]
+pub fn body_text(body: &[u8]) -> String {
+    let mut out = String::new();
+    for c in String::from_utf8_lossy(body).chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if out.len() + c.len_utf8() > BODY_PASS_MAX_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Logs a provider's error answer at the three levels (see the module docs). `body` is what [`judge`] judged.
+pub fn log(provider: &str, upstream_status: u16, verdict: &Verdict, body: &[u8]) {
+    tracing::warn!(
+        target: LOG_TARGET,
+        provider = provider,
+        upstream_status = upstream_status,
+        reason = verdict.code.unwrap_or("provider_refused"),
+        body_bytes = verdict.body_len,
+        error_type = verdict.error_type.as_deref().unwrap_or(""),
+        error_code = verdict.error_code.as_deref().unwrap_or(""),
+        error_param = verdict.error_param.as_deref().unwrap_or(""),
+        "{}",
+        verdict.reason
+    );
+    if tracing::enabled!(target: LOG_TARGET, tracing::Level::DEBUG) {
+        tracing::debug!(
+            target: LOG_TARGET,
+            provider = provider,
+            upstream_status = upstream_status,
+            provider_reason = %reason_of(body),
+            "the provider's reason"
+        );
+    }
+    if tracing::enabled!(target: LOG_TARGET, tracing::Level::TRACE) {
+        tracing::trace!(
+            target: LOG_TARGET,
+            provider = provider,
+            upstream_status = upstream_status,
+            provider_body = %body_text(body),
+            "the provider's body"
+        );
+    }
+}
+
+/// `(type, code, param)` of the body's `error` object, each kept only as an identifier. A body that is not JSON gives none.
+fn error_identifiers(body: &[u8]) -> (Option<String>, Option<String>, Option<String>) {
+    let Ok(json) = serde_json::from_slice::<Value>(body) else {
+        return (None, None, None);
+    };
+    let field = |name: &str| json.pointer(&format!("/error/{name}")).and_then(identifier);
+    (field("type"), field("code"), field("param"))
 }
 
 /// The provider's reason: `error.message`, else the body as text, cleaned and cut.
@@ -91,6 +191,7 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
     let body_len = body.len();
     let passed = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     let message = reason_of(body);
+    let (error_type, error_code, error_param) = error_identifiers(body);
     if is_invalid_tool_arguments(&message) {
         let text = "The model wrote a tool call whose arguments are not valid JSON. Sending the same request again is likely to fail the same way.";
         let body = json!({"error": {
@@ -107,6 +208,9 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
             reason: "the model's tool-call arguments are not valid JSON",
             body_len,
             code: Some(MODEL_OUTPUT_INVALID),
+            error_type,
+            error_code,
+            error_param,
         });
     }
     let replaced = (body.len() > BODY_PASS_MAX_BYTES).then(|| {
@@ -131,6 +235,9 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
         reason: "the provider refused the call",
         body_len,
         code: None,
+        error_type,
+        error_code,
+        error_param,
     })
 }
 
@@ -182,11 +289,175 @@ mod tests {
     }
 
     #[test]
+    fn a_deepinfra_400_gives_its_type_param_and_code() {
+        let body = br#"{"error":{"message":"Invalid value for the secret prompt text","type":"invalid_request_error","param":"messages[0].role","code":"invalid_value"}}"#;
+        let verdict = judge(400, body).unwrap();
+        assert_eq!(verdict.error_type.as_deref(), Some("invalid_request_error"));
+        assert_eq!(verdict.error_code.as_deref(), Some("invalid_value"));
+        assert_eq!(verdict.error_param.as_deref(), Some("messages[0].role"));
+    }
+
+    #[test]
+    fn a_number_code_is_kept_as_text_and_what_the_adapters_produce_is_read() {
+        let verdict = judge(500, LLAMA.as_bytes()).unwrap();
+        assert_eq!(verdict.error_code.as_deref(), Some("500"));
+        assert_eq!(verdict.error_type.as_deref(), Some("server_error"));
+        assert_eq!(verdict.error_param, None);
+        // What the DeepInfra adapter makes of a FastAPI-style `detail` (chat::detail_error).
+        let detail = br#"{"detail":[{"loc":["body","messages",0,"role"],"msg":"Input should be 'system'","type":"literal_error"}]}"#;
+        let adapted =
+            crate::chat::detail_error(422, &serde_json::from_slice(detail).unwrap()).unwrap();
+        let verdict = judge(422, adapted.to_string().as_bytes()).unwrap();
+        assert_eq!(verdict.error_type.as_deref(), Some("invalid_request_error"));
+        assert_eq!(verdict.error_param.as_deref(), Some("role"));
+        assert_eq!(verdict.error_code, None);
+    }
+
+    #[test]
+    fn a_value_that_is_prose_or_too_long_is_dropped() {
+        let long = "a".repeat(IDENT_MAX_CHARS + 1);
+        let body = format!(
+            r#"{{"error":{{"message":"m","type":"{long}","param":"the user said hello","code":"it's \"quoted\""}}}}"#
+        );
+        let verdict = judge(400, body.as_bytes()).unwrap();
+        assert_eq!(verdict.error_type, None);
+        assert_eq!(verdict.error_param, None);
+        assert_eq!(verdict.error_code, None);
+        let exact = "a".repeat(IDENT_MAX_CHARS);
+        assert_eq!(identifier(&json!(exact)), Some(exact));
+        assert_eq!(identifier(&json!("")), None);
+        assert_eq!(identifier(&json!(["x"])), None);
+        assert_eq!(identifier(&json!(1.5)), None);
+        assert_eq!(identifier(&json!(null)), None);
+    }
+
+    #[test]
+    fn the_message_is_never_in_what_is_logged() {
+        let body = br#"{"error":{"message":"SECRETPROMPT","type":"t","param":"p","code":"c"}}"#;
+        let verdict = judge(400, body).unwrap();
+        let logged = format!(
+            "{} {:?} {:?} {:?} {:?}",
+            verdict.reason,
+            verdict.code,
+            verdict.error_type,
+            verdict.error_code,
+            verdict.error_param
+        );
+        assert!(!logged.contains("SECRETPROMPT"));
+        // A message put into an identifier field is dropped too, not logged.
+        let sneaky = br#"{"error":{"message":"x","type":"SECRETPROMPT quote","code":"a b"}}"#;
+        let verdict = judge(400, sneaky).unwrap();
+        assert_eq!((verdict.error_type, verdict.error_code), (None, None));
+    }
+
+    #[test]
+    fn a_body_that_is_not_json_gives_no_identifier() {
+        for body in [
+            &b"<html>bad gateway</html>"[..],
+            b"",
+            b"[1,2]",
+            b"{\"error\":\"text\"}",
+        ] {
+            let verdict = judge(502, body).unwrap();
+            assert_eq!(
+                (verdict.error_type, verdict.error_code, verdict.error_param),
+                (None, None, None)
+            );
+        }
+    }
+
+    #[test]
     fn control_characters_never_reach_a_log_line() {
         assert_eq!(reason_of(b"a\nb\x1b[31mc"), "a b [31mc");
         assert_eq!(
             reason_of(b"Incorrect API key provided: sk-abcdefghijklmnopqrstuvwxyz0123"),
             "Incorrect API key provided: [cut]"
         );
+    }
+
+    /// What `log` wrote under the filter `directives`, as JSON lines.
+    fn logged(directives: &str, status: u16, body: &[u8]) -> String {
+        // The writer is synchronous, so it sends on an unbounded channel, whose `send` never waits (ADR-0056).
+        #[derive(Clone)]
+        struct Sink(tokio::sync::mpsc::UnboundedSender<Vec<u8>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.send(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let writer = Sink(sender);
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(directives)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let verdict = judge(status, body).unwrap();
+            log("deepinfra", status, &verdict, body);
+        });
+        let mut bytes = Vec::new();
+        while let Ok(chunk) = received.try_recv() {
+            bytes.extend(chunk);
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    const REFUSED: &[u8] = br#"{"error":{"message":"SECRETREASON about the prompt","type":"invalid_request_error","param":"messages","code":"bad"},"echo":"SECRETBODY"}"#;
+
+    #[test]
+    fn warn_logs_the_identifiers_and_neither_the_reason_nor_the_body() {
+        let out = logged("info", 400, REFUSED);
+        assert_eq!(out.lines().count(), 1, "{out}");
+        assert!(
+            out.contains(r#""error_type":"invalid_request_error""#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#""error_code":"bad""#) && out.contains(r#""error_param":"messages""#)
+        );
+        assert!(
+            !out.contains("SECRETREASON") && !out.contains("SECRETBODY"),
+            "{out}"
+        );
+        assert!(!out.contains("provider_reason") && !out.contains("provider_body"));
+        // The other target's DEBUG does not turn it on.
+        let out = logged("info,adam_gateway=info", 400, REFUSED);
+        assert!(!out.contains("SECRETREASON"));
+    }
+
+    #[test]
+    fn debug_logs_the_reason_and_not_the_body() {
+        let out = logged("info,adam_gateway::upstream=debug", 400, REFUSED);
+        assert_eq!(out.lines().count(), 2, "{out}");
+        assert!(out.contains("SECRETREASON about the prompt"), "{out}");
+        assert!(
+            !out.contains("SECRETBODY") && !out.contains("provider_body"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn trace_logs_the_reason_and_the_body() {
+        let out = logged("info,adam_gateway::upstream=trace", 400, REFUSED);
+        assert_eq!(out.lines().count(), 3, "{out}");
+        assert!(
+            out.contains("SECRETREASON") && out.contains("SECRETBODY"),
+            "{out}"
+        );
+        assert!(out.contains("provider_reason") && out.contains("provider_body"));
+    }
+
+    #[test]
+    fn the_body_text_is_cleaned_and_cut_on_a_character_boundary() {
+        assert_eq!(body_text(b"a\nb\x1bc"), "a b c");
+        let wide = "é".repeat(BODY_PASS_MAX_BYTES);
+        let cut = body_text(wide.as_bytes());
+        assert_eq!(cut.len(), BODY_PASS_MAX_BYTES);
+        assert_eq!(body_text(&[0xff, b'x']), "\u{fffd}x");
     }
 }
