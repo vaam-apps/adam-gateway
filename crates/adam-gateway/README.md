@@ -201,6 +201,8 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `BudgetSource` | `budget`, `budget_treasury` | `TreasuryBudget`: adam-treasury's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
 | `ResponseStore` | `store` | `RedisResponseStore` (the limits' Redis client) and `MemoryResponseStore`; `FailingResponseStore` in `testkit` |
+| `DocumentText` | `document`, `files` | `PlainText` (a UTF-8 check and the 256 KiB cap) and `NoDocumentText` (refuses every call); `FakeDocumentText` and the `document_text_conformance!` macro in `testkit`. `files` checks an `input_file`: a `file_id` (through `FileSource`) or a base64 `data:` URL, at most 10 MiB, type read from the bytes; a `file_url` is refused and the marked text that replaces it (ADR-AG-0009). Nothing in the request path calls them yet |
+| `FileSource` | `file_source` | `NoFileSource` (refuses every call); `FakeFileSource` and the `file_source_conformance!` macro in `testkit`. It resolves a `file_id` to bytes and a media type for the caller's account only: an id of another account is `NotFound`, the same answer as an unknown id. `files::resolve_input_file` uses it; the S3 adapter comes with the wiring (ADR-AG-0009). Nothing in the request path calls it yet |
 
 ## Compact
 

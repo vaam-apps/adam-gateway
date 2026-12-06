@@ -2,9 +2,12 @@
 //! release build's request path.
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use tokio::sync::Mutex;
 
 use crate::budget::{BudgetDecision, BudgetSource, BudgetUnavailable};
+use crate::document::{DocumentError, DocumentKind, DocumentLimits, DocumentText, DocumentTextOut};
+use crate::file_source::{FileSource, FileSourceError, StoredFile};
 use crate::identity::Caller;
 use crate::usage::{UsageError, UsageEvent, UsageSink};
 
@@ -412,4 +415,303 @@ impl crate::in_flight::InFlightStore for MemoryInFlight {
         }
         Ok(())
     }
+}
+
+/// One call a [`FakeDocumentText`] saw. The bytes are kept as they came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentCall {
+    /// The kind asked for.
+    pub kind: DocumentKind,
+    /// The bytes given.
+    pub bytes: Bytes,
+    /// The limits given.
+    pub limits: DocumentLimits,
+}
+
+/// A [`DocumentText`] with scripted answers that records its calls. It answers from the front of the script, then
+/// repeats the last answer; with an empty script every call is [`DocumentError::Unavailable`].
+#[derive(Debug, Default)]
+pub struct FakeDocumentText {
+    script: Mutex<Vec<Result<DocumentTextOut, DocumentError>>>,
+    calls: Mutex<Vec<DocumentCall>>,
+}
+
+impl FakeDocumentText {
+    /// A fake that answers with `answers`, in order.
+    pub fn new(answers: Vec<Result<DocumentTextOut, DocumentError>>) -> Self {
+        FakeDocumentText {
+            script: Mutex::new(answers),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A fake that always answers with this text.
+    pub fn saying(text: &str) -> Self {
+        Self::new(vec![Ok(DocumentTextOut::new(text.to_owned()))])
+    }
+
+    /// A fake that always fails with this error.
+    pub fn failing(error: DocumentError) -> Self {
+        Self::new(vec![Err(error)])
+    }
+
+    /// The calls seen so far.
+    pub async fn calls(&self) -> Vec<DocumentCall> {
+        self.calls.lock().await.clone()
+    }
+}
+
+#[async_trait]
+impl DocumentText for FakeDocumentText {
+    async fn text(
+        &self,
+        kind: DocumentKind,
+        bytes: Bytes,
+        limits: &DocumentLimits,
+    ) -> Result<DocumentTextOut, DocumentError> {
+        self.calls.lock().await.push(DocumentCall {
+            kind,
+            bytes,
+            limits: *limits,
+        });
+        let mut script = self.script.lock().await;
+        match script.len() {
+            0 => Err(DocumentError::Unavailable),
+            1 => script[0].clone(),
+            _ => script.remove(0),
+        }
+    }
+}
+
+/// The conformance suite of the [`DocumentText`] port. Every adapter runs it (ADR-AG-0009, decision 3):
+///
+/// ```ignore
+/// document_text_conformance!(
+///     my_adapter_conforms,
+///     adapter = MyAdapter::new(),     // an expression, evaluated once per test
+///     kind = DocumentKind::PlainText, // a kind the adapter reads
+///     sample = Bytes::from_static(b"hello"),   // a good file of that kind
+///     expect = "hello",               // the text it gives
+///     blank = Bytes::from_static(b" \n"),      // a good file with no text: the answer says `empty`
+///     hostile = Bytes::from_static(b"\xff\x00"), // bytes that are not a good file: an error or text, never a panic
+///     timeout_probe = None,           // `Some(bytes)`: a file that cannot finish in a millisecond
+/// );
+/// ```
+///
+/// It checks that a good file gives its text, that the text cap holds (one byte under the text is `TooLarge`, the text's
+/// own length passes), that a blank file is flagged `empty`, that a time limit holds, and that no panic escapes.
+#[macro_export]
+macro_rules! document_text_conformance {
+    (
+        $name:ident,
+        adapter = $adapter:expr,
+        kind = $kind:expr,
+        sample = $sample:expr,
+        expect = $expect:expr,
+        blank = $blank:expr,
+        hostile = $hostile:expr,
+        timeout_probe = $probe:expr $(,)?
+    ) => {
+        mod $name {
+            #![allow(unused_imports)]
+            use super::*;
+            use $crate::document::{DocumentError, DocumentLimits, DocumentText};
+
+            fn limits() -> DocumentLimits {
+                DocumentLimits {
+                    max_text_bytes: 1 << 20,
+                    timeout: ::std::time::Duration::from_secs(60),
+                }
+            }
+
+            #[tokio::test]
+            async fn a_good_file_gives_its_text() {
+                let out = ($adapter).text($kind, $sample, &limits()).await.unwrap();
+                assert_eq!(out.text, $expect);
+                assert!(!out.empty);
+            }
+
+            #[tokio::test]
+            async fn the_text_cap_holds() {
+                let adapter = $adapter;
+                let len = ($expect).len();
+                let at = DocumentLimits {
+                    max_text_bytes: len,
+                    ..limits()
+                };
+                assert_eq!(
+                    adapter.text($kind, $sample, &at).await.unwrap().text,
+                    $expect
+                );
+                let under = DocumentLimits {
+                    max_text_bytes: len - 1,
+                    ..limits()
+                };
+                assert_eq!(
+                    adapter.text($kind, $sample, &under).await,
+                    Err(DocumentError::TooLarge)
+                );
+            }
+
+            #[tokio::test]
+            async fn a_file_with_no_text_is_flagged_empty() {
+                let out = ($adapter).text($kind, $blank, &limits()).await.unwrap();
+                assert!(out.empty);
+                assert!(out.text.trim().is_empty());
+            }
+
+            #[tokio::test]
+            async fn the_time_limit_holds() {
+                let probe: Option<::bytes::Bytes> = $probe;
+                let Some(probe) = probe else { return };
+                let tight = DocumentLimits {
+                    timeout: ::std::time::Duration::from_millis(1),
+                    ..limits()
+                };
+                assert_eq!(
+                    ($adapter).text($kind, probe, &tight).await,
+                    Err(DocumentError::TimedOut)
+                );
+            }
+
+            #[tokio::test]
+            async fn no_panic_escapes() {
+                let adapter = ::std::sync::Arc::new($adapter);
+                let task =
+                    ::tokio::spawn(async move { adapter.text($kind, $hostile, &limits()).await });
+                // The task finished: a panic in it would be a `JoinError`.
+                let joined = task.await;
+                assert!(joined.is_ok(), "the adapter panicked");
+            }
+        }
+    };
+}
+
+/// A caller of this account, with no other fact.
+pub fn caller(account_id: &str) -> Caller {
+    Caller {
+        account_id: account_id.to_owned(),
+        azp: None,
+        thread_id: None,
+        message_id: None,
+    }
+}
+
+/// A [`FileSource`] over a few files in memory, each owned by one account, that records what it was asked.
+#[derive(Debug, Default)]
+pub struct FakeFileSource {
+    files: Mutex<Vec<(String, String, StoredFile)>>,
+    asked: Mutex<Vec<(String, String)>>,
+}
+
+impl FakeFileSource {
+    /// A store holding these files, each as (account, file id, file).
+    pub fn new(files: Vec<(&str, &str, StoredFile)>) -> Self {
+        FakeFileSource {
+            files: Mutex::new(
+                files
+                    .into_iter()
+                    .map(|(account, id, file)| (account.to_owned(), id.to_owned(), file))
+                    .collect(),
+            ),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The (account, id) pairs asked for so far.
+    pub async fn asked(&self) -> Vec<(String, String)> {
+        self.asked.lock().await.clone()
+    }
+}
+
+#[async_trait]
+impl FileSource for FakeFileSource {
+    async fn fetch(
+        &self,
+        caller: &Caller,
+        file_id: &str,
+        max_bytes: usize,
+    ) -> Result<StoredFile, FileSourceError> {
+        self.asked
+            .lock()
+            .await
+            .push((caller.account_id.clone(), file_id.to_owned()));
+        let files = self.files.lock().await;
+        let found = files
+            .iter()
+            .find(|(account, id, _)| *account == caller.account_id && id == file_id)
+            .map(|(_, _, file)| file.clone())
+            .ok_or(FileSourceError::NotFound)?;
+        if found.bytes.len() > max_bytes {
+            return Err(FileSourceError::TooLarge);
+        }
+        Ok(found)
+    }
+}
+
+/// The conformance suite of the [`FileSource`] port. Every adapter runs it (ADR-AG-0009, amended):
+///
+/// ```ignore
+/// file_source_conformance!(
+///     my_source_conforms,
+///     source = make_source_with(("acct-a", "file-1", b"hello")), // an async-free expression, once per test
+///     owner = "acct-a", id = "file-1", other = "acct-b", missing = "file-9", bytes = b"hello",
+/// );
+/// ```
+///
+/// The source must hold `id` for `owner` and nothing for `other`. It checks that the owner reads the bytes, that another
+/// account and an unknown id are both `NotFound` (the same answer), and that a file over `max_bytes` is `TooLarge`.
+#[macro_export]
+macro_rules! file_source_conformance {
+    (
+        $name:ident,
+        source = $source:expr,
+        owner = $owner:expr,
+        id = $id:expr,
+        other = $other:expr,
+        missing = $missing:expr,
+        bytes = $bytes:expr $(,)?
+    ) => {
+        mod $name {
+            #![allow(unused_imports)]
+            use super::*;
+            use $crate::file_source::{FileSource, FileSourceError};
+            use $crate::testkit::caller;
+
+            #[tokio::test]
+            async fn the_owner_reads_the_file() {
+                let got = ($source)
+                    .fetch(&caller($owner), $id, 1 << 20)
+                    .await
+                    .unwrap();
+                assert_eq!(&got.bytes[..], $bytes);
+            }
+
+            #[tokio::test]
+            async fn another_account_gets_not_found_never_the_bytes() {
+                assert_eq!(
+                    ($source).fetch(&caller($other), $id, 1 << 20).await,
+                    Err(FileSourceError::NotFound)
+                );
+            }
+
+            #[tokio::test]
+            async fn an_unknown_id_is_the_same_not_found() {
+                assert_eq!(
+                    ($source).fetch(&caller($owner), $missing, 1 << 20).await,
+                    Err(FileSourceError::NotFound)
+                );
+            }
+
+            #[tokio::test]
+            async fn a_file_over_max_bytes_is_too_large() {
+                let len = ($bytes).len();
+                assert!(($source).fetch(&caller($owner), $id, len).await.is_ok());
+                assert_eq!(
+                    ($source).fetch(&caller($owner), $id, len - 1).await,
+                    Err(FileSourceError::TooLarge)
+                );
+            }
+        }
+    };
 }
