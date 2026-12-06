@@ -1,8 +1,9 @@
 //! What the gateway does with a provider's own error answer (HTTP 4xx and 5xx): it logs the status and a short reason, tells a
 //! model that wrote an unusable tool call apart from an outage, and never forwards a long body.
 //!
-//! The log gets the status, a fixed sentence and the body's length, never the provider's text: it can quote the prompt or what
-//! the model wrote. A caller of a body over [`BODY_PASS_MAX_BYTES`] gets the provider's `error.message`, cleaned and cut to
+//! The log gets the status, a fixed sentence, the body's length and the provider's error message cut to
+//! [`LOG_MESSAGE_MAX_CHARS`] characters (so one refusal can be told from another; it can quote a field of the request, so it
+//! is short and cleaned). A caller of a body over [`BODY_PASS_MAX_BYTES`] gets the provider's `error.message`, cleaned and cut to
 //! [`REASON_MAX_CHARS`] characters. No request body, header or key is read here.
 
 use axum::http::StatusCode;
@@ -11,6 +12,9 @@ use serde_json::{Value, json};
 
 /// The longest reason that is logged or sent to a caller, in characters.
 pub const REASON_MAX_CHARS: usize = 300;
+
+/// The longest provider message that is logged, in characters.
+pub const LOG_MESSAGE_MAX_CHARS: usize = 200;
 
 /// A provider's error body above this size is replaced by a short one. A smaller one is passed as it came.
 pub const BODY_PASS_MAX_BYTES: usize = 4096;
@@ -29,6 +33,9 @@ pub struct Verdict {
     pub reason: &'static str,
     /// The provider's body length in bytes, for the log.
     pub body_len: usize,
+    /// The provider's `error.message`, cleaned and cut to [`LOG_MESSAGE_MAX_CHARS`] characters, for the log: what the provider
+    /// says it refused. It can quote a field of the request, so it is cut short.
+    pub message: String,
     /// The stable code of the refusal, when the gateway knows it.
     pub code: Option<&'static str>,
 }
@@ -70,6 +77,26 @@ fn clean(text: &str) -> String {
     out.chars().take(REASON_MAX_CHARS).collect()
 }
 
+/// The message as the log gets it.
+///
+/// A word with a digit, an `@`, a `:` or a `/` in it (a token, an id, a phone number, an address, a URL) is replaced by `[cut]`.
+fn log_message(message: &str) -> String {
+    let safe: Vec<&str> = message
+        .split(' ')
+        .map(|word| {
+            if word
+                .chars()
+                .any(|c| c.is_ascii_digit() || matches!(c, '@' | ':' | '/'))
+            {
+                "[cut]"
+            } else {
+                word
+            }
+        })
+        .collect();
+    safe.join(" ").chars().take(LOG_MESSAGE_MAX_CHARS).collect()
+}
+
 /// A word this long is not prose.
 const LONGEST_WORD: usize = 24;
 
@@ -106,6 +133,7 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
             body: Some(Bytes::from(body.to_string())),
             reason: "the model's tool-call arguments are not valid JSON",
             body_len,
+            message: log_message(&message),
             code: Some(MODEL_OUTPUT_INVALID),
         });
     }
@@ -130,6 +158,7 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
         body: replaced,
         reason: "the provider refused the call",
         body_len,
+        message: log_message(&message),
         code: None,
     })
 }
@@ -137,6 +166,27 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_gets_the_providers_message_cut_short() {
+        let body = br#"{"error":{"message":"The reasoning_content in the thinking mode must be passed back to the API."}}"#;
+        let verdict = judge(400, body).unwrap();
+        assert_eq!(
+            verdict.message,
+            "The reasoning_content in the thinking mode must be passed back to the API."
+        );
+        let body =
+            br#"{"error":{"message":"bad field for a@b.cd call +237612345678 on https://x.y ok"}}"#;
+        assert_eq!(
+            judge(400, body).unwrap().message,
+            "bad field for [cut] call [cut] on [cut] ok"
+        );
+        let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "word ".repeat(100));
+        assert_eq!(
+            judge(400, long.as_bytes()).unwrap().message.chars().count(),
+            LOG_MESSAGE_MAX_CHARS
+        );
+    }
 
     const LLAMA: &str = r#"{"error":{"code":500,"message":"Failed to parse tool call arguments as JSON: [json.exception.parse_error.101] parse error at line 3, column 23461: syntax error while parsing value - invalid string: missing closing quote; last read: '\"Quick question'","type":"server_error"}}"#;
 
