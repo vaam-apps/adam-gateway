@@ -52,6 +52,7 @@ pub mod error;
 pub mod event;
 pub mod eventstream;
 pub mod file_source;
+pub mod file_source_s3;
 pub mod files;
 pub mod gemini;
 pub mod identity;

@@ -219,6 +219,21 @@ reconcile:
     accessKeyId: { env: RECONCILE_S3_ACCESS_KEY_ID }
     secretAccessKey: { env: RECONCILE_S3_SECRET_ACCESS_KEY }
 
+# A person's files by id (ADR-AG-0009). Absent: the gateway reads no file by id. The files are in the bucket the orchestrator
+# writes: the object of `file-<thread>-<sha256>` of the caller's account is `<prefix><hex(sha256(account))>/<thread>/<sha256>`.
+# The client only reads, and undoes no gzip. Every key but `bucket` and the two credentials is optional.
+files:
+  store:
+    s3:
+      endpoint: https://s3.example.com   # S3-compatible; absent: https://s3.{region}.amazonaws.com
+      region: us-east-1
+      bucket: person-files
+      # prefix: files/           # before the account's segment (default files/)
+      # pathStyle: true          # {endpoint}/{bucket}/{key}; false: {bucket}.{host}
+      # timeoutSecs: 30
+      accessKeyId: { file: /secrets/files-s3/accessKeyId }
+      secretAccessKey: { file: /secrets/files-s3/secretAccessKey }
+
 providers:
   - id: deepinfra
     baseUrl: https://api.deepinfra.com/v1/openai

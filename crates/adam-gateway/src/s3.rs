@@ -1,5 +1,7 @@
 //! A read-only client of an S3-compatible store (ADR-AG-0008): list the keys under a prefix and read one object. Nothing
-//! here writes or deletes: the reconciler's credential is read-only, and the client has no call that could use more.
+//! here writes or deletes: the client has no call that could use more than a read. The reconciler reads with
+//! [`ObjectSource::get`], which undoes gzip. A person's file (ADR-AG-0009) is read with [`S3Client::get_raw`], which does
+//! not: the bytes come back as stored, and no more than the caller's limit is ever held.
 //!
 //! The requests are signed with AWS Signature Version 4 (`GET`, an empty body, the headers `host`,
 //! `x-amz-content-sha256` and `x-amz-date`), made with `hmac` and `sha2` (RustCrypto) rather than a full SDK: two calls
@@ -12,6 +14,7 @@ use std::time::Duration;
 
 use adam_service::config::file::SecretString;
 use async_trait::async_trait;
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
@@ -35,6 +38,19 @@ pub enum S3Error {
     /// The answer is not what the store's API says (a listing that does not parse, an object too large).
     #[error("the object store's answer is malformed: {0}")]
     Malformed(&'static str),
+    /// A raw read ([`S3Client::get_raw`]): the object is over the limit the caller set. It was refused from its
+    /// `Content-Length`, or when its body passed the limit; the rest was not read.
+    #[error("the object is over the limit")]
+    TooLarge,
+}
+
+/// An object read as stored: no gzip undone, at most the caller's limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawObject {
+    /// The bytes as the store holds them.
+    pub bytes: Bytes,
+    /// The `Content-Type` the object was stored with, if the store sent one.
+    pub content_type: Option<String>,
 }
 
 /// What the reconciler reads: the keys under a prefix, and an object's bytes (decompressed when they are gzip).
@@ -121,7 +137,12 @@ impl S3Client {
         Ok((url, host, canonical_path))
     }
 
-    async fn get_signed(&self, key: &str, query: &[(&str, &str)]) -> Result<Vec<u8>, S3Error> {
+    /// A signed `GET` of `key` with `query`, answered as it came: the status is the caller's to judge.
+    async fn send_signed(
+        &self,
+        key: &str,
+        query: &[(&str, &str)],
+    ) -> Result<reqwest::Response, S3Error> {
         let canonical_query = canonical_query(query);
         let (url, host, path) = self.target(key, &canonical_query)?;
         let now = Utc::now();
@@ -136,15 +157,18 @@ impl S3Client {
             access_key_id: self.settings.access_key_id.expose(),
             secret_access_key: self.settings.secret_access_key.expose(),
         });
-        let response = self
-            .http
+        self.http
             .get(&url)
             .header("x-amz-date", signed.amz_date)
             .header("x-amz-content-sha256", EMPTY_SHA256)
             .header("authorization", signed.authorization)
             .send()
             .await
-            .map_err(|_| S3Error::Transport)?;
+            .map_err(|_| S3Error::Transport)
+    }
+
+    async fn get_signed(&self, key: &str, query: &[(&str, &str)]) -> Result<Vec<u8>, S3Error> {
+        let response = self.send_signed(key, query).await?;
         let status = response.status();
         if !status.is_success() {
             return Err(S3Error::Status(status.as_u16()));
@@ -160,6 +184,44 @@ impl S3Client {
             return Err(S3Error::Malformed("an object is too large"));
         }
         Ok(bytes.to_vec())
+    }
+
+    /// The object `key` as the store holds it, at most `max` bytes: **no gzip is undone**, so a file that is itself a
+    /// gzip stream comes back as the gzip stream. An object whose `Content-Length` is over `max` is refused before its
+    /// body is read, and a body that has no length is read only as far as `max` (a `Transfer-Encoding: chunked` answer
+    /// cannot pass it). An absent object (a 404) is `Ok(None)`.
+    ///
+    /// # Errors
+    /// [`S3Error::TooLarge`] over `max`, [`S3Error::Status`] for any other status that is not a success (a 403 is not
+    /// "absent": it is a key the store refuses), [`S3Error::Transport`] when the store or the body fails.
+    pub async fn get_raw(&self, key: &str, max: usize) -> Result<Option<RawObject>, S3Error> {
+        let mut response = self.send_signed(key, &[]).await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(S3Error::Status(status.as_u16()));
+        }
+        if response.content_length().is_some_and(|n| n > max as u64) {
+            return Err(S3Error::TooLarge);
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| S3Error::Transport)? {
+            if body.len() + chunk.len() > max {
+                return Err(S3Error::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Some(RawObject {
+            bytes: Bytes::from(body),
+            content_type,
+        }))
     }
 }
 
