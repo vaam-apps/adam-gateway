@@ -36,9 +36,12 @@ pub enum FileSourceError {
     /// The object's bytes do not hash to the id: it is never returned.
     #[error("the stored file does not match its id")]
     Corrupt,
-    /// The store could not be read, or no store is wired.
+    /// The store could not be read (it did not answer, or refused the gateway's key).
     #[error("the file store is unavailable")]
     Unavailable,
+    /// No store is wired ([`NoFileSource`]): this gateway reads no file by id.
+    #[error("no file store is configured")]
+    NotWired,
 }
 
 /// Resolves a file id to bytes, for the caller's account.
@@ -54,7 +57,7 @@ pub trait FileSource: Send + Sync + 'static {
     ) -> Result<StoredFile, FileSourceError>;
 }
 
-/// The default when no store is wired: every call is [`FileSourceError::Unavailable`].
+/// The default when no store is wired: every call is [`FileSourceError::NotWired`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoFileSource;
 
@@ -66,7 +69,7 @@ impl FileSource for NoFileSource {
         _file_id: &str,
         _max_bytes: usize,
     ) -> Result<StoredFile, FileSourceError> {
-        Err(FileSourceError::Unavailable)
+        Err(FileSourceError::NotWired)
     }
 }
 
@@ -112,7 +115,7 @@ mod tests {
         let caller = crate::testkit::caller("acct-1");
         assert_eq!(
             NoFileSource.fetch(&caller, "file-1", 10).await,
-            Err(FileSourceError::Unavailable)
+            Err(FileSourceError::NotWired)
         );
     }
 }

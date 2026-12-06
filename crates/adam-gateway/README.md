@@ -25,7 +25,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 
 | Works now | Not in this version |
 |---|---|
-| `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Completions as a front door; files and batches |
+| `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Completions as a front door; a public files API and batches (a person's file is read by id, [below](#a-persons-files)) |
 | `POST /openai/v1/responses/compact`, passed through to a provider that declares `compact`, else emulated ([compact](#compact)) | |
 | `POST /openai/v1/chat/completions`, **legacy**: Chat Completions, JSON and SSE, stateless, translated to the Responses request at the edge; every answer has `Deprecation` and a link to `/responses`; usage `operation` `chat_completions_legacy` ([docs](../../docs/chat-completions.md)) | Chat's `n` above 1, logprobs, audio, `store`, server-held state |
 | `POST /anthropic/v1/messages`, JSON and SSE, translated to the Responses request at the edge; Anthropic's error shape | Prompt caching, server tools, structured output and signed thinking on that front door |
@@ -201,14 +201,23 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `BudgetSource` | `budget`, `budget_treasury` | `TreasuryBudget`: adam-treasury's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
 | `ResponseStore` | `store` | `RedisResponseStore` (the limits' Redis client) and `MemoryResponseStore`; `FailingResponseStore` in `testkit` |
-| `DocumentText` | `document`, `document_pdf`, `files` | `PdfInChild`: a PDF's text through `pdf-extract` 0.12.1 in a child of this binary (see below). `PlainText` (a UTF-8 check and the 256 KiB cap) and `NoDocumentText` (refuses every call); `FakeDocumentText` and the `document_text_conformance!` macro in `testkit`. `files` checks an `input_file`: a `file_id` (through `FileSource`) or a base64 `data:` URL, at most 10 MiB, type read from the bytes; a `file_url` is refused and the marked text that replaces it (ADR-AG-0009). Nothing in the request path calls them yet |
-| `FileSource` | `file_source`, `file_source_s3` | `S3FileSource`: a `file_id` (`file-<thread uuid>-<sha256>`, matched whole, lower case) to the object `<prefix><hex(sha256(caller's account))>/<thread>/<sha256>` (prefix `files/` by default), read with the gateway's read-only S3 client: raw (no gzip undone), at most 10 MiB (a `Content-Length` over it is refused before the body is read), and the bytes must hash to the id (else `Corrupt`, never returned). The account is the caller's, never the request's, so another account's id is `NotFound`, the same answer as an absent object or a malformed id. Settings: `files.store.s3`. `NoFileSource` (refuses every call); `FakeFileSource` and the `file_source_conformance!` macro in `testkit`, which `S3FileSource` runs against a stub S3 (`tests/file_source_s3.rs`). `files::resolve_input_file` uses the port. Nothing in the request path calls it yet; the wiring is the next change (ADR-AG-0009) |
+| `DocumentText` | `document`, `document_pdf`, `files`, `input_files` | `PdfInChild`: a PDF's text through `pdf-extract` 0.12.1 in a child of this binary (see below). `PlainText` (a UTF-8 check and the 256 KiB cap) and `NoDocumentText` (refuses every call); `FakeDocumentText` and the `document_text_conformance!` macro in `testkit`. `StandardReader` sends a PDF to the PDF adapter and any other kind to `PlainText`. `files` checks an `input_file`: a `file_id` (through `FileSource`) or a base64 `data:` URL, at most 10 MiB, type read from the bytes; a `file_url` is refused and the marked text that replaces it (ADR-AG-0009). `input_files` calls them for a provider whose `files` is `extract` ([a person's files](#a-persons-files)) |
+| `FileSource` | `file_source`, `file_source_s3` | `S3FileSource`: a `file_id` (`file-<thread uuid>-<sha256>`, matched whole, lower case) to the object `<prefix><hex(sha256(caller's account))>/<thread>/<sha256>` (prefix `files/` by default), read with the gateway's read-only S3 client: raw (no gzip undone), at most 10 MiB (a `Content-Length` over it is refused before the body is read), and the bytes must hash to the id (else `Corrupt`, never returned). The account is the caller's, never the request's, so another account's id is `NotFound`, the same answer as an absent object or a malformed id. Settings: `files.store.s3`. `NoFileSource` (refuses every call); `FakeFileSource` and the `file_source_conformance!` macro in `testkit`, which `S3FileSource` runs against a stub S3 (`tests/file_source_s3.rs`). `CachedFileSource` (`file_cache`) keeps the bytes per replica, by account and id: 128 MiB, 10 minutes, successes only. `files::resolve_input_file` and `input_files::Files` use the port ([a person's files](#a-persons-files); ADR-AG-0009) |
+
+### A person's files
+
+A client uploads each file once, under the person's account, and a call names it by id: `{"type": "input_file", "file_id": ...}` or `{"type": "input_image", "file_id": ...}` (ADR-AG-0009, amended). It is **off unless configured**: a provider with no `files` setting is not touched. Details, settings and refusal codes: [a person's files](../../docs/files.md).
+
+| Setting | What it does |
+|---|---|
+| `files.store.s3` | The bucket the files are in. Absent: a file by id is refused (`input_file_unsupported`); an inline file or image still works |
+| `providers[].files` | `native` (the Responses wire passes the file on with its bytes), `extract` (the gateway sends its text, marked as data) or `refuse`. Absent: the provider's calls are not touched |
+| `providers[].imageFormats` | The image formats the provider takes (`png`, `jpeg`, `gif`, `webp`); any other is converted to PNG. Absent: what its upstream wire is known to take. Only with `files` |
 
 ### The PDF reader's child
 
 `PdfInChild` runs `adam-gateway document-text <max text bytes>` (a subcommand handled before any configuration, telemetry or
-runtime): the PDF on standard input, its text on standard output. A hostile file can then kill only the child. Nothing in the
-request path calls it yet (ADR-AG-0009).
+runtime): the PDF on standard input, its text on standard output. A hostile file can then kill only the child. The text path of a provider's `files: extract` calls it (ADR-AG-0009).
 
 | Limit | Value |
 |---|---|
@@ -252,6 +261,7 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 `tests/websocket.rs` (a stub upstream over WebSocket: the same SSE answer, compact stream and usage facts as the SSE adapter, a provider error event, a refused upgrade, `websocket_then_sse`, a close in the middle; and `measure_memory_and_first_token_per_stream`, ignored, run by hand),
 `tests/chat_completions.rs` (a Chat Completions stub: the same compact stream and usage facts as the Responses adapter, the Responses SSE and object, reasoning, tool calls in pieces, the request translation per flavour, refusals, cut and error streams, an OpenRouter-shaped stream),
 `tests/provider_adapters.rs` (one stub per named Chat Completions provider, answering from `tests/fixtures/chat/<provider>/` in reads of 7 bytes: each provider's names for the limit, the effort and the usage option, the bearer key and no caller headers, text, reasoning, usage and tool calls read the same, each error body reshaped as OpenAI's with its status, OpenRouter's error after the `200`),
+`tests/file_source_s3.rs` (a stub S3: the `FileSource` conformance suite, another account's id answers `NotFound` under its own prefix, gzip left as stored, the 10 MiB cap, a forged object), `tests/files_wiring.rs` (a person's files toward the provider: `native`, `extract`, `refuse`, an image by id and a GIF converted, the newest turn first and the rest named, the budget, the cache across a chain, each refusal code, input token counts),
 `tests/anthropic.rs` (an Anthropic stub: summed input counts, thinking, tool calls in pieces, the Responses SSE and object, the headers and the required `max_tokens`, the error reshaped, cut and error streams),
 `tests/messages.rs` (the Anthropic Messages front door: a whole answer, the stream's event order, a tool-use round trip through an Anthropic provider, the budget refusals, Anthropic's error shape, a failure mid-answer, stop sequences, the model list),
 `tests/chat_front_door.rs` (the legacy Chat Completions front door: translation, both answer forms, tool calls, reasoning, the usage chunk, refusals, the legacy headers, identity and balance),

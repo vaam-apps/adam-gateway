@@ -239,6 +239,14 @@ providers:
     baseUrl: https://api.deepinfra.com/v1/openai
     wires: [responses]
     apiKey: { file: /secrets/provider-deepinfra/apiKey }
+    # What this provider does with a person's files (ADR-AG-0009). Absent: the gateway touches no file or image of a call to it.
+    #   native   the provider reads the file: it gets the bytes as a base64 `data:` URL in an `input_file` (`upstreamWire: responses` only)
+    #   extract  the gateway sends the file's text, marked as data, as an `input_text`; this works on every wire
+    #   refuse   an `input_file` is refused; an image by `file_id` is still read
+    # A file by `file_id` needs `files.store` above; an image in a format the provider does not take is converted to PNG.
+    # files: extract
+    # The formats it takes, when the wire's default is wrong (`png`, `jpeg`, `gif`, `webp`). Only with `files`.
+    # imageFormats: [png, jpeg, webp]
     # How the gateway reaches the provider (ADR-0058, amended 2026-12-02): `sse` (default), `websocket` (the
     # Responses WebSocket mode; a refused upgrade fails the call) or `websocket_then_sse` (SSE only when the
     # upgrade is refused). Only OpenAI's own Responses API is verified to have the mode; DeepInfra's is *unverified*.

@@ -74,6 +74,9 @@ pub struct Gateway {
     pub telemetry: Telemetry,
     /// The limits of the Responses WebSocket mode (`responses.websocket`, ADR-AG-0002).
     pub websocket: crate::responses_ws::WebsocketSettings,
+    /// What a person's files and images become toward each provider (`providers[].files`, ADR-AG-0009). `None` when no provider
+    /// sets `files`: no call is touched.
+    pub files: Option<Arc<crate::input_files::Files>>,
 }
 
 /// Where each provider-compatible surface is served, under the service's base path. Every surface
@@ -619,6 +622,15 @@ pub(crate) async fn dispatch(
     let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
     ))?;
+    // The files of the call, resolved toward this provider (ADR-AG-0009): after the response store kept the ids, before the body
+    // is rendered. The share of the replica's budget they take is held until the request has been sent.
+    let files_held = match &gateway.files {
+        Some(files) => files
+            .resolve(&entry.provider, &caller, object)
+            .await
+            .map_err(GatewayError::File)?,
+        None => crate::input_files::Held::default(),
+    };
     // The provider knows the model by its own name.
     object.insert(
         "model".to_owned(),
@@ -652,6 +664,7 @@ pub(crate) async fn dispatch(
             },
         )
         .await?;
+    drop(files_held);
     obs.transport(upstream.transport);
     if upstream.transport != provider.target().transport {
         gateway.telemetry.upstream_fallback();

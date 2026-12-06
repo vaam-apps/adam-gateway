@@ -933,6 +933,8 @@ pub struct Options {
     pub websocket: adam_gateway::responses_ws::WebsocketSettings,
     /// How the replica runs background responses (`responses.background`).
     pub background: adam_gateway::background::BackgroundSettings,
+    /// What a person's files become toward each provider (`providers[].files`), as `main` builds it.
+    pub files: Option<Arc<adam_gateway::input_files::Files>>,
 }
 
 impl Default for Options {
@@ -961,6 +963,7 @@ impl Default for Options {
             supports: Vec::new(),
             websocket: adam_gateway::responses_ws::WebsocketSettings::default(),
             background: adam_gateway::background::BackgroundSettings::default(),
+            files: None,
         }
     }
 }
@@ -1089,6 +1092,7 @@ pub async fn start(options: Options) -> Harness {
             .unwrap_or_else(|| usage.clone() as Arc<dyn UsageSink>),
         telemetry,
         websocket: options.websocket,
+        files: options.files,
         background: adam_gateway::background::Background::new(options.background),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

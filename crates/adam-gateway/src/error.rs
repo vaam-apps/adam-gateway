@@ -54,6 +54,10 @@ pub enum GatewayError {
         /// The cap.
         max: u64,
     },
+    /// A file or image of the call is refused, or could not be read (ADR-AG-0009). The refusal names the limit it passed, never
+    /// a name, bytes or text.
+    #[error("input file refused: {}", .0.code())]
+    File(crate::files::FileRefusal),
     /// The provider did not answer.
     #[error("upstream: {0}")]
     Upstream(#[from] ProviderError),
@@ -141,6 +145,15 @@ impl GatewayError {
                 None,
                 format!("The request is not valid: {why}."),
             ),
+            Self::File(refusal) => {
+                let status = StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::BAD_REQUEST);
+                let kind = if status == StatusCode::SERVICE_UNAVAILABLE {
+                    "service_unavailable"
+                } else {
+                    "invalid_request_error"
+                };
+                (status, kind, refusal.code(), Some("input"), refusal.message())
+            }
             Self::ModelNotFound(model) => (
                 StatusCode::NOT_FOUND,
                 "invalid_request_error",
@@ -385,6 +398,10 @@ impl GatewayError {
             }
             // A slot is free when a call ends, which nobody can foretell: a second is a polite first wait.
             Self::TooManyInFlight { .. } => Some(HeaderValue::from_static("1")),
+            // A busy reader or a busy budget frees up when a call ends.
+            Self::File(crate::files::FileRefusal::Busy | crate::files::FileRefusal::BudgetBusy) => {
+                Some(HeaderValue::from_static("1"))
+            }
             _ => None,
         }
     }

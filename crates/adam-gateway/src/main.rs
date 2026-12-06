@@ -79,6 +79,47 @@ fn named_chat(
     })
 }
 
+/// What a person's files become toward each provider (ADR-AG-0009): off, with no `files` on any provider. The store behind
+/// `file_id` is `files.store`; without it, a file by id is refused and an inline file or image still works.
+fn files(config: &Config) -> Result<Option<Arc<adam_gateway::input_files::Files>>> {
+    let providers: HashMap<String, _> = config
+        .providers
+        .iter()
+        .filter_map(|p| p.files.map(|files| (p.id.clone(), files)))
+        .collect();
+    if providers.is_empty() {
+        if config.files.is_some() {
+            tracing::warn!("files.store is set but no provider sets `files`, so no file is read");
+        }
+        return Ok(None);
+    }
+    let source: Option<Arc<dyn adam_gateway::file_source::FileSource>> = match &config.files {
+        Some(settings) => {
+            let client = adam_gateway::s3::S3Client::new(settings.s3.clone())
+                .map_err(|_| anyhow!("the HTTP client of the files store could not be built"))?;
+            Some(Arc::new(adam_gateway::file_cache::CachedFileSource::new(
+                adam_gateway::file_source_s3::S3FileSource::new(client, &settings.prefix),
+            )))
+        }
+        None => None,
+    };
+    let pdf = adam_gateway::document_pdf::PdfInChild::own_binary()
+        .map_err(|_| anyhow!("the gateway's own binary could not be named for the PDF reader"))?;
+    tracing::info!(
+        "the files of a call are resolved toward the providers that set `files`; a file by id is {}",
+        if source.is_some() {
+            "read from files.store"
+        } else {
+            "refused: no files.store"
+        }
+    );
+    Ok(Some(Arc::new(adam_gateway::input_files::Files::new(
+        providers,
+        source,
+        Arc::new(adam_gateway::input_files::StandardReader::new(pdf)),
+    ))))
+}
+
 async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let mut providers: HashMap<String, Arc<dyn ModelProvider>> = HashMap::new();
     for provider in &config.providers {
@@ -342,6 +383,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         .responses
         .as_ref()
         .map(|settings| response_store(settings, store_redis.clone()));
+    let files = files(&config)?;
     let gateway = Arc::new(Gateway {
         catalogue: Arc::new(
             ConfigCatalogue::new(config.models.clone()).with_upstreams(config.upstreams.clone()),
@@ -357,6 +399,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         telemetry,
         websocket: config.websocket,
         background: adam_gateway::background::Background::new(config.background),
+        files,
     });
     let stopping = Arc::clone(&gateway);
     let catalog = config.catalog.clone();

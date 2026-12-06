@@ -22,7 +22,7 @@ use sha2::{Digest as _, Sha256};
 use crate::document::{
     DocumentError, DocumentKind, DocumentLimits, DocumentText, DocumentTextOut, MAX_TEXT_BYTES,
 };
-use crate::file_source::{FileSource, FileSourceError};
+use crate::file_source::{FileSource, FileSourceError, StoredFile};
 use crate::identity::Caller;
 
 /// The most one file may be, decoded: 10 MiB (the owner's limit, ADR-AG-0009, decision 1).
@@ -49,6 +49,8 @@ pub enum Unsupported {
     NotBase64DataUrl,
     /// No reader is wired for this kind of file.
     NoReader,
+    /// The provider's `files` setting is `refuse`: this route reads no file.
+    Refused,
 }
 
 /// Why a file's type is refused.
@@ -62,6 +64,8 @@ pub enum TypeProblem {
     Image,
     /// The bytes are not text and not a PDF.
     Binary,
+    /// An `input_image` whose bytes are not a PNG, JPEG, GIF or WebP image.
+    NotImage,
 }
 
 /// Why an `input_file` is refused. Closed: a new reason must fail to compile where it is matched.
@@ -81,6 +85,12 @@ pub enum FileRefusal {
     TextTooLong,
     /// `document_text_busy`: too many files are being read (503, retryable).
     Busy,
+    /// `input_file_store_unavailable` (503): the files store did not answer.
+    StoreUnavailable,
+    /// `file_budget_busy` (503, retryable): this replica holds too many resolved bytes for a call to get its share in time.
+    BudgetBusy,
+    /// `input_file_too_large`: an image to convert has too many pixels.
+    TooManyPixels,
 }
 
 impl FileRefusal {
@@ -94,13 +104,16 @@ impl FileRefusal {
             FileRefusal::Unreadable => "input_file_unreadable",
             FileRefusal::TextTooLong => "input_file_text_too_long",
             FileRefusal::Busy => "document_text_busy",
+            FileRefusal::StoreUnavailable => "input_file_store_unavailable",
+            FileRefusal::BudgetBusy => "file_budget_busy",
+            FileRefusal::TooManyPixels => "input_file_too_large",
         }
     }
 
-    /// The HTTP status: 400, except [`FileRefusal::Busy`], which is 503.
+    /// The HTTP status: 400, except the busy and unavailable refusals, which are 503, and a missing file, which is 404.
     pub const fn status(self) -> u16 {
         match self {
-            FileRefusal::Busy => 503,
+            FileRefusal::Busy | FileRefusal::StoreUnavailable | FileRefusal::BudgetBusy => 503,
             FileRefusal::NotFound => 404,
             _ => 400,
         }
@@ -110,7 +123,7 @@ impl FileRefusal {
     pub fn message(self) -> String {
         match self {
             FileRefusal::Unsupported(Unsupported::FileId) => {
-                "input_file: a file_id cannot be read here; send the file as a base64 data: URL in file_data".into()
+                "input_file: this gateway reads no file ids; send the file as a base64 data: URL in file_data".into()
             }
             FileRefusal::Unsupported(Unsupported::IdAndData) => {
                 "input_file: give a file_id or file_data, not both".into()
@@ -124,6 +137,9 @@ impl FileRefusal {
             }
             FileRefusal::Unsupported(Unsupported::NotBase64DataUrl) => {
                 "input_file: file_data must be a base64 data: URL, like data:application/pdf;base64,...".into()
+            }
+            FileRefusal::Unsupported(Unsupported::Refused) => {
+                "input_file: this model's route reads no files".into()
             }
             FileRefusal::Unsupported(Unsupported::NoReader) => {
                 "input_file: this kind of file is not read here".into()
@@ -141,6 +157,9 @@ impl FileRefusal {
             FileRefusal::TypeNotAllowed(TypeProblem::Image) => {
                 "input_file: an image is not a file; send it as input_image".into()
             }
+            FileRefusal::TypeNotAllowed(TypeProblem::NotImage) => {
+                "input_image: the file is not a PNG, JPEG, GIF or WebP image".into()
+            }
             FileRefusal::TypeNotAllowed(TypeProblem::Binary) => {
                 "input_file: the file is neither a PDF nor UTF-8 text".into()
             }
@@ -150,6 +169,16 @@ impl FileRefusal {
                 MAX_TEXT_BYTES / 1024
             ),
             FileRefusal::Busy => "input_file: too many files are being read; try again".into(),
+            FileRefusal::StoreUnavailable => {
+                "input_file: the files store did not answer; try again".into()
+            }
+            FileRefusal::BudgetBusy => {
+                "input_file: too many files are being read at once; try again".into()
+            }
+            FileRefusal::TooManyPixels => format!(
+                "input_image: the image is over the limit of {} million pixels",
+                crate::image_convert::MAX_PIXELS / (1024 * 1024)
+            ),
         }
     }
 }
@@ -160,8 +189,8 @@ impl From<FileSourceError> for FileRefusal {
             FileSourceError::NotFound => FileRefusal::NotFound,
             FileSourceError::TooLarge => FileRefusal::TooLarge,
             FileSourceError::Corrupt => FileRefusal::Unreadable,
-            // No store, or a store that failed: the file cannot be read, and nothing says why.
-            FileSourceError::Unavailable => FileRefusal::Unsupported(Unsupported::FileId),
+            FileSourceError::Unavailable => FileRefusal::StoreUnavailable,
+            FileSourceError::NotWired => FileRefusal::Unsupported(Unsupported::FileId),
         }
     }
 }
@@ -287,7 +316,7 @@ pub fn safe_name(name: Option<&str>) -> String {
 /// The bytes of a file, whichever way they came: the type is read from them, the size is checked, the fence is made.
 fn check_bytes(
     declared: &str,
-    bytes: Vec<u8>,
+    bytes: Bytes,
     name: Option<&str>,
 ) -> Result<CheckedFile, FileRefusal> {
     if bytes.len() > MAX_FILE_BYTES {
@@ -298,7 +327,7 @@ fn check_bytes(
     let fence = hex::encode(&digest[..8]);
     Ok(CheckedFile {
         kind,
-        bytes: Bytes::from(bytes),
+        bytes,
         fence,
         name: safe_name(name),
     })
@@ -314,11 +343,11 @@ fn plain_media_type(recorded: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn present(part: &Value, key: &str) -> bool {
+pub(crate) fn present(part: &Value, key: &str) -> bool {
     part.get(key).is_some_and(|value| !value.is_null())
 }
 
-fn filename(part: &Value) -> Option<&str> {
+pub(crate) fn filename(part: &Value) -> Option<&str> {
     part.get("filename").and_then(Value::as_str)
 }
 
@@ -345,7 +374,7 @@ pub fn check_input_file(part: &Value) -> Result<CheckedFile, FileRefusal> {
     let bytes = STANDARD
         .decode(payload)
         .map_err(|_| FileRefusal::Unreadable)?;
-    check_bytes(&declared, bytes, filename(part))
+    check_bytes(&declared, Bytes::from(bytes), filename(part))
 }
 
 /// Check one `input_file` part, by reference or inline. A `file_id` is fetched through `source` for `caller`'s account
@@ -372,11 +401,32 @@ pub async fn resolve_input_file(
         .filter(|id| crate::identity::usable(id))
         .ok_or(FileRefusal::NotFound)?;
     let stored = source.fetch(caller, id, MAX_FILE_BYTES).await?;
-    let name = filename(part).or(stored.name.as_deref());
+    check_stored_file(&stored, filename(part))
+}
+
+/// A stored file, checked like inline bytes. The recorded media type is a claim and the bytes decide; a store that records
+/// none, or only `application/octet-stream`, is read from the bytes: a PDF is a PDF and other text is plain text.
+pub fn check_stored_file(
+    stored: &StoredFile,
+    name: Option<&str>,
+) -> Result<CheckedFile, FileRefusal> {
+    let recorded = plain_media_type(&stored.media_type);
+    let declared = if matches!(
+        recorded.as_str(),
+        "" | "application/octet-stream" | "binary/octet-stream"
+    ) {
+        match sniff(&stored.bytes) {
+            Sniffed::Pdf => "application/pdf".to_owned(),
+            Sniffed::Text => "text/plain".to_owned(),
+            Sniffed::Image | Sniffed::Binary => recorded,
+        }
+    } else {
+        recorded
+    };
     check_bytes(
-        &plain_media_type(&stored.media_type),
-        stored.bytes.to_vec(),
-        name,
+        &declared,
+        stored.bytes.clone(),
+        name.or(stored.name.as_deref()),
     )
 }
 
