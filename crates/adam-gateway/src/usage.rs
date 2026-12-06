@@ -36,8 +36,8 @@ pub struct UsageEvent {
     /// only the log's own timestamp, which is taken later and is not the debit's.
     pub occurred_at: DateTime<Utc>,
     /// The front door the caller used: `responses` (`/v1/responses`), `messages` (`/anthropic/v1/messages`),
-    /// `chat_completions_legacy` (the legacy `/openai/v1/chat/completions`) or `transcription`
-    /// (`/openai/v1/audio/transcriptions`). The provider call behind each text door is the same, so it changes no count.
+    /// `chat_completions_legacy` (the legacy `/openai/v1/chat/completions`), `transcription`
+    /// (`/openai/v1/audio/transcriptions`) or `speech` (`/openai/v1/audio/speech`). The provider call behind each text door is the same, so it changes no count.
     pub operation: &'static str,
     /// The provider that served it (`providers[].id`).
     pub provider: String,
@@ -85,6 +85,16 @@ pub struct UsageEvent {
     /// Milliseconds from the start of a session to its first `partial`, when it sent one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_partial_ms: Option<u64>,
+    /// A speech call's input length in Unicode scalar values (`input.chars().count()`), which is the quantity of the
+    /// `tts.characters` meter. Present on the record of a text-to-speech call only. No text is in the record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_chars: Option<u64>,
+    /// The bytes of audio a speech call returned. A count; no audio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_bytes: Option<u64>,
+    /// The voice of a speech call, an identifier (`[A-Za-z0-9_.-]`, at most 64) that the door has checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
 }
 
 impl UsageEvent {
@@ -263,6 +273,15 @@ impl UsageSink for OtelLogSink {
         if let Some(first) = event.first_partial_ms {
             attributes.push(("first_partial_ms".into(), int(first)));
         }
+        if let Some(chars) = event.input_chars {
+            attributes.push(("input_chars".into(), int(chars)));
+        }
+        if let Some(bytes) = event.audio_bytes {
+            attributes.push(("audio_bytes".into(), int(bytes)));
+        }
+        if let Some(voice) = event.voice {
+            attributes.push(("voice".into(), voice.into()));
+        }
         if let Some(azp) = event.azp {
             attributes.push(("azp".into(), azp.into()));
         }
@@ -312,6 +331,9 @@ mod tests {
             upstream_audio_ms: None,
             segments: None,
             first_partial_ms: None,
+            input_chars: None,
+            audio_bytes: None,
+            voice: None,
         }
     }
 

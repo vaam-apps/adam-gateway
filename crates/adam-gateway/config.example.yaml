@@ -234,7 +234,13 @@ files:
       accessKeyId: { file: /secrets/files-s3/accessKeyId }
       secretAccessKey: { file: /secrets/files-s3/secretAccessKey }
 
-# Speech to text (`POST /openai/v1/audio/transcriptions`, docs/speech.md). The door is on when the catalogue has a model of
+# Speech (docs/speech.md). Text to speech, `POST /openai/v1/audio/speech`, is on when the catalogue has a model of `kind: speech`;
+# its limits are `speech.synthesis`, the defaults below. `maxInputChars` is the longest `input`, counted in Unicode scalar values
+# (4096, the limit of OpenAI's own speech API; at most 100000) and is the quantity billed. `maxAudioBytes` is the most audio one
+# answer may carry (32 MiB; at most 256 MiB) and `timeoutSeconds` the longest a call may take, request to last byte (120, at most
+# 900). An upstream that goes over either is cut off and the call is not billed.
+#
+# Speech to text (`POST /openai/v1/audio/transcriptions`). The door is on when the catalogue has a model of
 # `kind: transcription`. The limits below are the defaults. `maxSeconds` is the longest audio one request may carry (at most
 # 7200); the gateway measures it from the WAV header and refuses a longer one with a 413 before the balance check and the upstream.
 # `maxBodyBytes` is the largest request body (25 MiB, the limit of OpenAI's own file API; at most 256 MiB).
@@ -242,6 +248,10 @@ speech:
   transcription:
     maxSeconds: 120
     maxBodyBytes: 26214400
+  synthesis:
+    maxInputChars: 4096
+    maxAudioBytes: 33554432
+    timeoutSeconds: 120
   # The live dictation session (`GET /speech/v1/stream`, docs/speech.md). Every key is optional; these are the defaults.
   # A session ends after `maxSessionSeconds` of audio, and its socket closes after `idleSeconds` with no audio. A segment closes
   # after `silenceMs` of quiet (a 20 ms window whose RMS is under `silenceRms`, on the 16-bit scale) or at `maxSegmentMs`; the
@@ -414,6 +424,16 @@ providers:
     wires: [transcriptions]
     upstreamWire: whisper_cpp
     readTimeoutSecs: 300
+  # Text to speech: `wires: [speech]` and `upstreamWire: openai_speech`, which is `POST {baseUrl}/audio/speech`, JSON in, audio
+  # out, as OpenAI, DeepInfra (`https://api.deepinfra.com/v1/openai`) and several self-hosted servers speak it. A speech provider
+  # speaks nothing else. The host below is a placeholder; `readTimeoutSecs` bounds the wait for each piece of audio.
+  # What the adapter relies on, verified or not, is in `src/provider_openai_speech.rs`.
+  - id: tts-hosted
+    baseUrl: https://tts.example.invalid/v1
+    wires: [speech]
+    upstreamWire: openai_speech
+    apiKey: { file: /secrets/provider-tts/apiKey }
+    readTimeoutSecs: 120
 
 # `displayPricing` is what `/v1/models` lists: the price a deployment charges, in integer nano-USD per million tokens
 # (USD 1 per million is 1000000000). Nothing in the gateway computes with it: the collector's price table does the
@@ -510,3 +530,15 @@ models:
     kind: transcription
     provider: speech-local
     providerModel: example-whisper
+  # Text-to-speech models: `kind: speech`, one `provider` and `providerModel` (no `upstreams`). `contextLength`,
+  # `maxCompletionTokens` and `displayPricing` may be left out; the modalities default to `[text]` in and `[audio]` out. The call
+  # is billed per input character (meter `tts.characters`, dimension `model`), whose price is the price book's, as for tokens.
+  # `voices` lists the voices a caller may name (identifiers; leave it out to pass any); `defaultVoice` is the voice of a call
+  # that names none (leave it out and no voice is sent upstream).
+  - id: example-speech-model
+    name: Example Speech Model
+    kind: speech
+    provider: tts-hosted
+    providerModel: example-tts
+    voices: [example-voice-a, example-voice-b]
+    defaultVoice: example-voice-a

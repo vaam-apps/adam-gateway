@@ -64,6 +64,8 @@ pub enum ModelKind {
     Text,
     /// A speech-to-text model: `POST {openai}/audio/transcriptions`, served by a `Transcriber`, never by a `ModelProvider`.
     Transcription,
+    /// A text-to-speech model: `POST {openai}/audio/speech`, served by a `Synthesizer`, never by a `ModelProvider`.
+    Speech,
 }
 
 /// What a model's reasoning looks like to a caller: OpenRouter's `reasoning` object, field for field
@@ -95,6 +97,10 @@ pub struct RequestLimits {
 pub struct ModelExtras {
     /// What the model does. Not listed in the model list; its modalities tell a caller.
     pub kind: ModelKind,
+    /// The voices a speech model offers (`models[].voices`). Empty: the gateway does not check the caller's `voice`.
+    pub voices: Vec<String>,
+    /// The voice a speech call without `voice` uses (`models[].defaultVoice`). Without one, no voice is sent upstream.
+    pub default_voice: Option<String>,
     /// `description` (an empty string when the file names none: OpenRouter's is always a string).
     pub description: String,
     /// `canonical_slug` (the id when the file names none).

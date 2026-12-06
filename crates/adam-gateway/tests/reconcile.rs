@@ -769,6 +769,9 @@ async fn the_batch_rebuilt_from_a_live_record_is_the_one_the_live_debit_sent() {
             upstream_audio_ms: None,
             segments: None,
             first_partial_ms: None,
+            input_chars: None,
+            audio_bytes: None,
+            voice: None,
         })
         .await
         .unwrap();

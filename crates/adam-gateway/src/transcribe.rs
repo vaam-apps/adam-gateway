@@ -165,6 +165,38 @@ pub struct Reply {
 /// The most bytes of an upstream's answer the gateway reads: a transcript is text, and nothing here is near it.
 const MAX_REPLY: usize = 16 << 20;
 
+/// An upstream's answer whose body has not been read: the status, the content type and the response itself, so a caller can
+/// forward the body as it arrives.
+pub struct OpenReply {
+    /// The status.
+    pub status: u16,
+    /// The `content-type`.
+    pub content_type: Option<String>,
+    /// The response, body unread.
+    pub response: reqwest::Response,
+}
+
+/// The most bytes of an upstream's error answer the gateway reads.
+const MAX_ERROR_BODY: usize = 1 << 20;
+
+impl OpenReply {
+    /// The body of an error answer, at most [`MAX_ERROR_BODY`] bytes of it.
+    ///
+    /// # Errors
+    /// A [`ProviderError`] when the body breaks off.
+    pub async fn error_body(mut self) -> Result<Bytes, ProviderError> {
+        let mut body = Vec::new();
+        while let Some(chunk) = self.response.chunk().await.map_err(classify)? {
+            body.extend_from_slice(&chunk);
+            if body.len() >= MAX_ERROR_BODY {
+                body.truncate(MAX_ERROR_BODY);
+                break;
+            }
+        }
+        Ok(Bytes::from(body))
+    }
+}
+
 impl Upstream {
     /// An upstream at `base_url`. `read_timeout` bounds the wait for the answer.
     ///
@@ -217,6 +249,42 @@ impl Upstream {
         &self.target
     }
 
+    /// `POST {baseUrl}{path}` with a JSON body, the key as a bearer token. The answer's headers are read and its body is not:
+    /// text to speech forwards the audio as it arrives.
+    ///
+    /// # Errors
+    /// A [`ProviderError`] when no answer came.
+    pub async fn post_json_open(
+        &self,
+        path: &str,
+        body: Bytes,
+        headers: Vec<(HeaderName, HeaderValue)>,
+    ) -> Result<OpenReply, ProviderError> {
+        let mut call = self
+            .client
+            .post(format!("{}{path}", self.base_url))
+            .header(axum::http::header::CONTENT_TYPE, "application/json");
+        for (name, value) in headers {
+            call = call.header(name, value);
+        }
+        if let Some(key) = &self.key {
+            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(|_| ProviderError::Unreachable)?;
+            value.set_sensitive(true);
+            call = call.header(axum::http::header::AUTHORIZATION, value);
+        }
+        let response = call.body(body).send().await.map_err(classify)?;
+        Ok(OpenReply {
+            status: response.status().as_u16(),
+            content_type: response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+            response,
+        })
+    }
+
     /// `POST {baseUrl}{path}` with a multipart body, the key as a bearer token.
     ///
     /// # Errors
@@ -264,14 +332,20 @@ impl Upstream {
 /// validation `{"detail": [...]}`, whisper.cpp's `{"error": "..."}`), through the same readers the text adapters use.
 #[must_use]
 pub fn refusal(status: u16, body: &[u8]) -> TranscribeError {
+    TranscribeError::Refused {
+        status,
+        body: refusal_body(status, body),
+    }
+}
+
+/// The body of [`refusal`]: an upstream's error answer as OpenAI's error object. The speech adapters use it too.
+#[must_use]
+pub fn refusal_body(status: u16, body: &[u8]) -> Bytes {
     let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let error = crate::chat::nested_error(status, &parsed)
         .or_else(|| crate::chat::detail_error(status, &parsed))
         .unwrap_or_else(|| crate::chat::unreadable_error(status));
-    TranscribeError::Refused {
-        status,
-        body: Bytes::from(error.to_string()),
-    }
+    Bytes::from(error.to_string())
 }
 
 /// The text of an upstream's answer, with the blanks at its ends cut (whisper.cpp starts a transcript with a space).

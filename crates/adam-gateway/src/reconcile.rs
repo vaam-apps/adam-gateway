@@ -292,6 +292,8 @@ pub struct UsageRecord {
     pub cache_write_tokens: u64,
     /// The seconds a transcription is billed: the record's `billed_seconds` attribute, 0 when it has none.
     pub billed_seconds: u64,
+    /// The characters a speech call is billed: the record's `input_chars` attribute, 0 when it has none.
+    pub input_chars: u64,
     /// Whether the record is a live dictation session's (it has `upstream_audio_ms`): its seconds are debited in blocks.
     pub streamed: bool,
     /// The debit's `occurredAt`: the record's `occurred_at` attribute.
@@ -313,6 +315,7 @@ impl UsageRecord {
             cached_tokens: self.cached_tokens,
             cache_write_tokens: self.cache_write_tokens,
             billed_seconds: self.billed_seconds,
+            input_chars: self.input_chars,
             streamed: self.streamed,
         }
     }
@@ -398,6 +401,7 @@ fn usage_record(record: &Value) -> Option<UsageRecord> {
         cached_tokens: number(record, "cached_tokens").unwrap_or(0),
         cache_write_tokens: number(record, "cache_write_tokens").unwrap_or(0),
         billed_seconds: number(record, "billed_seconds").unwrap_or(0),
+        input_chars: number(record, "input_chars").unwrap_or(0),
         streamed: number(record, "upstream_audio_ms").is_some(),
         occurred_at,
         time_from_log,
@@ -794,6 +798,9 @@ mod tests {
             upstream_audio_ms: None,
             segments: None,
             first_partial_ms: None,
+            input_chars: None,
+            audio_bytes: None,
+            voice: None,
         }
     }
 
@@ -814,6 +821,9 @@ mod tests {
         }
         if let Some(seconds) = event.billed_seconds {
             attributes.push(i("billed_seconds", seconds));
+        }
+        if let Some(chars) = event.input_chars {
+            attributes.push(i("input_chars", chars));
         }
         if let Some(upstream) = event.upstream_audio_ms {
             attributes.push(i("upstream_audio_ms", upstream));
@@ -1069,6 +1079,44 @@ mod tests {
                     "e1:seconds".to_owned(),
                     "audio.seconds".to_owned(),
                     3,
+                    vec![("model".to_owned(), "m".to_owned())]
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn a_speech_record_builds_the_same_characters_batch_as_the_live_debit() {
+        // Non-ASCII on purpose: the quantity is Unicode scalar values, not bytes and not UTF-16 units.
+        let input = "Héllo wörld, 你好 🎉";
+        let chars = input.chars().count() as u64;
+        assert_ne!(chars as usize, input.len());
+        let call = UsageEvent {
+            operation: "speech",
+            input_chars: Some(chars),
+            audio_bytes: Some(48_000),
+            voice: Some("alloy".into()),
+            ..event(0, 0, 0, 0)
+        };
+        let reads = read_records(otlp(&call, true).to_string().as_bytes()).unwrap();
+        let Read::Usage(record) = &reads[0] else {
+            panic!("a usage record")
+        };
+        assert_eq!(record.input_chars, chars);
+        for meter in [false, true] {
+            let live = Batch::with_cache_write_meter(&call, call.occurred_at, meter).unwrap();
+            assert_eq!(record.batch(meter), Some(live.clone()));
+            let sent: Vec<_> = live
+                .usage()
+                .into_iter()
+                .map(|e| (e.event_id, e.meter, e.quantity, e.dimensions))
+                .collect();
+            assert_eq!(
+                sent,
+                [(
+                    "e1:characters".to_owned(),
+                    "tts.characters".to_owned(),
+                    chars as i64,
                     vec![("model".to_owned(), "m".to_owned())]
                 )]
             );

@@ -67,13 +67,28 @@ pub enum UpstreamWire {
     /// Speech to text on whisper.cpp's own server: `POST {baseUrl}/inference`, multipart (`provider_whispercpp.rs`). Only
     /// with `wires: [transcriptions]`.
     WhisperCpp,
+    /// Text to speech through the API that OpenAI, DeepInfra and several self-hosted servers speak:
+    /// `POST {baseUrl}/audio/speech`, JSON in, audio out (`provider_openai_speech.rs`). Only with `wires: [speech]`.
+    OpenaiSpeech,
 }
 
 impl UpstreamWire {
     /// Whether this is a speech-to-text wire, served by a `Transcriber` and not by a `ModelProvider`.
     #[must_use]
-    pub fn is_speech(self) -> bool {
+    pub fn is_transcription(self) -> bool {
         matches!(self, Self::OpenaiTranscriptions | Self::WhisperCpp)
+    }
+
+    /// Whether this is a text-to-speech wire, served by a `Synthesizer` and not by a `ModelProvider`.
+    #[must_use]
+    pub fn is_synthesis(self) -> bool {
+        matches!(self, Self::OpenaiSpeech)
+    }
+
+    /// Whether this is a speech wire of either direction: no text model is served by it.
+    #[must_use]
+    pub fn is_speech(self) -> bool {
+        self.is_transcription() || self.is_synthesis()
     }
 }
 

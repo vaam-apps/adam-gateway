@@ -1,10 +1,11 @@
-# Speech to text
+# Speech
 
-Reference for `POST /openai/v1/audio/transcriptions` and the configuration behind it. The gateway proxies speech to whatever
-upstream its configuration names. It never knows where a model runs: a hosted API and a whisper.cpp server on the operator's own
-machines are each one `baseUrl` and one adapter.
+Reference for `POST /openai/v1/audio/transcriptions`, `POST /openai/v1/audio/speech` and the configuration behind them. The
+gateway proxies speech to whatever upstream its configuration names. It never knows where a model runs: a hosted API and a
+server on the operator's own machines are each one `baseUrl` and one adapter.
 
-Two doors serve it: transcription of an uploaded file, and [the live session](#the-live-session), a dictation over a WebSocket. Text to speech comes later, on the same port.
+Three doors serve it: transcription of an uploaded file, [the live session](#the-live-session), a dictation over a WebSocket, and
+[text to speech](#text-to-speech). Everything up to the live session is speech to text.
 
 ## The request
 
@@ -116,7 +117,11 @@ models:
 | `openai_transcriptions` | `POST {baseUrl}/audio/transcriptions` | `file`, `model`, `language` when given, `response_format` (`verbose_json` only when the caller asked for it, else `json`) |
 | `whisper_cpp` | `POST {baseUrl}/inference` | `file`, `response_format`, and `language`, or `detect_language=true` without a hint |
 
-OpenAI, DeepInfra, Groq and whisper.cpp's OpenAI-compatible server speak the first. A whisper.cpp server serves the one model it
+OpenAI, DeepInfra, Groq and whisper.cpp's OpenAI-compatible server speak the first. For DeepInfra, `baseUrl` is
+`https://api.deepinfra.com/v1/openai`: its docs name `/v1/openai/audio/transcriptions` with the same `file`, `model`, `language`
+and `response_format` fields, so the adapter needs no change. Not verified, for want of a key: that each of
+`openai/whisper-large-v3-turbo`, `Qwen/Qwen3-ASR-1.7B` and `mistralai/Voxtral-Mini-3B-2507` is served on that path, and which of
+them makes `verbose_json`. A whisper.cpp server serves the one model it
 was started with, so its `providerModel` only names it in the gateway's records. Each adapter's module documentation says what it
 relies on, and marks what is *verified* (with the date and the source) and what is *unverified*.
 
@@ -201,3 +206,116 @@ The gateway decodes Opus to PCM itself (`opus-decoder`, pure Rust, so the static
 
 No audio or text is written to disk or to a log. The log line at the end of a session carries `segments`, `billed_seconds` and the
 reason it ended.
+
+## Text to speech
+
+`POST {openai}/audio/speech` (default `/openai/v1/audio/speech`) is OpenAI's speech API: JSON in, audio bytes out. Like the other
+doors it has no authentication of its own: the caller is the identity the edge stamps. It is on when the catalogue has a model
+of `kind: speech`.
+
+### The request
+
+| Field | Required | Value |
+|---|---|---|
+| `model` | yes | A catalogue model with `kind: speech` |
+| `input` | yes | The text. At most `speech.synthesis.maxInputChars` characters |
+| `voice` | no | A voice name: letters, digits, `_`, `.` and `-`, at most 64. Else the model's `defaultVoice`, else none is sent |
+| `response_format` | no | `mp3` (default), `opus`, `aac`, `flac`, `wav` or `pcm` |
+| `speed` | no | 0.25 to 4 |
+
+- Any other field, such as OpenAI's `instructions` or `stream_format`, is refused with 400 `unsupported_parameter`. Other 400s:
+  `invalid_json`, `missing_field`, `empty_input`, `invalid_parameter` (a field of the wrong type, or `speed` out of range),
+  `unsupported_response_format`, `invalid_voice` and `input_too_long`. A body far over what the limit can need is a 413.
+- The gateway asks the upstream for the format named, and does not convert. A format the upstream does not make (DeepInfra has no
+  `aac`) is the upstream's 400, passed back and not billed.
+- A model that lists `voices` accepts those only. A voice goes into the usage record, so it must be a name.
+
+### The answer
+
+The audio, with `content-type` `audio/mpeg`, `audio/opus`, `audio/aac`, `audio/flac`, `audio/wav` or `audio/pcm` by the format
+asked. The type is the gateway's, not the upstream's header. The `x-billing-id` header carries `billing_id` when the gateway's
+usage sink debits, and is absent otherwise.
+
+The audio is forwarded as the upstream sends it, so playback can start before the text is finished. The gateway waits for the first
+chunk before it answers: an upstream that sends nothing, or JSON where audio belongs, is 502 `provider_unavailable`. After that,
+an upstream that breaks off, sends more than `maxAudioBytes` or runs past `timeoutSeconds` ends the answer with a broken
+connection, so the caller never takes a cut audio for a whole one.
+
+### The steps of a call
+
+1. The caller, from the edge's stamp (401 `missing_identity`).
+2. The body and the length of `input`. Unknown model is 404 `model_not_found`; a text or transcription model is 400
+   `endpoint_not_supported_for_model`, as the text doors and the transcription door answer for a speech model.
+3. The voice, against the model's list.
+4. The model's rate limit and the cap on calls in flight, when configured.
+5. The balance, as for transcription: refused is 402 `budget_exhausted`, no answer is 503 `budget_unavailable`.
+6. The upstream call, and the audio.
+7. The usage event, once the audio is sent.
+
+A refusal at steps 1 to 5 never reaches the upstream and is not billed. An upstream's 4xx or 5xx is passed back with its status and
+an OpenAI error object, and is not billed. One that does not answer is 502 `provider_unavailable`, or 504 `provider_timeout`.
+
+### Billing
+
+| Meter | Quantity | Dimension | Event id |
+|---|---|---|---|
+| `tts.characters` | The Unicode scalar values of `input` | `model`, the catalogue id | `<billing_id>:characters` |
+
+- **What is counted.** `input.chars().count()` in Rust: scalar values. Not bytes (`é` is 2 in UTF-8, 1 here), not UTF-16 units
+  (an emoji is 2 there, 1 here), not grapheme clusters (`e` and a combining accent are 2 here). It is the same count that
+  `maxInputChars` limits.
+- **The usage record** has `operation: speech`, `input_chars`, `audio_bytes` and `voice` when there is one, and the usual
+  `account_id`, `model`, `provider` and `event_id`. Its token counts are zero. It holds no text and no audio. The reconciler reads
+  `input_chars` and builds the same debit. The price is the price book's.
+- **When it is billed.** When the audio has been sent to its end, or when the caller leaves early (the provider did the work). Not
+  when the upstream refuses, breaks off, or is cut at a limit.
+
+### Configuration
+
+```yaml
+speech:
+  synthesis: { maxInputChars: 4096, maxAudioBytes: 33554432, timeoutSeconds: 120 }
+providers:
+  - id: tts-hosted
+    baseUrl: https://tts.example.invalid/v1
+    wires: [speech]
+    upstreamWire: openai_speech
+    apiKey: { file: /secrets/provider-tts/apiKey }
+models:
+  - id: example-speech-model
+    kind: speech
+    provider: tts-hosted
+    providerModel: example-tts
+    voices: [example-voice-a, example-voice-b]
+    defaultVoice: example-voice-a
+```
+
+| `speech.synthesis` key | Default | Effect |
+|---|---|---|
+| `maxInputChars` | 4096 (1 to 100000) | The longest `input`. OpenAI's own limit is 4096. Over it, 400 `input_too_long` |
+| `maxAudioBytes` | 33554432, 32 MiB (1 to 268435456) | The most audio one answer may carry |
+| `timeoutSeconds` | 120 (1 to 900) | The longest a call may take, request to last byte |
+
+- `wires: [speech]` goes with `upstreamWire: openai_speech` and with nothing else, as `transcriptions` does. A `kind: speech`
+  model names one `provider` and `providerModel`, never `upstreams`. Its modalities default to `[text]` in and `[audio]` out.
+- `voices` and `defaultVoice` go with `kind: speech` only. The default is one of `voices` when those are listed.
+
+### The adapter
+
+| `upstreamWire` | Call | The gateway sends |
+|---|---|---|
+| `openai_speech` | `POST {baseUrl}/audio/speech` | `model`, `input`, `voice` when there is one, `response_format` always, `speed` when given |
+
+OpenAI, DeepInfra and several self-hosted servers speak it. For DeepInfra, `baseUrl` is `https://api.deepinfra.com/v1/openai`,
+and no second adapter is needed: DeepInfra's reference documents the same JSON at `/v1/audio/speech`, and the `/v1/openai/` path
+answers like it. DeepInfra's native `POST /v1/inference/<model>` is not called. What the adapter relies on is in the module
+documentation (`provider_openai_speech.rs`), as *verified* or *unverified*, with the date and the source. Not verified, for want
+of a key: that DeepInfra's OpenAI-compatible path answers audio bytes, which `response_format` each of `hexgrad/Kokoro-82M`,
+`ResembleAI/chatterbox-multilingual` and `Qwen/Qwen3-TTS` makes, and the voices of the first two.
+
+The port is `Synthesizer` (`synthesize.rs`). It returns the audio as chunks, so no adapter buffers an answer.
+
+### Privacy
+
+Nothing is kept. The text and the audio are in memory for the call, and are written to no disk and no log. Logs carry the model,
+the provider, the status and counts only.

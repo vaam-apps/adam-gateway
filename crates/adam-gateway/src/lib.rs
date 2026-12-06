@@ -25,6 +25,7 @@
 //! | `DocumentText` | [`document`] | `PlainText`; `NoDocumentText` refuses every call. [`files`] checks an `input_file` first (ADR-AG-0009). Nothing in the request path calls them yet |
 //! | `FileSource` | [`file_source`] | `NoFileSource` refuses every call; the S3 adapter comes with the wiring. A file id is read for the caller's account only |
 //! | `Transcriber` | [`transcribe`] | `OpenAiAudio` ([`provider_openai_audio`], `POST {baseUrl}/audio/transcriptions`) and `WhisperCpp` ([`provider_whispercpp`], `POST {baseUrl}/inference`); the door is [`transcriptions`], billed per audio second |
+//! | `Synthesizer` | [`synthesize`] | `OpenAiSpeech` ([`provider_openai_speech`], `POST {baseUrl}/audio/speech`); the door is [`synthesis`], billed per input character |
 //!
 //! Identity comes from the edge in front (`x-edge-*`), or, with `identity.signedAgents`, from a cloud agent's signed call
 //! that the gateway checks itself with the edge's verifier and bills to the person whose device signed the prompt the call carries
@@ -76,6 +77,7 @@ pub mod provider_fireworks;
 pub mod provider_gemini;
 pub mod provider_mistral;
 pub mod provider_openai_audio;
+pub mod provider_openai_speech;
 pub mod provider_openrouter;
 pub mod provider_together;
 pub mod provider_vertex;
@@ -95,6 +97,8 @@ pub mod speech_stream;
 pub mod speech_wire;
 pub mod sse;
 pub mod store;
+pub mod synthesis;
+pub mod synthesize;
 pub mod telemetry;
 pub mod testkit;
 pub mod tokens;

@@ -55,8 +55,12 @@ pub struct Gateway {
     pub providers: HashMap<String, Arc<dyn ModelProvider>>,
     /// The speech-to-text providers by id (`wires: [transcriptions]`), which serve the models of kind `transcription`.
     pub transcribers: HashMap<String, Arc<dyn crate::transcribe::Transcriber>>,
+    /// The text-to-speech providers by id (`wires: [speech]`), which serve the models of kind `speech`.
+    pub synthesizers: HashMap<String, Arc<dyn crate::synthesize::Synthesizer>>,
     /// The limits of the speech doors (`speech`).
     pub speech: crate::transcriptions::SpeechSettings,
+    /// The limits of the speech synthesis door (`speech.synthesis`).
+    pub synthesis: crate::synthesis::SynthesisSettings,
     /// The live dictation session (`speech.stream`): its limits and the count of each person's open sessions.
     pub stream: crate::speech_stream::Stream,
     /// Who is calling.
@@ -188,6 +192,12 @@ fn openai_surface(gateway: Arc<Gateway>) -> Router {
             post(crate::transcriptions::transcribe)
                 .layer(DefaultBodyLimit::max(gateway.speech.max_body_bytes)),
         )
+        // Text to speech: OpenAI's speech API. Its body limit follows `speech.synthesis.maxInputChars`.
+        .route(
+            "/audio/speech",
+            post(crate::synthesis::speak)
+                .layer(DefaultBodyLimit::max(gateway.synthesis.max_body_bytes())),
+        )
         // Legacy (the owner's decision of 2026-12-04): for clients that still speak Chat Completions.
         .route(
             "/chat/completions",
@@ -229,6 +239,7 @@ async fn ready(State(gateway): State<Arc<Gateway>>) -> StatusCode {
         && models.iter().all(|model| {
             gateway.providers.contains_key(&model.provider)
                 || gateway.transcribers.contains_key(&model.provider)
+                || gateway.synthesizers.contains_key(&model.provider)
         })
     {
         StatusCode::OK
@@ -1037,6 +1048,9 @@ impl Recorder {
                         upstream_audio_ms: None,
                         segments: None,
                         first_partial_ms: None,
+                        input_chars: None,
+                        audio_bytes: None,
+                        voice: None,
                     };
                     spawn_record(&gateway, event, slot);
                 }
