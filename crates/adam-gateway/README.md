@@ -16,7 +16,7 @@ Each provider-compatible surface has its own prefix, and no surface sits at the 
 
 | Surface | Key | Default | Routes |
 |---|---|---|---|
-| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/responses/{response_id}/context`, `{prefix}/chat/completions` (legacy), `{prefix}/models`, `{prefix}/models/{id}` |
+| OpenAI-compatible | `surfaces.openai.basePath` | `/openai/v1` | `{prefix}/responses`, `{prefix}/responses/{response_id}`, `{prefix}/responses/{response_id}/input_items`, `{prefix}/responses/{response_id}/context`, `{prefix}/chat/completions` (legacy), `{prefix}/audio/transcriptions` ([speech to text](../../docs/speech.md)), `{prefix}/models`, `{prefix}/models/{id}` |
 | Anthropic Messages | `surfaces.anthropic.basePath` | `/anthropic/v1` | `{prefix}/messages`, `{prefix}/models`, `{prefix}/models/{id}` |
 
 The gateway serves no Gemini-compatible surface. It speaks that wire only to providers, and a `surfaces.gemini` key is refused. A prefix of `/` is refused, and so is the same prefix for two surfaces. The old `/v1/...` paths answer 404, with no alias.
@@ -26,6 +26,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | Works now | Not in this version |
 |---|---|
 | `POST /openai/v1/responses`, JSON and SSE, passed through to an OpenAI-compatible provider; the compact stream on request | Completions as a front door; a public files API and batches (a person's file is read by id, [below](#a-persons-files)) |
+| `POST /openai/v1/audio/transcriptions`: speech to text from WAV, in front of any provider with `wires: [transcriptions]`, billed in audio seconds; usage `operation` `transcription` ([docs](../../docs/speech.md)) | Opus and OGG, other formats (they are refused, naming the accepted ones), the live WebSocket session, text to speech |
 | `POST /openai/v1/responses/compact`, passed through to a provider that declares `compact`, else emulated ([compact](#compact)) | |
 | `POST /openai/v1/chat/completions`, **legacy**: Chat Completions, JSON and SSE, stateless, translated to the Responses request at the edge; every answer has `Deprecation` and a link to `/responses`; usage `operation` `chat_completions_legacy` ([docs](../../docs/chat-completions.md)) | Chat's `n` above 1, logprobs, audio, `store`, server-held state |
 | `POST /anthropic/v1/messages`, JSON and SSE, translated to the Responses request at the edge; Anthropic's error shape | Prompt caching, server tools, structured output and signed thinking on that front door |
@@ -195,6 +196,7 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | Port | Module | First adapter |
 |---|---|---|
 | `ModelProvider` | `provider`, `provider_ws`, `provider_chat`, `provider_deepinfra`, `provider_openrouter`, `provider_fireworks`, `provider_together`, `provider_mistral`, `provider_anthropic`, `provider_bedrock`, `provider_vertex`, `provider_gemini` | `OpenAiCompatible`: a bearer key from a file, `/responses` passed through over SSE (and `/responses/input_tokens`, when the provider lists it). Each adapter has `count_input_tokens`, which by default says it cannot count. `OpenAiWebSocket`: the same over the Responses WebSocket mode. `ChatUpstream<A>`: a Chat Completions upstream translated at the edge, with one `ChatAdapter` per wire for what differs (the request's field names, the reasoning and usage fields, the finish reasons, the error body; ADR-AG-0005): `DeepInfra`, `OpenRouter`, `Fireworks`, `Together` and `Mistral`, each documenting what it relies on as verified or not. `ChatCompletions` is `ChatUpstream<SelfHosted>`, for a self-hosted server, with the `chat` block. `AnthropicMessages`: Anthropic's Messages API. `AnthropicBedrock`: Anthropic's models on Amazon Bedrock (`InvokeModelWithResponseStream`, an Amazon Bedrock API key as a bearer key, AWS's event-stream framing read by `eventstream`). `AnthropicVertex`: the same Messages body on Google Cloud Vertex AI (`upstreamWire: anthropic_vertex`), with the model in the path and an OAuth2 token made from a service account key (`vertex.credentials`). `GeminiGenerateContent`: Gemini's native API |
+| `Transcriber` | `transcribe`, `provider_openai_audio`, `provider_whispercpp` | `OpenAiAudio`: OpenAI's file API, `POST {baseUrl}/audio/transcriptions` (`upstreamWire: openai_transcriptions`). `WhisperCpp`: whisper.cpp's native server, `POST {baseUrl}/inference` (`upstreamWire: whisper_cpp`). The door is `transcriptions`; the port takes a file or raw PCM, so a live session can use it too. Details: [speech to text](../../docs/speech.md) |
 | `Catalogue` | `catalogue` | `ConfigCatalogue` |
 | `UsageSink` | `usage` | `OtelLogSink`, `JsonLinesSink` |
 | `Billing` (`record_usage`) | `debit` | `DebitQueue` and `DebitingSink` over `adam-billing`; `FakeBilling` in tests |

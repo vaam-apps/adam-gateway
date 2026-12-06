@@ -163,7 +163,10 @@ pub const fn accepted_by(wire: UpstreamWire) -> ImageFormats {
         | UpstreamWire::Mistral
         | UpstreamWire::AnthropicMessages
         | UpstreamWire::AnthropicBedrock
-        | UpstreamWire::AnthropicVertex => ImageFormats::ALL,
+        | UpstreamWire::AnthropicVertex
+        // A speech provider reads no image: the value is never asked for.
+        | UpstreamWire::OpenaiTranscriptions
+        | UpstreamWire::WhisperCpp => ImageFormats::ALL,
     }
 }
 

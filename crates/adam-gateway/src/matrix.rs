@@ -195,6 +195,9 @@ pub fn wire_name(wire: UpstreamWire) -> &'static str {
         UpstreamWire::GeminiGenerateContent => "Gemini",
         UpstreamWire::AnthropicBedrock => "Anthropic on Bedrock",
         UpstreamWire::AnthropicVertex => "Anthropic on Vertex AI",
+        // Not in the table (it has no Responses column): a speech provider serves `POST {openai}/audio/transcriptions` only.
+        UpstreamWire::OpenaiTranscriptions => "Speech to text (OpenAI file API)",
+        UpstreamWire::WhisperCpp => "Speech to text (whisper.cpp)",
     }
 }
 

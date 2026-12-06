@@ -35,9 +35,9 @@ pub struct UsageEvent {
     /// record and the debit cannot disagree, and the reconciler sends the same instant again. Without it the record has
     /// only the log's own timestamp, which is taken later and is not the debit's.
     pub occurred_at: DateTime<Utc>,
-    /// The front door the caller used: `responses` (`/v1/responses`), `messages` (`/anthropic/v1/messages`) or
-    /// `chat_completions_legacy` (the legacy `/openai/v1/chat/completions`). The provider call behind each is the same,
-    /// so it changes no count.
+    /// The front door the caller used: `responses` (`/v1/responses`), `messages` (`/anthropic/v1/messages`),
+    /// `chat_completions_legacy` (the legacy `/openai/v1/chat/completions`) or `transcription`
+    /// (`/openai/v1/audio/transcriptions`). The provider call behind each text door is the same, so it changes no count.
     pub operation: &'static str,
     /// The provider that served it (`providers[].id`).
     pub provider: String,
@@ -66,6 +66,14 @@ pub struct UsageEvent {
     /// The trace and span ids of the call (hex), to join the record to its trace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<(String, String)>,
+    /// A transcription's audio length in milliseconds, as the gateway measured it. Absent from every other record. No audio
+    /// and no text is in the record: these two counts are all it says of the content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_ms: Option<u64>,
+    /// The seconds a transcription is debited: `audio_ms` rounded up to a whole second, at least one (meter `audio.seconds`).
+    /// Absent from every other record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billed_seconds: Option<u64>,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -216,6 +224,12 @@ impl UsageSink for OtelLogSink {
         if let Some(first) = event.first_token_ms {
             attributes.push(("first_token_ms".into(), int(first)));
         }
+        if let Some(audio_ms) = event.audio_ms {
+            attributes.push(("audio_ms".into(), int(audio_ms)));
+        }
+        if let Some(seconds) = event.billed_seconds {
+            attributes.push(("billed_seconds".into(), int(seconds)));
+        }
         if let Some(azp) = event.azp {
             attributes.push(("azp".into(), azp.into()));
         }
@@ -260,6 +274,8 @@ mod tests {
             cache_write_tokens: 0,
             reasoning_tokens,
             trace: None,
+            audio_ms: None,
+            billed_seconds: None,
         }
     }
 

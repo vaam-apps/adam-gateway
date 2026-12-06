@@ -11,6 +11,9 @@
 //!   replay. The payer is `account_id`: the person for a call through the edge and, on the signed-agent path, the person
 //!   whose device signed the prompt, never the agent (ADR-0079). No currency: adam-treasury chooses it (decision of
 //!   2026-12-02).
+//! * **A transcription** (`POST {openai}/audio/transcriptions`) is one raw event, `audio.seconds`: the audio's length in seconds
+//!   rounded up, at least one, with the same dimension `model`. Its event id is the `event_id` and the suffix `:seconds`. No other
+//!   meter is sent, since it has no tokens.
 //! * **Not on the answer's path.** [`DebitQueue::submit`] never waits: it puts the event on a bounded queue and returns.
 //!   Workers send it after the answer has gone.
 //! * **At least once, bounded.** A worker retries an unreachable adam-treasury (or a 5xx) with exponential backoff and
@@ -49,6 +52,9 @@ pub const METER_CACHED: &str = "tokens.cached";
 pub const METER_CACHE_WRITE: &str = "tokens.cache_write";
 /// The meter of output tokens (reasoning included) in the price book.
 pub const METER_OUTPUT: &str = "tokens.output";
+/// The meter of a transcription's audio, in whole seconds rounded up, in the price book. The call's other meters are not sent: a
+/// transcription has no tokens.
+pub const METER_AUDIO_SECONDS: &str = "audio.seconds";
 /// The one dimension of every meter: the catalogue's model id.
 pub const DIMENSION_MODEL: &str = "model";
 
@@ -110,6 +116,8 @@ pub struct Call<'a> {
     pub cached_tokens: u64,
     /// Input tokens the provider wrote to its cache.
     pub cache_write_tokens: u64,
+    /// The seconds of audio a transcription is billed, rounded up (0 for any other call).
+    pub billed_seconds: u64,
 }
 
 impl UsageEvent {
@@ -124,6 +132,7 @@ impl UsageEvent {
             completion_tokens: self.completion_tokens,
             cached_tokens: self.cached_tokens,
             cache_write_tokens: self.cache_write_tokens,
+            billed_seconds: self.billed_seconds.unwrap_or(0),
         }
     }
 }
@@ -155,7 +164,7 @@ pub struct Batch {
     pub model: String,
     /// When the call was metered: the price book in force then rates it.
     pub occurred_at: DateTime<Utc>,
-    /// The meters used, none with a zero quantity.
+    /// The meters used, none with a zero quantity. A transcription has `audio.seconds` alone.
     pub meters: Vec<Meter>,
 }
 
@@ -202,6 +211,7 @@ impl Batch {
             (METER_CACHED, "cached", call.cached_tokens),
             (METER_CACHE_WRITE, "cache_write", written),
             (METER_OUTPUT, "output", call.completion_tokens),
+            (METER_AUDIO_SECONDS, "seconds", call.billed_seconds),
         ]
         .into_iter()
         .filter(|(_, _, quantity)| *quantity > 0)
@@ -624,6 +634,8 @@ mod tests {
             cache_write_tokens: 0,
             reasoning_tokens: None,
             trace: None,
+            audio_ms: None,
+            billed_seconds: None,
         }
     }
 

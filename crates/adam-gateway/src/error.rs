@@ -120,6 +120,10 @@ pub enum GatewayError {
     /// The endpoint exists in the contract and is a later slice.
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
+    /// The speech door refuses the request or its audio (`transcriptions.rs`): a stable `code`, the form's field in `param` when
+    /// there is one, and a fixed sentence. No value of the request is repeated.
+    #[error("audio request refused")]
+    Audio(crate::transcriptions::AudioRefusal),
     /// The legacy Chat Completions front door refuses a field it cannot carry (`completions.rs`): a stable `code`
     /// (`unknown_parameter`, `unsupported_parameter`, `invalid_parameter`, `server_state_unsupported`), the field in
     /// `param` and a fixed reason. No value of the request is repeated.
@@ -144,6 +148,13 @@ impl GatewayError {
                 "invalid_request",
                 None,
                 format!("The request is not valid: {why}."),
+            ),
+            Self::Audio(refusal) => (
+                StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::BAD_REQUEST),
+                "invalid_request_error",
+                refusal.code,
+                (!refusal.param.is_empty()).then_some(refusal.param),
+                refusal.message.clone(),
             ),
             Self::File(refusal) => {
                 let status = StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::BAD_REQUEST);

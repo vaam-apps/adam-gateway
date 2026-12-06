@@ -71,7 +71,7 @@ use crate::anthropic::{AnthropicSettings, Auth, Thinking};
 use crate::api::Surfaces;
 use crate::budget::BudgetMode;
 use crate::catalogue::{
-    CountTokenizer, DisplayPrice, ModelEntry, ModelExtras, REASONING_EFFORTS, Reasoning,
+    CountTokenizer, DisplayPrice, ModelEntry, ModelExtras, ModelKind, REASONING_EFFORTS, Reasoning,
     RequestLimits, Upstream,
 };
 use crate::chat::{ChatFlavour, MaxTokensParam, ReasoningParam};
@@ -127,7 +127,37 @@ pub struct FileConfig {
     /// Where a person's files are read from (ADR-AG-0009, amended by the owner's row 667). Absent: the gateway reads no
     /// file by id.
     pub files: Option<FilesSection>,
+    /// The limits of the speech doors (`POST {openai}/audio/transcriptions`). The door itself is on when a model of kind
+    /// `transcription` is in the catalogue.
+    #[serde(default)]
+    pub speech: SpeechSection,
 }
+
+/// `speech`: what the speech doors accept.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SpeechSection {
+    /// The limits of `POST {openai}/audio/transcriptions`.
+    #[serde(default)]
+    pub transcription: TranscriptionSection,
+}
+
+/// `speech.transcription`.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TranscriptionSection {
+    /// The longest audio one request may carry, in seconds (default 120, at most 7200). Longer is refused with a 413
+    /// `audio_too_long`, before the balance check and the upstream.
+    pub max_seconds: Option<u64>,
+    /// The largest request body, in bytes (default 26214400, 25 MiB, the limit of OpenAI's own file API; at most 268435456).
+    /// A larger body is refused with a 413 before it is read.
+    pub max_body_bytes: Option<u64>,
+}
+
+/// The largest `speech.transcription.maxSeconds`.
+const MAX_TRANSCRIPTION_SECONDS: u64 = 7200;
+/// The largest `speech.transcription.maxBodyBytes`.
+const MAX_TRANSCRIPTION_BODY: u64 = 256 << 20;
 
 /// `files` (ADR-AG-0009): the gateway reads a person's file by its `file_id`, for the caller's account only.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1343,6 +1373,8 @@ pub struct ProviderSection {
     #[serde(default)]
     pub base_url: Option<String>,
     /// The wires it speaks as they are. The first slice passes a call through only to a provider that speaks its wire.
+    /// `transcriptions` is a speech-to-text provider (with `upstreamWire: openai_transcriptions` or `whisper_cpp`), and it
+    /// speaks nothing else.
     pub wires: Vec<Wire>,
     /// Its bearer key: `{ file: PATH }`. Absent for a provider that takes none.
     pub api_key: Option<SecretRef>,
@@ -1356,7 +1388,8 @@ pub struct ProviderSection {
     /// The wire it speaks upstream: `responses` (default); a named provider's own Chat Completions adapter (`deepinfra`,
     /// `openrouter`, `fireworks`, `together`, `mistral`, ADR-AG-0005); `chat_completions` for a self-hosted server
     /// (llama.cpp, vLLM); `anthropic_messages`, `gemini_generate_content`, `anthropic_bedrock` or `anthropic_vertex`. The
-    /// front door stays Responses; the gateway translates.
+    /// front door stays Responses; the gateway translates. For speech to text: `openai_transcriptions`
+    /// (`POST {baseUrl}/audio/transcriptions`) or `whisper_cpp` (`POST {baseUrl}/inference`).
     pub upstream_wire: Option<UpstreamWire>,
     /// The optional Responses endpoints a `responses` upstream implements: `input_tokens` and `compact` (default
     /// none). A listed endpoint is passed through to `{baseUrl}/responses/<endpoint>`; any other is served by the
@@ -1459,6 +1492,11 @@ pub struct ChatSection {
 pub struct ModelSection {
     /// The name callers use.
     pub id: String,
+    /// What the model does: `text` (default) or `transcription` (speech to text, served at
+    /// `POST {openai}/audio/transcriptions` by a provider with `wires: [transcriptions]`). A transcription model names
+    /// `provider` and `providerModel`, never `upstreams`; its `contextLength`, `maxCompletionTokens` and `displayPricing`
+    /// may be left out; and its modalities default to `[audio]` in and `[text]` out.
+    pub kind: Option<ModelKind>,
     /// A display name (default the id).
     pub name: Option<String>,
     /// `providers[].id`. Leave it out when `upstreams` names the providers.
@@ -1471,7 +1509,8 @@ pub struct ModelSection {
     pub upstreams: Vec<UpstreamSection>,
     /// Unix seconds shown as `created` (default 0).
     pub created: Option<u64>,
-    /// The context window in tokens.
+    /// The context window in tokens. Required (above zero) for a text model.
+    #[serde(default)]
     pub context_length: u64,
     /// Default `[text]`.
     pub input_modalities: Option<Vec<String>>,
@@ -1482,10 +1521,11 @@ pub struct ModelSection {
     pub supported_parameters: Vec<String>,
     /// The provider's context window (default `contextLength`).
     pub top_provider_context_length: Option<u64>,
-    /// The most tokens one answer may have.
+    /// The most tokens one answer may have. Required (above zero) for a text model.
+    #[serde(default)]
     pub max_completion_tokens: u64,
-    /// The listed price, for the model list only.
-    pub display_pricing: ModelPricing,
+    /// The listed price, for the model list only. Required for a text model.
+    pub display_pricing: Option<ModelPricing>,
     /// OpenRouter's `description`.
     pub description: Option<String>,
     /// OpenRouter's `canonical_slug` (default the id).
@@ -1660,7 +1700,7 @@ pub struct ReasoningSection {
 
 /// A model's **display** price, in nano-USD per million tokens: the charged price
 /// (USD 1 per million is `1000000000`). Nothing computes with it.
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ModelPricing {
     /// Input tokens.
@@ -1947,6 +1987,7 @@ impl Rules for FileConfig {
             }
             only_files(&mut errors, format!("{key}.value"), &header.value);
         }
+        speech_section_rules(&self.speech.transcription, &mut errors);
         let mut provider_ids = BTreeSet::new();
         for (index, provider) in self.providers.iter().enumerate() {
             let key = format!("providers[{index}]");
@@ -1971,6 +2012,7 @@ impl Rules for FileConfig {
                 _ => {}
             }
             vertex_rules(&key, provider, wire, &mut errors);
+            speech_rules(&key, provider, wire, &mut errors);
             if provider.wires.is_empty() {
                 errors.push(FileError::rule(
                     format!("{key}.wires"),
@@ -2062,13 +2104,21 @@ impl Rules for FileConfig {
                 ));
             }
             model.upstream_rules(&key, &self.providers, &mut errors);
-            if model.context_length == 0 || model.max_completion_tokens == 0 {
+            let speech_model = model.kind == Some(ModelKind::Transcription);
+            if !speech_model && (model.context_length == 0 || model.max_completion_tokens == 0) {
                 errors.push(FileError::rule(
                     key.clone(),
                     "contextLength and maxCompletionTokens must be above zero",
                 ));
             }
-            let p = model.display_pricing;
+            if !speech_model && model.display_pricing.is_none() {
+                errors.push(FileError::rule(
+                    format!("{key}.displayPricing"),
+                    "required for a text model",
+                ));
+            }
+            model_kind_rules(model, &key, &self.providers, &mut errors);
+            let p = model.display_pricing.unwrap_or_default();
             for (name, price) in [
                 ("inputNanoPerMillion", p.input_nano_per_million),
                 (
@@ -2098,6 +2148,130 @@ impl Rules for FileConfig {
             model_extras_rules(model, &key, &mut errors);
         }
         errors
+    }
+}
+
+/// Whether a provider speaks speech to text.
+fn is_speech_provider(provider: &ProviderSection) -> bool {
+    provider.wires.contains(&Wire::Transcriptions)
+}
+
+/// The rules of a speech-to-text provider: `wires: [transcriptions]` goes with `upstreamWire: openai_transcriptions` or
+/// `whisper_cpp` and with nothing that belongs to a text wire.
+fn speech_rules(
+    key: &str,
+    provider: &ProviderSection,
+    wire: UpstreamWire,
+    errors: &mut Vec<FileError>,
+) {
+    let speech = is_speech_provider(provider);
+    if speech && provider.wires != [Wire::Transcriptions] {
+        errors.push(FileError::rule(
+            format!("{key}.wires"),
+            "`transcriptions` is a provider of its own: it speaks no other wire; name another provider for text",
+        ));
+    }
+    if speech && !wire.is_speech() {
+        errors.push(FileError::rule(
+            format!("{key}.upstreamWire"),
+            "a `transcriptions` provider needs `upstreamWire: openai_transcriptions` or `whisper_cpp`",
+        ));
+    }
+    if !speech && wire.is_speech() {
+        errors.push(FileError::rule(
+            format!("{key}.wires"),
+            "this `upstreamWire` serves speech to text only: name `wires: [transcriptions]`",
+        ));
+    }
+    if speech {
+        if provider.files.is_some() || provider.image_formats.is_some() {
+            errors.push(FileError::rule(
+                format!("{key}.files"),
+                "not with `transcriptions`: a speech provider reads no file of a person's",
+            ));
+        }
+        if !provider.supports.is_empty() {
+            errors.push(FileError::rule(
+                format!("{key}.supports"),
+                "not with `transcriptions`: it lists Responses endpoints",
+            ));
+        }
+    }
+}
+
+/// The rules of a model's `kind`: a transcription model is served by one speech provider, a text model by providers that
+/// are not speech ones.
+fn model_kind_rules(
+    model: &ModelSection,
+    key: &str,
+    providers: &[ProviderSection],
+    errors: &mut Vec<FileError>,
+) {
+    let speech_model = model.kind == Some(ModelKind::Transcription);
+    if speech_model && !model.upstreams.is_empty() {
+        errors.push(FileError::rule(
+            format!("{key}.upstreams"),
+            "not with `kind: transcription`: name `provider` and `providerModel`",
+        ));
+    }
+    let named: Vec<&str> = if model.upstreams.is_empty() {
+        model.provider.iter().map(String::as_str).collect()
+    } else {
+        model
+            .upstreams
+            .iter()
+            .map(|u| u.provider.as_str())
+            .collect()
+    };
+    for id in named {
+        let Some(provider) = providers.iter().find(|p| p.id == id) else {
+            continue;
+        };
+        if speech_model && !is_speech_provider(provider) {
+            errors.push(FileError::rule(
+                format!("{key}.provider"),
+                "a `transcription` model needs a provider with `wires: [transcriptions]`",
+            ));
+        }
+        if !speech_model && is_speech_provider(provider) {
+            errors.push(FileError::rule(
+                format!("{key}.provider"),
+                "a provider with `wires: [transcriptions]` serves only a model of `kind: transcription`",
+            ));
+        }
+    }
+    if speech_model {
+        for (name, modalities) in [
+            ("inputModalities", &model.input_modalities),
+            ("outputModalities", &model.output_modalities),
+        ] {
+            if modalities.as_ref().is_some_and(Vec::is_empty) {
+                errors.push(FileError::rule(
+                    format!("{key}.{name}"),
+                    "name at least one modality, or leave it out",
+                ));
+            }
+        }
+    }
+}
+
+/// The rules of `speech.transcription`.
+fn speech_section_rules(section: &TranscriptionSection, errors: &mut Vec<FileError>) {
+    if let Some(seconds) = section.max_seconds
+        && !(1..=MAX_TRANSCRIPTION_SECONDS).contains(&seconds)
+    {
+        errors.push(FileError::rule(
+            "speech.transcription.maxSeconds",
+            format!("expected 1 to {MAX_TRANSCRIPTION_SECONDS}"),
+        ));
+    }
+    if let Some(bytes) = section.max_body_bytes
+        && !(1..=MAX_TRANSCRIPTION_BODY).contains(&bytes)
+    {
+        errors.push(FileError::rule(
+            "speech.transcription.maxBodyBytes",
+            format!("expected 1 to {MAX_TRANSCRIPTION_BODY}"),
+        ));
     }
 }
 
@@ -2410,6 +2584,8 @@ pub struct Config {
     pub background: crate::background::BackgroundSettings,
     /// Where a person's files are read from (`files`), when the file names a store.
     pub files: Option<FilesSettings>,
+    /// The limits of the speech doors (`speech`).
+    pub speech: crate::transcriptions::SpeechSettings,
 }
 
 fn strings(values: Option<&Vec<String>>) -> Vec<String> {
@@ -2994,6 +3170,19 @@ impl Config {
                 otlp_headers: headers,
             },
             catalog,
+            speech: crate::transcriptions::SpeechSettings {
+                max_seconds: file
+                    .speech
+                    .transcription
+                    .max_seconds
+                    .unwrap_or(crate::transcriptions::DEFAULT_MAX_SECONDS),
+                max_body_bytes: file
+                    .speech
+                    .transcription
+                    .max_body_bytes
+                    .and_then(|bytes| usize::try_from(bytes).ok())
+                    .unwrap_or(crate::transcriptions::DEFAULT_MAX_BODY_BYTES),
+            },
             websocket: file.responses.websocket.settings(),
             background: file.responses.background.settings(),
             files,
@@ -3009,7 +3198,13 @@ impl Config {
                     created: m.created.unwrap_or(0),
                     context_length: m.context_length,
                     input_modalities: {
-                        let mut modalities = strings(m.input_modalities.as_ref());
+                        let mut modalities = if m.kind == Some(ModelKind::Transcription) {
+                            m.input_modalities
+                                .clone()
+                                .unwrap_or_else(|| vec!["audio".to_owned()])
+                        } else {
+                            strings(m.input_modalities.as_ref())
+                        };
                         // `GET /models` lists `file` for a model whose every route reads files (ADR-AG-0009, decision 8).
                         let upstreams = m.upstreams();
                         if upstreams
@@ -3027,20 +3222,23 @@ impl Config {
                         .top_provider_context_length
                         .unwrap_or(m.context_length),
                     max_completion_tokens: m.max_completion_tokens,
-                    price: DisplayPrice {
-                        input: m.display_pricing.input_nano_per_million,
-                        cached_input: m
-                            .display_pricing
-                            .cached_input_nano_per_million
-                            .unwrap_or(m.display_pricing.input_nano_per_million),
-                        output: m.display_pricing.output_nano_per_million,
-                        request: m.display_pricing.request_nano_usd,
-                        image: m.display_pricing.image_nano_usd,
-                        web_search: m.display_pricing.web_search_nano_usd,
-                        internal_reasoning: m.display_pricing.internal_reasoning_nano_per_million,
-                        input_cache_write: m.display_pricing.input_cache_write_nano_per_million,
+                    price: {
+                        let p = m.display_pricing.unwrap_or_default();
+                        DisplayPrice {
+                            input: p.input_nano_per_million,
+                            cached_input: p
+                                .cached_input_nano_per_million
+                                .unwrap_or(p.input_nano_per_million),
+                            output: p.output_nano_per_million,
+                            request: p.request_nano_usd,
+                            image: p.image_nano_usd,
+                            web_search: p.web_search_nano_usd,
+                            internal_reasoning: p.internal_reasoning_nano_per_million,
+                            input_cache_write: p.input_cache_write_nano_per_million,
+                        }
                     },
                     extras: ModelExtras {
+                        kind: m.kind.unwrap_or_default(),
                         description: m.description.clone().unwrap_or_default(),
                         canonical_slug: m.canonical_slug.clone(),
                         hugging_face_id: m.hugging_face_id.clone(),

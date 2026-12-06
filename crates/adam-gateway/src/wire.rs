@@ -11,6 +11,9 @@ use serde::Deserialize;
 pub enum Wire {
     /// OpenAI's Responses API, `POST /v1/responses`.
     Responses,
+    /// Speech to text: `POST {openai}/audio/transcriptions` toward a provider that declares `wires: [transcriptions]`. The
+    /// gateway turns it into the provider's own file API through a `Transcriber` (`transcribe.rs`).
+    Transcriptions,
 }
 
 impl Wire {
@@ -19,15 +22,17 @@ impl Wire {
     pub fn upstream_path(self) -> &'static str {
         match self {
             Self::Responses => "/responses",
+            Self::Transcriptions => "/audio/transcriptions",
         }
     }
 
     /// `gen_ai.operation.name`: `responses`, a well-known value of the OpenAI conventions
-    /// (semantic-conventions-genai v0.1.0).
+    /// (semantic-conventions-genai v0.1.0). `transcription` is not a well-known value of them: it is this gateway's own word.
     #[must_use]
     pub fn genai_operation(self) -> &'static str {
         match self {
             Self::Responses => "responses",
+            Self::Transcriptions => "transcription",
         }
     }
 
@@ -36,6 +41,7 @@ impl Wire {
     pub fn openai_api_type(self) -> &'static str {
         match self {
             Self::Responses => "responses",
+            Self::Transcriptions => "transcriptions",
         }
     }
 
@@ -44,6 +50,7 @@ impl Wire {
     pub fn operation(self) -> &'static str {
         match self {
             Self::Responses => "responses",
+            Self::Transcriptions => "transcription",
         }
     }
 }

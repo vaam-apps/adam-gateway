@@ -935,6 +935,10 @@ pub struct Options {
     pub background: adam_gateway::background::BackgroundSettings,
     /// What a person's files become toward each provider (`providers[].files`), as `main` builds it.
     pub files: Option<Arc<adam_gateway::input_files::Files>>,
+    /// The speech-to-text providers by id, as `main` builds them.
+    pub transcribers: HashMap<String, Arc<dyn adam_gateway::transcribe::Transcriber>>,
+    /// The limits of the speech doors.
+    pub speech: adam_gateway::transcriptions::SpeechSettings,
 }
 
 impl Default for Options {
@@ -964,6 +968,8 @@ impl Default for Options {
             websocket: adam_gateway::responses_ws::WebsocketSettings::default(),
             background: adam_gateway::background::BackgroundSettings::default(),
             files: None,
+            transcribers: HashMap::new(),
+            speech: adam_gateway::transcriptions::SpeechSettings::default(),
         }
     }
 }
@@ -1072,6 +1078,8 @@ pub async fn start(options: Options) -> Harness {
             .with_upstreams(options.upstreams),
         ),
         providers: HashMap::from([("stub".to_owned(), provider)]),
+        transcribers: options.transcribers,
+        speech: options.speech,
         identity: options.identity.unwrap_or_else(trusted),
         signed_agents: options.signed_agents,
         limits: options.limits.map(|l| {

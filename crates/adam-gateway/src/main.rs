@@ -28,14 +28,17 @@ use adam_gateway::provider_deepinfra::DeepInfra;
 use adam_gateway::provider_fireworks::Fireworks;
 use adam_gateway::provider_gemini::GeminiGenerateContent;
 use adam_gateway::provider_mistral::Mistral;
+use adam_gateway::provider_openai_audio::OpenAiAudio;
 use adam_gateway::provider_openrouter::OpenRouter;
 use adam_gateway::provider_together::Together;
 use adam_gateway::provider_vertex::AnthropicVertex;
+use adam_gateway::provider_whispercpp::WhisperCpp;
 use adam_gateway::provider_ws::OpenAiWebSocket;
 use adam_gateway::redis_store::RedisStore;
 use adam_gateway::signed_agents::SignedAgents;
 use adam_gateway::store::{MemoryResponseStore, RedisResponseStore, ResponseStore};
 use adam_gateway::telemetry::Telemetry;
+use adam_gateway::transcribe::{Transcriber, Upstream};
 use adam_gateway::usage::{JsonLinesSink, OtelLogSink, UsageSink};
 use adam_request_verify::ports::SystemClock;
 use adam_request_verify::verify::{Limits, Verifier};
@@ -75,7 +78,9 @@ fn named_chat(
         | UpstreamWire::AnthropicMessages
         | UpstreamWire::GeminiGenerateContent
         | UpstreamWire::AnthropicBedrock
-        | UpstreamWire::AnthropicVertex => return None,
+        | UpstreamWire::AnthropicVertex
+        | UpstreamWire::OpenaiTranscriptions
+        | UpstreamWire::WhisperCpp => return None,
     })
 }
 
@@ -122,8 +127,31 @@ fn files(config: &Config) -> Result<Option<Arc<adam_gateway::input_files::Files>
 
 async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let mut providers: HashMap<String, Arc<dyn ModelProvider>> = HashMap::new();
+    let mut transcribers: HashMap<String, Arc<dyn Transcriber>> = HashMap::new();
     for provider in &config.providers {
         let key = provider.key.as_ref().map(|key| key.expose().to_owned());
+        // A speech-to-text provider is a `Transcriber`, served only by the speech door.
+        if provider.upstream_wire.is_speech() {
+            let upstream = Upstream::new(
+                provider.id.clone(),
+                &provider.base_url,
+                key,
+                provider.genai_name.clone(),
+                provider.read_timeout,
+            )
+            .map_err(|_| {
+                anyhow!(
+                    "the HTTP client of provider {} could not be built",
+                    provider.id
+                )
+            })?;
+            let built: Arc<dyn Transcriber> = match provider.upstream_wire {
+                UpstreamWire::WhisperCpp => Arc::new(WhisperCpp::new(upstream)),
+                _ => Arc::new(OpenAiAudio::new(upstream)),
+            };
+            transcribers.insert(provider.id.clone(), built);
+            continue;
+        }
         let sse = || {
             OpenAiCompatible::new(
                 provider.id.clone(),
@@ -389,6 +417,8 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
             ConfigCatalogue::new(config.models.clone()).with_upstreams(config.upstreams.clone()),
         ),
         providers,
+        transcribers,
+        speech: config.speech,
         identity,
         signed_agents,
         limits,

@@ -234,6 +234,15 @@ files:
       accessKeyId: { file: /secrets/files-s3/accessKeyId }
       secretAccessKey: { file: /secrets/files-s3/secretAccessKey }
 
+# Speech to text (`POST /openai/v1/audio/transcriptions`, docs/speech.md). The door is on when the catalogue has a model of
+# `kind: transcription`. The limits below are the defaults. `maxSeconds` is the longest audio one request may carry (at most
+# 7200); the gateway measures it from the WAV header and refuses a longer one with a 413 before the balance check and the upstream.
+# `maxBodyBytes` is the largest request body (25 MiB, the limit of OpenAI's own file API; at most 256 MiB).
+speech:
+  transcription:
+    maxSeconds: 120
+    maxBodyBytes: 26214400
+
 providers:
   - id: deepinfra
     baseUrl: https://api.deepinfra.com/v1/openai
@@ -374,6 +383,22 @@ providers:
       reasoningParam: reasoning_effort
       maxTokensParam: max_tokens
       includeUsage: true
+  # Speech to text: `wires: [transcriptions]` and one of two upstream wires. A speech provider speaks nothing else, and no text
+  # model may name it. `openai_transcriptions` is the file API that OpenAI, DeepInfra, Groq and whisper.cpp's OpenAI-compatible
+  # server speak: `POST {baseUrl}/audio/transcriptions`. `whisper_cpp` is whisper.cpp's native server: `POST {baseUrl}/inference`.
+  # The gateway does not know where a model runs: a host is one `baseUrl`. The hosts below are placeholders. What each adapter
+  # relies on, verified or not, is in its module's documentation (`src/provider_openai_audio.rs`, `src/provider_whispercpp.rs`).
+  - id: speech-hosted
+    baseUrl: https://speech.example.invalid/v1
+    wires: [transcriptions]
+    upstreamWire: openai_transcriptions
+    apiKey: { file: /secrets/provider-speech/apiKey }
+    readTimeoutSecs: 300
+  - id: speech-local
+    baseUrl: https://whisper.example.invalid
+    wires: [transcriptions]
+    upstreamWire: whisper_cpp
+    readTimeoutSecs: 300
 
 # `displayPricing` is what `/v1/models` lists: the price a deployment charges, in integer nano-USD per million tokens
 # (USD 1 per million is 1000000000). Nothing in the gateway computes with it: the collector's price table does the
@@ -455,3 +480,18 @@ models:
     maxCompletionTokens: 64000
     supportedParameters: [tools, tool_choice, temperature, max_tokens, stop]
     displayPricing: { inputNanoPerMillion: 3000000000, cachedInputNanoPerMillion: 300000000, outputNanoPerMillion: 15000000000 }
+  # Speech-to-text models: `kind: transcription`, one `provider` and `providerModel` (no `upstreams`). `contextLength`,
+  # `maxCompletionTokens` and `displayPricing` may be left out (they mean nothing for audio); the modalities default to
+  # `[audio]` in and `[text]` out. The call is billed in audio seconds (meter `audio.seconds`, dimension `model`), whose price
+  # is the price book's, as for tokens. A whisper.cpp server serves the one model it was started with: its `providerModel`
+  # only names it in the gateway's records.
+  - id: example-transcription-model
+    name: Example Transcription Model
+    kind: transcription
+    provider: speech-hosted
+    providerModel: example-transcribe
+  - id: example-local-transcription-model
+    name: Example Local Transcription Model
+    kind: transcription
+    provider: speech-local
+    providerModel: example-whisper
