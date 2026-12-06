@@ -538,6 +538,9 @@ pub(crate) async fn admit(
                 },
             )
             .await?;
+            if provider.upstream_wire() != UpstreamWire::DeepInfra {
+                crate::responses::drop_reasoning(object);
+            }
         }
         if object.get("store").and_then(Value::as_bool) != Some(false) {
             keep = Some(crate::responses::Keep {
@@ -665,6 +668,7 @@ pub(crate) async fn dispatch(
             upstream_status = upstream.status,
             reason = verdict.code.unwrap_or("provider_refused"),
             body_bytes = verdict.body_len,
+            provider_message = %verdict.message,
             "{}",
             verdict.reason
         );

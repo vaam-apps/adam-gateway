@@ -228,9 +228,8 @@ pub(crate) async fn continue_from(
             history.extend(output.iter().cloned());
         }
     }
-    // An id is the gateway's or another provider's: meaningless upstream. Reasoning items are tied to the provider that
-    // wrote them and cannot be replayed to another.
-    history.retain(|item| item.get("type").and_then(Value::as_str) != Some("reasoning"));
+    // An id is the gateway's or another provider's: meaningless upstream. The reasoning items stay: [`drop_reasoning`] takes them
+    // out for a provider that cannot take them back.
     for item in &mut history {
         if let Value::Object(object) = item {
             object.remove("id");
@@ -248,6 +247,14 @@ pub(crate) async fn continue_from(
     request.insert("input".to_owned(), Value::Array(history));
     request.remove("previous_response_id");
     Ok(Continuation::Emulated)
+}
+
+/// Take the `reasoning` items out of the request's `input`: they are tied to the provider that wrote them, and only a wire that
+/// takes the reasoning back as text ([`crate::provider_deepinfra`]) can use them.
+pub(crate) fn drop_reasoning(request: &mut Map<String, Value>) {
+    if let Some(Value::Array(items)) = request.get_mut("input") {
+        items.retain(|item| item.get("type").and_then(Value::as_str) != Some("reasoning"));
+    }
 }
 
 /// A stored response and its own input items: one link of a chain.
