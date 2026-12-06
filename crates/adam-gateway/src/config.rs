@@ -122,6 +122,90 @@ pub struct FileConfig {
     /// The debit reconciler, `adam-gateway reconcile` (ADR-AG-0008). Only that subcommand reads it; the serving process
     /// ignores it.
     pub reconcile: Option<ReconcileSection>,
+    /// Where a person's files are read from (ADR-AG-0009, amended by the owner's row 667). Absent: the gateway reads no
+    /// file by id.
+    pub files: Option<FilesSection>,
+}
+
+/// `files` (ADR-AG-0009): the gateway reads a person's file by its `file_id`, for the caller's account only.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FilesSection {
+    /// The store the files are in. Read only: the gateway's client has no call that writes or deletes.
+    pub store: FilesStoreSection,
+}
+
+/// `files.store`: one kind of store.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FilesStoreSection {
+    /// An S3-compatible bucket: the one the orchestrator writes a person's files to.
+    pub s3: FilesS3Section,
+}
+
+/// `files.store.s3`: the bucket and the credential that reads it. The object of `file-<thread>-<sha256>` of the caller's
+/// account is `<prefix><hex(sha256(account))>/<thread>/<sha256>`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FilesS3Section {
+    /// The S3-compatible endpoint's URL, such as `https://s3.example.com`. Absent: `https://s3.{region}.amazonaws.com`.
+    pub endpoint: Option<String>,
+    /// The signing region (default `us-east-1`).
+    pub region: Option<String>,
+    /// The bucket.
+    pub bucket: String,
+    /// The key prefix before the account's segment (default `files/`).
+    pub prefix: Option<String>,
+    /// `true` (default): `{endpoint}/{bucket}/{key}`, which S3-compatible stores take. `false`: `{bucket}.{host}`.
+    pub path_style: Option<bool>,
+    /// The access key id: `{ file: PATH }` or `{ env: NAME }`. The client only reads with it.
+    pub access_key_id: SecretRef,
+    /// The secret access key: `{ file: PATH }` or `{ env: NAME }`.
+    pub secret_access_key: SecretRef,
+    /// The longest one request to the store may take, in seconds (1 to 600, default 30).
+    pub timeout_secs: Option<u64>,
+}
+
+/// The rules of `files`.
+fn files_rules(file: &FileConfig, errors: &mut Vec<FileError>) {
+    let Some(section) = &file.files else {
+        return;
+    };
+    let s3 = &section.store.s3;
+    if let Some(endpoint) = &s3.endpoint
+        && !(endpoint.starts_with("https://") || endpoint.starts_with("http://"))
+    {
+        errors.push(FileError::rule(
+            "files.store.s3.endpoint",
+            "expected a URL that starts with https:// (or http:// for a local store)",
+        ));
+    }
+    let bucket_ok = !s3.bucket.is_empty()
+        && s3.bucket.len() <= 255
+        && s3
+            .bucket
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_');
+    if !bucket_ok {
+        errors.push(FileError::rule(
+            "files.store.s3.bucket",
+            "expected a bucket name of letters, digits and `- . _`",
+        ));
+    }
+    if let Some(prefix) = &s3.prefix
+        && (prefix.contains("//") || prefix.contains("..") || prefix.contains('\\'))
+    {
+        errors.push(FileError::rule(
+            "files.store.s3.prefix",
+            "expected a key prefix such as `files/`, with no `//`, `..` or backslash",
+        ));
+    }
+    if !s3.timeout_secs.is_none_or(|t| (1..=600).contains(&t)) {
+        errors.push(FileError::rule(
+            "files.store.s3.timeoutSecs",
+            "expected a whole number of seconds between 1 and 600",
+        ));
+    }
 }
 
 /// `reconcile` (ADR-AG-0008): the settings of `adam-gateway reconcile`, a daily job that resends the debit of each usage
@@ -1812,6 +1896,7 @@ impl Rules for FileConfig {
         responses_rules(&self.responses, &mut errors);
         outbox_rules(self, &mut errors);
         reconcile_rules(self, &mut errors);
+        files_rules(self, &mut errors);
         match (self.usage.sink, &self.usage.file) {
             (UsageSinkSetting::File, None) => {
                 errors.push(FileError::rule("usage.file", "`sink: file` needs a file"))
@@ -2242,6 +2327,15 @@ pub struct ResponsesSettings {
     pub retention: Duration,
 }
 
+/// `files.store.s3`, resolved: the client's settings and the key prefix.
+#[derive(Clone, Debug)]
+pub struct FilesSettings {
+    /// The bucket, the endpoint and the credential that reads it.
+    pub s3: crate::s3::S3Settings,
+    /// The key prefix before the account's segment: empty, or ending in `/`.
+    pub prefix: String,
+}
+
 /// Everything `main` needs.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -2284,6 +2378,8 @@ pub struct Config {
     pub websocket: crate::responses_ws::WebsocketSettings,
     /// How this replica runs background responses (`responses.background`).
     pub background: crate::background::BackgroundSettings,
+    /// Where a person's files are read from (`files`), when the file names a store.
+    pub files: Option<FilesSettings>,
 }
 
 fn strings(values: Option<&Vec<String>>) -> Vec<String> {
@@ -2732,6 +2828,33 @@ impl Config {
             };
             Some(ResponsesSettings { store, retention })
         });
+        let files = file.files.as_ref().and_then(|section| {
+            let s3 = &section.store.s3;
+            let access_key_id = resolve("files.store.s3.accessKeyId".to_owned(), &s3.access_key_id);
+            let secret_access_key = resolve(
+                "files.store.s3.secretAccessKey".to_owned(),
+                &s3.secret_access_key,
+            );
+            let region = s3.region.clone().unwrap_or_else(|| "us-east-1".to_owned());
+            Some(FilesSettings {
+                s3: crate::s3::S3Settings {
+                    endpoint: s3
+                        .endpoint
+                        .clone()
+                        .unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com")),
+                    region,
+                    bucket: s3.bucket.clone(),
+                    path_style: s3.path_style.unwrap_or(true),
+                    access_key_id: access_key_id?,
+                    secret_access_key: secret_access_key?,
+                    timeout: Duration::from_secs(s3.timeout_secs.unwrap_or(30)),
+                },
+                prefix: s3
+                    .prefix
+                    .clone()
+                    .unwrap_or_else(|| crate::file_source_s3::DEFAULT_PREFIX.to_owned()),
+            })
+        });
         errors.extend(late_errors);
         let base_path =
             BasePath::parse(file.listen.base_path.as_deref().unwrap_or("/")).unwrap_or_default();
@@ -2829,6 +2952,7 @@ impl Config {
             catalog,
             websocket: file.responses.websocket.settings(),
             background: file.responses.background.settings(),
+            files,
             providers,
             models: file
                 .models

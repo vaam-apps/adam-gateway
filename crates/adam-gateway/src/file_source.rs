@@ -33,6 +33,9 @@ pub enum FileSourceError {
     /// The file is over `max_bytes`. An adapter refuses before it reads the object.
     #[error("the file is too large")]
     TooLarge,
+    /// The object's bytes do not hash to the id: it is never returned.
+    #[error("the stored file does not match its id")]
+    Corrupt,
     /// The store could not be read, or no store is wired.
     #[error("the file store is unavailable")]
     Unavailable,

@@ -159,6 +159,7 @@ impl From<FileSourceError> for FileRefusal {
         match error {
             FileSourceError::NotFound => FileRefusal::NotFound,
             FileSourceError::TooLarge => FileRefusal::TooLarge,
+            FileSourceError::Corrupt => FileRefusal::Unreadable,
             // No store, or a store that failed: the file cannot be read, and nothing says why.
             FileSourceError::Unavailable => FileRefusal::Unsupported(Unsupported::FileId),
         }

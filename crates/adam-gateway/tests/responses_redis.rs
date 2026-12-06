@@ -419,6 +419,8 @@ async fn the_purge_account_command_removes_one_accounts_keys() {
         ("provider-gemini/apiKey", "k"),
         ("provider-anthropic/apiKey", "k"),
         ("otel/authorization", "Bearer t"),
+        ("files-s3/accessKeyId", "k"),
+        ("files-s3/secretAccessKey", "k"),
         ("responses-redis/url", &format!("{}\n", url())),
     ] {
         let path = secrets.join(name);

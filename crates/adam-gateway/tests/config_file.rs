@@ -23,6 +23,9 @@ fn example(dir: &std::path::Path) -> String {
     std::fs::create_dir_all(dir.join("provider-anthropic")).unwrap();
     std::fs::write(dir.join("provider-anthropic/apiKey"), "an-key\n").unwrap();
     std::fs::write(dir.join("provider-llama/apiKey"), "another-key\n").unwrap();
+    std::fs::create_dir_all(dir.join("files-s3")).unwrap();
+    std::fs::write(dir.join("files-s3/accessKeyId"), "AKIDFILES\n").unwrap();
+    std::fs::write(dir.join("files-s3/secretAccessKey"), "files-secret\n").unwrap();
     std::fs::write(dir.join("otel/authorization"), "Bearer otel-token\n").unwrap();
     EXAMPLE.replace("/secrets/", &format!("{}/", dir.display()))
 }
@@ -1576,4 +1579,53 @@ fn the_reconcile_section_is_checked_and_the_job_reads_no_provider_key() {
     assert!(errors_of(&text).contains("reconcile.s3.partitionFormat"));
     let text = base.replace("partitionTimezone: UTC", "partitionTimezone: Europe/London");
     assert!(errors_of(&text).contains("reconcile.s3.partitionTimezone"));
+}
+
+#[test]
+fn the_files_store_is_read_with_its_defaults_and_is_off_when_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(&example(dir.path())).unwrap();
+    let files = config.files.expect("the example names a store");
+    assert_eq!(files.s3.bucket, "person-files");
+    assert_eq!(files.s3.region, "us-east-1");
+    assert!(files.s3.path_style);
+    assert_eq!(files.s3.timeout, std::time::Duration::from_secs(30));
+    assert_eq!(files.s3.access_key_id.expose(), "AKIDFILES");
+    assert_eq!(files.prefix, "files/");
+    // Absent: the gateway reads no file by id.
+    let start = EXAMPLE.find("files:\n  store:").unwrap();
+    let end = EXAMPLE[start..].find("providers:").unwrap() + start;
+    let without = format!("{}{}", &EXAMPLE[..start], &EXAMPLE[end..]);
+    assert!(
+        load(&example_text(dir.path(), &without))
+            .unwrap()
+            .files
+            .is_none()
+    );
+}
+
+fn example_text(dir: &std::path::Path, text: &str) -> String {
+    text.replace("/secrets/", &format!("{}/", dir.display()))
+}
+
+#[test]
+fn the_files_store_rules_name_the_key_and_never_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let errors = errors_of(&base.replace("bucket: person-files", "bucket: \"a b\""));
+    assert!(errors.contains("files.store.s3.bucket"), "{errors}");
+    let errors = errors_of(&base.replace("endpoint: https://s3.example.com   # S3-compatible; absent: https://s3.{region}.amazonaws.com\n      region: us-east-1\n      bucket: person-files", "endpoint: ftp://x\n      bucket: person-files"));
+    assert!(errors.contains("files.store.s3.endpoint"), "{errors}");
+    let errors = errors_of(&base.replace("# prefix: files/ ", "prefix: ../x/ "));
+    assert!(errors.contains("files.store.s3.prefix"), "{errors}");
+    let errors = errors_of(&base.replace("# timeoutSecs: 30", "timeoutSecs: 0"));
+    assert!(errors.contains("files.store.s3.timeoutSecs"), "{errors}");
+    // A credential file that is missing: the key is named, the path's content never.
+    std::fs::remove_file(dir.path().join("files-s3/secretAccessKey")).unwrap();
+    let errors = errors_of(&base);
+    assert!(
+        errors.contains("files.store.s3.secretAccessKey"),
+        "{errors}"
+    );
+    assert!(!errors.contains("files-secret"));
 }
