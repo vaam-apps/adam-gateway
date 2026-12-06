@@ -22,6 +22,8 @@
 //! | `RateStore` | [`limits`] | `RedisStore` of `adam-request-verify`, fixed windows in Redis (`limits`) |
 //! | `InFlightStore` | [`in_flight`] | `RedisInFlight`, a lease set per person in the Redis of `limits` (`budget.maxInFlight`, ADR-AG-0004) |
 //! | `ResponseStore` | [`store`] | `RedisResponseStore` (`responses.store.redis`) and `MemoryResponseStore` (ADR-AG-0001) |
+//! | `DocumentText` | [`document`] | `PlainText`; `NoDocumentText` refuses every call. [`files`] checks an `input_file` first (ADR-AG-0009). Nothing in the request path calls them yet |
+//! | `FileSource` | [`file_source`] | `NoFileSource` refuses every call; the S3 adapter comes with the wiring. A file id is read for the caller's account only |
 //!
 //! Identity comes from the edge in front (`x-edge-*`), or, with `identity.signedAgents`, from a cloud agent's signed call
 //! that the gateway checks itself with the edge's verifier and bills to the person whose device signed the prompt the call carries
@@ -44,9 +46,12 @@ pub mod context;
 pub mod crypto;
 pub mod debit;
 pub mod debit_outbox;
+pub mod document;
 pub mod error;
 pub mod event;
 pub mod eventstream;
+pub mod file_source;
+pub mod files;
 pub mod gemini;
 pub mod identity;
 pub mod in_flight;
