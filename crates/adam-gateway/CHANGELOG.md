@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.11.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.10.1...adam-gateway-v4.11.0) (2026-12-06)
+
+
+### Features
+
+* **usage:** tell the caller the id a call is debited under (billing_id) ([#95](https://github.com/vaam-apps/adam-gateway/issues/95)) ([872aba5](https://github.com/vaam-apps/adam-gateway/commit/872aba5dfac06a71b89cfccbd69ea300690ecdb9))
+
 ## [4.10.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v4.10.0...adam-gateway-v4.10.1) (2026-12-05)
 
 
