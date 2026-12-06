@@ -23,14 +23,18 @@
 //! - An error after the `200`: *unverified*. A chunk with a top-level `error` object fails the answer.
 //! - Tool calls stream as OpenAI's: `index`, then `id` and `name` once, then `arguments` in pieces. *Unverified*: the
 //!   "Tool Calling" guide says streaming is supported and shows only a whole answer.
+//! - A DeepSeek model refuses a request that carries `tools` when an earlier assistant message has no `reasoning_content`
+//!   (HTTP 400; DeepSeek's "Thinking Mode" guide, *verified 2026-12-06* as DeepSeek's own API rule, and *unverified* as
+//!   DeepInfra's text: the 400 of 2026-12-06 05:12Z matches it). The adapter sends the history's reasoning back under
+//!   `reasoning_content`, on the assistant message that follows it.
 //! - A `developer` message is refused with 422 by DeepSeek models. *Verified 2026-12-05*, the "Pi" integration guide. The
 //!   shared request sends a Responses `developer` message as `system`, so none is sent.
 
 use serde_json::{Map, Value, json};
 
 use crate::chat::{
-    ChatAdapter, Unsupported, base_chat_request, detail_error, max_output_tokens, nested_error,
-    push_reasoning, push_text, reasoning_effort, unreadable_error,
+    ChatAdapter, Unsupported, base_chat_request_replaying_reasoning, detail_error,
+    max_output_tokens, nested_error, push_reasoning, push_text, reasoning_effort, unreadable_error,
 };
 use crate::event::Event;
 use crate::provider::UpstreamWire;
@@ -45,7 +49,7 @@ impl ChatAdapter for DeepInfra {
     }
 
     fn request(&self, body: &Map<String, Value>) -> Result<Value, Unsupported> {
-        let mut out = base_chat_request(body)?;
+        let mut out = base_chat_request_replaying_reasoning(body, "reasoning_content")?;
         out.insert("stream_options".into(), json!({"include_usage": true}));
         if let Some(limit) = max_output_tokens(body) {
             out.insert("max_tokens".into(), limit);
@@ -87,6 +91,24 @@ mod tests {
         assert!(
             request.get("reasoning").is_none() && request.get("max_completion_tokens").is_none()
         );
+    }
+
+    #[test]
+    fn the_reasoning_of_the_history_goes_back_on_the_assistant_message_that_follows_it() {
+        let body = json!({"model": "m", "input": [
+            {"role": "user", "content": "hi"},
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "think"}]},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "hello"}]},
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "call"}]},
+            {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+            {"role": "user", "content": "again"}]});
+        let request = DeepInfra.request(body.as_object().unwrap()).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages[1]["reasoning_content"], "think");
+        assert_eq!(messages[2]["reasoning_content"], "call");
+        assert!(messages[3].get("reasoning_content").is_none());
+        assert!(messages[4].get("reasoning_content").is_none());
     }
 
     #[test]

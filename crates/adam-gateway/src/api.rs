@@ -538,6 +538,9 @@ pub(crate) async fn admit(
                 },
             )
             .await?;
+            if provider.upstream_wire() != UpstreamWire::DeepInfra {
+                crate::responses::drop_reasoning(object);
+            }
         }
         if object.get("store").and_then(Value::as_bool) != Some(false) {
             keep = Some(crate::responses::Keep {

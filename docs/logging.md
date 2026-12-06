@@ -21,10 +21,12 @@ When a provider answers with HTTP 4xx or 5xx, the gateway logs it under one targ
 
 | Level | On | Fields |
 |---|---|---|
-| WARN | always | `provider`, `upstream_status`, `reason`, `body_bytes`, `error_type`, `error_code`, `error_param` |
+| WARN | always | `provider`, `upstream_status`, `reason`, `body_bytes`, `provider_message`, `error_type`, `error_code`, `error_param` |
 | DEBUG | when asked | `provider`, `upstream_status`, `provider_reason` |
 | TRACE | when asked | `provider`, `upstream_status`, `provider_body` |
 
+- `provider_message` is the provider's `error.message`, cut to 200 characters, with every word that holds a digit, an `@`, a `:`
+  or a `/` cut, so one refusal can be told from another.
 - `error_type`, `error_code` and `error_param` come from the `error` object of the provider's body. Each is kept only when it
   is a string of at most 64 ASCII letters, digits, `_`, `-`, `.`, `[` or `]`; a numeric `code` is kept as its digits.
   Anything else, such as a sentence, is logged as empty. These values are names, so they cannot quote a prompt.

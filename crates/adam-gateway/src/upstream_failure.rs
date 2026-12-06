@@ -4,11 +4,13 @@
 //! The log of it has three levels, all under the one target [`LOG_TARGET`], so an operator turns the detail up for a diagnosis
 //! with `RUST_LOG=info,adam_gateway::upstream=debug` (or `trace`) and down again after:
 //!
-//! - **WARN, always on:** the provider, the status, a fixed sentence, the body's length and three identifiers from the body's
+//! - **WARN, always on:** the provider, the status, a fixed sentence, the body's length, the provider's error message cut to
+//!   [`LOG_MESSAGE_MAX_CHARS`] characters with every word holding a digit, `@`, `:` or `/` cut (`provider_message`, so one
+//!   refusal can be told from another; a reviewed trade the owner asked for, 2026-12-06), and three identifiers from the body's
 //!   `error` object, `type`, `code` and `param` (`error_type`, `error_code`, `error_param`). An identifier is kept only when it
 //!   is a string of at most [`IDENT_MAX_CHARS`] ASCII letters, digits, `_`, `-`, `.`, `[` and `]` (a numeric `code` is kept as
 //!   its decimal text); anything else, such as a sentence, is dropped. That alphabet has no space and no quote, so a value that
-//!   passes is a name, not a quotation of the prompt or of the model's output. The provider's text is not logged at this level.
+//!   passes is a name, not a quotation of the prompt or of the model's output. Beyond `provider_message`, the provider's text is not logged at this level.
 //! - **DEBUG, off by default:** the provider's reason (`provider_reason`), [`reason_of`]: `error.message`, control characters
 //!   turned to spaces, words of [`LONGEST_WORD`] characters or more cut out, at most [`REASON_MAX_CHARS`] characters. It is the
 //!   text a caller of a large body already gets. It can still quote the prompt or what the model wrote.
@@ -31,6 +33,9 @@ pub const LOG_TARGET: &str = "adam_gateway::upstream";
 /// The longest identifier kept for the log, in characters.
 pub const IDENT_MAX_CHARS: usize = 64;
 
+/// The longest provider message that is logged, in characters.
+pub const LOG_MESSAGE_MAX_CHARS: usize = 200;
+
 /// A provider's error body above this size is replaced by a short one. A smaller one is passed as it came.
 pub const BODY_PASS_MAX_BYTES: usize = 4096;
 
@@ -48,6 +53,9 @@ pub struct Verdict {
     pub reason: &'static str,
     /// The provider's body length in bytes, for the log.
     pub body_len: usize,
+    /// The provider's `error.message`, cleaned and cut to [`LOG_MESSAGE_MAX_CHARS`] characters, for the log: what the provider
+    /// says it refused. It can quote a field of the request, so it is cut short.
+    pub message: String,
     /// The stable code of the refusal, when the gateway knows it.
     pub code: Option<&'static str>,
     /// The provider's `error.type`, when it is an identifier (see [`identifier`]). For the log.
@@ -101,6 +109,7 @@ pub fn log(provider: &str, upstream_status: u16, verdict: &Verdict, body: &[u8])
         error_type = verdict.error_type.as_deref().unwrap_or(""),
         error_code = verdict.error_code.as_deref().unwrap_or(""),
         error_param = verdict.error_param.as_deref().unwrap_or(""),
+        provider_message = %verdict.message,
         "{}",
         verdict.reason
     );
@@ -170,6 +179,26 @@ fn clean(text: &str) -> String {
     out.chars().take(REASON_MAX_CHARS).collect()
 }
 
+/// The message as the log gets it.
+///
+/// A word with a digit, an `@`, a `:` or a `/` in it (a token, an id, a phone number, an address, a URL) is replaced by `[cut]`.
+fn log_message(message: &str) -> String {
+    let safe: Vec<&str> = message
+        .split(' ')
+        .map(|word| {
+            if word
+                .chars()
+                .any(|c| c.is_ascii_digit() || matches!(c, '@' | ':' | '/'))
+            {
+                "[cut]"
+            } else {
+                word
+            }
+        })
+        .collect();
+    safe.join(" ").chars().take(LOG_MESSAGE_MAX_CHARS).collect()
+}
+
 /// A word this long is not prose.
 const LONGEST_WORD: usize = 24;
 
@@ -207,6 +236,7 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
             body: Some(Bytes::from(body.to_string())),
             reason: "the model's tool-call arguments are not valid JSON",
             body_len,
+            message: log_message(&message),
             code: Some(MODEL_OUTPUT_INVALID),
             error_type,
             error_code,
@@ -234,6 +264,7 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
         body: replaced,
         reason: "the provider refused the call",
         body_len,
+        message: log_message(&message),
         code: None,
         error_type,
         error_code,
@@ -244,6 +275,27 @@ pub fn judge(status: u16, body: &[u8]) -> Option<Verdict> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_gets_the_providers_message_cut_short() {
+        let body = br#"{"error":{"message":"The reasoning_content in the thinking mode must be passed back to the API."}}"#;
+        let verdict = judge(400, body).unwrap();
+        assert_eq!(
+            verdict.message,
+            "The reasoning_content in the thinking mode must be passed back to the API."
+        );
+        let body =
+            br#"{"error":{"message":"bad field for a@b.cd call +237612345678 on https://x.y ok"}}"#;
+        assert_eq!(
+            judge(400, body).unwrap().message,
+            "bad field for [cut] call [cut] on [cut] ok"
+        );
+        let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "word ".repeat(100));
+        assert_eq!(
+            judge(400, long.as_bytes()).unwrap().message.chars().count(),
+            LOG_MESSAGE_MAX_CHARS
+        );
+    }
 
     const LLAMA: &str = r#"{"error":{"code":500,"message":"Failed to parse tool call arguments as JSON: [json.exception.parse_error.101] parse error at line 3, column 23461: syntax error while parsing value - invalid string: missing closing quote; last read: '\"Quick question'","type":"server_error"}}"#;
 
@@ -410,7 +462,7 @@ mod tests {
     const REFUSED: &[u8] = br#"{"error":{"message":"SECRETREASON about the prompt","type":"invalid_request_error","param":"messages","code":"bad"},"echo":"SECRETBODY"}"#;
 
     #[test]
-    fn warn_logs_the_identifiers_and_neither_the_reason_nor_the_body() {
+    fn warn_logs_the_identifiers_and_the_short_message_but_neither_the_reason_nor_the_body() {
         let out = logged("info", 400, REFUSED);
         assert_eq!(out.lines().count(), 1, "{out}");
         assert!(
@@ -420,14 +472,13 @@ mod tests {
         assert!(
             out.contains(r#""error_code":"bad""#) && out.contains(r#""error_param":"messages""#)
         );
-        assert!(
-            !out.contains("SECRETREASON") && !out.contains("SECRETBODY"),
-            "{out}"
-        );
+        // The short, cleaned message is at WARN (`provider_message`); the reason and the body fields are not.
+        assert!(out.contains(r#""provider_message":""#), "{out}");
+        assert!(!out.contains("SECRETBODY"), "{out}");
         assert!(!out.contains("provider_reason") && !out.contains("provider_body"));
-        // The other target's DEBUG does not turn it on.
+        // The other target's DEBUG does not turn the reason on.
         let out = logged("info,adam_gateway=info", 400, REFUSED);
-        assert!(!out.contains("SECRETREASON"));
+        assert!(!out.contains("provider_reason"), "{out}");
     }
 
     #[test]

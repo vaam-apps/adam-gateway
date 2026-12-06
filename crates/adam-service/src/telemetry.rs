@@ -86,6 +86,11 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     // body in bytes. Numbers only; the provider's text is never logged.
     "upstream_status",
     "body_bytes",
+    // The same refusal's own `error.message`, for the log (`upstream_failure.rs`, `log_message`): cut to 200 characters, and every
+    // word with a digit, an `@`, a `:` or a `/` (a token, an id, a phone number, an address, a URL) is replaced by `[cut]`, so a
+    // value that is a token, a code, a phone number or an email cannot reach it. It can still hold a plain word of the request
+    // that the provider quotes: a reviewed trade the owner asked for (2026-12-06), to tell one refusal from another.
+    "provider_message",
     // The identifiers of that refusal's `error` object (`error.type`, `error.code`, `error.param`): each kept only when it is at most
     // 64 characters of ASCII letters, digits, `_`, `-`, `.`, `[` and `]` (a number as its digits), else logged as empty. They
     // cannot hold a sentence, so they cannot quote a prompt.

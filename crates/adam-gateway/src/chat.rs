@@ -155,6 +155,56 @@ pub fn reasoning_effort(body: &Map<String, Value>) -> Option<&str> {
 /// # Errors
 /// [`Unsupported`] for what Chat Completions has no place for: server-held state, hosted tools, odd parts.
 pub fn base_chat_request(body: &Map<String, Value>) -> Result<Map<String, Value>, Unsupported> {
+    chat_request(body, None)
+}
+
+/// The text of a Responses `reasoning` item: its summary parts, else its content parts, joined.
+fn reasoning_item_text(item: &Value) -> String {
+    ["summary", "content"]
+        .iter()
+        .find_map(|key| {
+            let text: String = item
+                .get(*key)
+                .and_then(Value::as_array)?
+                .iter()
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .collect();
+            (!text.is_empty()).then_some(text)
+        })
+        .unwrap_or_default()
+}
+
+/// [`base_chat_request`] for a provider that wants the model's earlier reasoning sent back: each `reasoning` item of the
+/// history goes on the assistant message that follows it, under `reasoning_key` (DeepSeek models refuse a request that
+/// carries `tools` when an earlier assistant turn has no `reasoning_content`).
+///
+/// # Errors
+/// [`Unsupported`] for what Chat Completions has no place for: server-held state, hosted tools, odd parts.
+pub fn base_chat_request_replaying_reasoning(
+    body: &Map<String, Value>,
+    reasoning_key: &'static str,
+) -> Result<Map<String, Value>, Unsupported> {
+    chat_request(body, Some(reasoning_key))
+}
+
+fn chat_request(
+    body: &Map<String, Value>,
+    reasoning_key: Option<&'static str>,
+) -> Result<Map<String, Value>, Unsupported> {
+    // Reasoning waiting for the assistant message it belongs to.
+    let mut pending = String::new();
+    let give_reasoning = |message: &mut Value, pending: &mut String| {
+        if let Some(key) = reasoning_key
+            && !pending.is_empty()
+        {
+            let text = std::mem::take(pending);
+            let joined = match message.get(key).and_then(Value::as_str) {
+                Some(earlier) => format!("{earlier}{text}"),
+                None => text,
+            };
+            message[key] = Value::String(joined);
+        }
+    };
     for key in ["previous_response_id", "conversation", "background"] {
         if body
             .get(key)
@@ -189,7 +239,13 @@ pub fn base_chat_request(body: &Map<String, Value>) -> Result<Map<String, Value>
                             Some(Value::Array(parts)) => content_text(parts)?,
                             _ => return Err("a message with no content"),
                         };
-                        messages.push(json!({"role": role, "content": content}));
+                        let mut message = json!({"role": role, "content": content});
+                        if role == "assistant" {
+                            give_reasoning(&mut message, &mut pending);
+                        } else {
+                            pending.clear();
+                        }
+                        messages.push(message);
                     }
                     "function_call" => {
                         let call = json!({
@@ -207,10 +263,12 @@ pub fn base_chat_request(body: &Map<String, Value>) -> Result<Map<String, Value>
                                 last.get_mut("tool_calls").and_then(Value::as_array_mut)
                         {
                             calls.push(call);
+                            give_reasoning(last, &mut pending);
                         } else {
-                            messages.push(
-                                json!({"role": "assistant", "content": null, "tool_calls": [call]}),
-                            );
+                            let mut message =
+                                json!({"role": "assistant", "content": null, "tool_calls": [call]});
+                            give_reasoning(&mut message, &mut pending);
+                            messages.push(message);
                         }
                     }
                     "function_call_output" => {
@@ -225,8 +283,12 @@ pub fn base_chat_request(body: &Map<String, Value>) -> Result<Map<String, Value>
                             "content": output,
                         }));
                     }
-                    // The model's earlier reasoning is not replayable on this wire.
-                    "reasoning" => {}
+                    // Kept only for a provider that takes it back ([`base_chat_request_replaying_reasoning`]).
+                    "reasoning" => {
+                        if reasoning_key.is_some() {
+                            pending.push_str(&reasoning_item_text(item));
+                        }
+                    }
                     _ => return Err("an input item this provider's wire cannot carry"),
                 }
             }
