@@ -817,9 +817,11 @@ impl Assembler {
                 let reason = self.finish_reason(ending, &meta);
                 out.push(self.chunk(&json!({}), Some(reason)));
                 if self.usage {
+                    let mut usage = usage_json(meta.usage);
+                    crate::billing_id::insert(&mut usage, meta.billing_id.as_deref());
                     out.push(json!({
                         "id": self.id, "object": "chat.completion.chunk", "created": self.created,
-                        "model": self.model, "choices": [], "usage": usage_json(meta.usage),
+                        "model": self.model, "choices": [], "usage": usage,
                     }));
                 }
                 self.ended = true;
@@ -1022,6 +1024,7 @@ async fn render(answer: Answer, entry: &ModelEntry, ask: &Ask) -> Response {
             status,
             content_type,
             body,
+            ..
         } if !status.is_success() => {
             let mut response = Response::new(Body::from(body));
             *response.status_mut() = status;
@@ -1030,10 +1033,16 @@ async fn render(answer: Answer, entry: &ModelEntry, ask: &Ask) -> Response {
             }
             response
         }
-        Answer::Full { body, .. } => {
+        Answer::Full {
+            body, billing_id, ..
+        } => {
             let mut out = Vec::new();
             assembler.start(&mut out);
-            for event in events_of_response(&body) {
+            let mut events = events_of_response(&body);
+            if let Some(id) = &billing_id {
+                crate::billing_id::tag(&mut events, id);
+            }
+            for event in events {
                 assembler.on_event(event, &mut out);
             }
             if !assembler.is_ended() {

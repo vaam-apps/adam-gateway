@@ -90,6 +90,12 @@ pub trait UsageSink: Send + Sync {
     /// # Errors
     /// [`UsageError::Unavailable`] when it could not be kept.
     async fn record(&self, event: UsageEvent) -> Result<(), UsageError>;
+
+    /// Whether this sink debits what it records: the debit's meters are then `<event_id>:<meter>`, so a front door may
+    /// tell the caller the `event_id` as the call's `billing_id`. A sink that only logs says no, and so does the default.
+    fn debits(&self) -> bool {
+        false
+    }
 }
 
 /// The first adapter: one JSON object per line, appended to a file a collector tails (the

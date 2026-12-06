@@ -114,7 +114,10 @@ A whole answer is one `chat.completion`: `choices[0].message` holds `content` (`
 `content_filter`. A stop sequence is `stop`.
 
 `usage` is `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_tokens_details.cached_tokens` and, when the provider
-says, `completion_tokens_details.reasoning_tokens`.
+says, `completion_tokens_details.reasoning_tokens`. A call that was metered and debited also has `billing_id`: the id its debit
+goes under, so the ledger's events for the call are `<billing_id>:<meter>` ([DEBIT.md](../crates/adam-gateway/DEBIT.md)). A
+standard client ignores the field. A streamed answer has it in the usage chunk, so only with `include_usage`. A call that was not
+debited has no `billing_id`, not `null`.
 
 A failure after the stream began is one last `data:` line, `{"error": {...}}`, with no `[DONE]`. A failure before any byte, or
 for a whole answer, is `502` (`504` for a timeout) with OpenAI's error body.
