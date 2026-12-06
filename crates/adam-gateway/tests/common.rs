@@ -939,6 +939,10 @@ pub struct Options {
     pub transcribers: HashMap<String, Arc<dyn adam_gateway::transcribe::Transcriber>>,
     /// The limits of the speech doors.
     pub speech: adam_gateway::transcriptions::SpeechSettings,
+    /// The text-to-speech providers by id, as `main` builds them.
+    pub synthesizers: HashMap<String, Arc<dyn adam_gateway::synthesize::Synthesizer>>,
+    /// The limits of the speech synthesis door.
+    pub synthesis: adam_gateway::synthesis::SynthesisSettings,
     /// The live dictation session's limits.
     pub stream: adam_gateway::speech_stream::StreamSettings,
 }
@@ -972,6 +976,8 @@ impl Default for Options {
             files: None,
             transcribers: HashMap::new(),
             speech: adam_gateway::transcriptions::SpeechSettings::default(),
+            synthesizers: HashMap::new(),
+            synthesis: adam_gateway::synthesis::SynthesisSettings::default(),
             stream: adam_gateway::speech_stream::StreamSettings::default(),
         }
     }
@@ -1083,6 +1089,8 @@ pub async fn start(options: Options) -> Harness {
         providers: HashMap::from([("stub".to_owned(), provider)]),
         transcribers: options.transcribers,
         speech: options.speech,
+        synthesizers: options.synthesizers,
+        synthesis: options.synthesis,
         stream: adam_gateway::speech_stream::Stream::new(options.stream),
         identity: options.identity.unwrap_or_else(trusted),
         signed_agents: options.signed_agents,

@@ -198,6 +198,7 @@ pub fn wire_name(wire: UpstreamWire) -> &'static str {
         // Not in the table (it has no Responses column): a speech provider serves `POST {openai}/audio/transcriptions` only.
         UpstreamWire::OpenaiTranscriptions => "Speech to text (OpenAI file API)",
         UpstreamWire::WhisperCpp => "Speech to text (whisper.cpp)",
+        UpstreamWire::OpenaiSpeech => "Text to speech (OpenAI speech API)",
     }
 }
 

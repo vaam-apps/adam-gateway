@@ -166,7 +166,8 @@ pub const fn accepted_by(wire: UpstreamWire) -> ImageFormats {
         | UpstreamWire::AnthropicVertex
         // A speech provider reads no image: the value is never asked for.
         | UpstreamWire::OpenaiTranscriptions
-        | UpstreamWire::WhisperCpp => ImageFormats::ALL,
+        | UpstreamWire::WhisperCpp
+        | UpstreamWire::OpenaiSpeech => ImageFormats::ALL,
     }
 }
 

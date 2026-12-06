@@ -415,6 +415,7 @@ async fn the_purge_account_command_removes_one_accounts_keys() {
         ("provider-deepinfra/apiKey", "k"),
         ("provider-llama/apiKey", "k"),
         ("provider-speech/apiKey", "k"),
+        ("provider-tts/apiKey", "k"),
         ("provider-fireworks/apiKey", "k"),
         ("provider-mistral/apiKey", "k"),
         ("provider-gemini/apiKey", "k"),

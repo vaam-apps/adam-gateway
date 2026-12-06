@@ -29,6 +29,7 @@ use adam_gateway::provider_fireworks::Fireworks;
 use adam_gateway::provider_gemini::GeminiGenerateContent;
 use adam_gateway::provider_mistral::Mistral;
 use adam_gateway::provider_openai_audio::OpenAiAudio;
+use adam_gateway::provider_openai_speech::OpenAiSpeech;
 use adam_gateway::provider_openrouter::OpenRouter;
 use adam_gateway::provider_together::Together;
 use adam_gateway::provider_vertex::AnthropicVertex;
@@ -37,6 +38,7 @@ use adam_gateway::provider_ws::OpenAiWebSocket;
 use adam_gateway::redis_store::RedisStore;
 use adam_gateway::signed_agents::SignedAgents;
 use adam_gateway::store::{MemoryResponseStore, RedisResponseStore, ResponseStore};
+use adam_gateway::synthesize::Synthesizer;
 use adam_gateway::telemetry::Telemetry;
 use adam_gateway::transcribe::{Transcriber, Upstream};
 use adam_gateway::usage::{JsonLinesSink, OtelLogSink, UsageSink};
@@ -80,7 +82,8 @@ fn named_chat(
         | UpstreamWire::AnthropicBedrock
         | UpstreamWire::AnthropicVertex
         | UpstreamWire::OpenaiTranscriptions
-        | UpstreamWire::WhisperCpp => return None,
+        | UpstreamWire::WhisperCpp
+        | UpstreamWire::OpenaiSpeech => return None,
     })
 }
 
@@ -128,9 +131,10 @@ fn files(config: &Config) -> Result<Option<Arc<adam_gateway::input_files::Files>
 async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let mut providers: HashMap<String, Arc<dyn ModelProvider>> = HashMap::new();
     let mut transcribers: HashMap<String, Arc<dyn Transcriber>> = HashMap::new();
+    let mut synthesizers: HashMap<String, Arc<dyn Synthesizer>> = HashMap::new();
     for provider in &config.providers {
         let key = provider.key.as_ref().map(|key| key.expose().to_owned());
-        // A speech-to-text provider is a `Transcriber`, served only by the speech door.
+        // A speech provider is a `Transcriber` or a `Synthesizer`, served only by its speech door.
         if provider.upstream_wire.is_speech() {
             let upstream = Upstream::new(
                 provider.id.clone(),
@@ -145,6 +149,13 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                     provider.id
                 )
             })?;
+            if provider.upstream_wire.is_synthesis() {
+                synthesizers.insert(
+                    provider.id.clone(),
+                    Arc::new(OpenAiSpeech::new(upstream)) as Arc<dyn Synthesizer>,
+                );
+                continue;
+            }
             let built: Arc<dyn Transcriber> = match provider.upstream_wire {
                 UpstreamWire::WhisperCpp => Arc::new(WhisperCpp::new(upstream)),
                 _ => Arc::new(OpenAiAudio::new(upstream)),
@@ -418,7 +429,9 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         ),
         providers,
         transcribers,
+        synthesizers,
         speech: config.speech,
+        synthesis: config.synthesis,
         stream: adam_gateway::speech_stream::Stream::new(config.stream),
         identity,
         signed_agents,

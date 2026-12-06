@@ -14,6 +14,9 @@ pub enum Wire {
     /// Speech to text: `POST {openai}/audio/transcriptions` toward a provider that declares `wires: [transcriptions]`. The
     /// gateway turns it into the provider's own file API through a `Transcriber` (`transcribe.rs`).
     Transcriptions,
+    /// Text to speech: `POST {openai}/audio/speech` toward a provider that declares `wires: [speech]`. The gateway turns it into
+    /// the provider's own speech API through a `Synthesizer` (`synthesize.rs`).
+    Speech,
 }
 
 impl Wire {
@@ -23,16 +26,18 @@ impl Wire {
         match self {
             Self::Responses => "/responses",
             Self::Transcriptions => "/audio/transcriptions",
+            Self::Speech => "/audio/speech",
         }
     }
 
     /// `gen_ai.operation.name`: `responses`, a well-known value of the OpenAI conventions
-    /// (semantic-conventions-genai v0.1.0). `transcription` is not a well-known value of them: it is this gateway's own word.
+    /// (semantic-conventions-genai v0.1.0). `transcription` and `speech` are not well-known values of them: they are this gateway's own words.
     #[must_use]
     pub fn genai_operation(self) -> &'static str {
         match self {
             Self::Responses => "responses",
             Self::Transcriptions => "transcription",
+            Self::Speech => "speech",
         }
     }
 
@@ -42,6 +47,7 @@ impl Wire {
         match self {
             Self::Responses => "responses",
             Self::Transcriptions => "transcriptions",
+            Self::Speech => "speech",
         }
     }
 
@@ -51,6 +57,7 @@ impl Wire {
         match self {
             Self::Responses => "responses",
             Self::Transcriptions => "transcription",
+            Self::Speech => "speech",
         }
     }
 }

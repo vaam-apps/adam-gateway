@@ -14,6 +14,9 @@
 //! * **A transcription** (`POST {openai}/audio/transcriptions`) is one raw event, `audio.seconds`: the audio's length in seconds
 //!   rounded up, at least one, with the same dimension `model`. Its event id is the `event_id` and the suffix `:seconds`. No other
 //!   meter is sent, since it has no tokens.
+//! * **A speech call** (`POST {openai}/audio/speech`) is one raw event, `tts.characters`: the Unicode scalar values of `input`
+//!   (`input.chars().count()`), with the dimension `model`. Its event id is the `event_id` and the suffix `:characters`. The
+//!   reconciler reads `input_chars` from the usage record and builds the same event. No other meter is sent.
 //! * **A live dictation session** (`GET {speech}/stream`) is the same meter in blocks: one `audio.seconds` event for each full minute
 //!   of audio received, put on the queue as the minute completes, and one for the rest at the end, rounded up. Their ids are
 //!   `<event_id>:seconds:<n>` from 0 ([`audio_blocks`]). The session's usage record (it has `upstream_audio_ms`) does not debit
@@ -59,6 +62,9 @@ pub const METER_OUTPUT: &str = "tokens.output";
 /// The meter of a transcription's audio, in whole seconds rounded up, in the price book. The call's other meters are not sent: a
 /// transcription has no tokens.
 pub const METER_AUDIO_SECONDS: &str = "audio.seconds";
+/// The meter of a speech call's input, in Unicode scalar values (`str::chars`), in the price book. The call's other meters are
+/// not sent: a speech call has no tokens.
+pub const METER_TTS_CHARACTERS: &str = "tts.characters";
 /// The one dimension of every meter: the catalogue's model id.
 pub const DIMENSION_MODEL: &str = "model";
 
@@ -122,6 +128,8 @@ pub struct Call<'a> {
     pub cache_write_tokens: u64,
     /// The seconds of audio a transcription is billed, rounded up (0 for any other call).
     pub billed_seconds: u64,
+    /// The characters of input a speech call is billed (0 for any other call).
+    pub input_chars: u64,
     /// Whether the call is a live dictation session: its seconds are debited in blocks ([`audio_blocks`]), not as one event.
     pub streamed: bool,
 }
@@ -139,6 +147,7 @@ impl UsageEvent {
             cached_tokens: self.cached_tokens,
             cache_write_tokens: self.cache_write_tokens,
             billed_seconds: self.billed_seconds.unwrap_or(0),
+            input_chars: self.input_chars.unwrap_or(0),
             streamed: self.is_stream(),
         }
     }
@@ -171,7 +180,7 @@ pub struct Batch {
     pub model: String,
     /// When the call was metered: the price book in force then rates it.
     pub occurred_at: DateTime<Utc>,
-    /// The meters used, none with a zero quantity. A transcription has `audio.seconds` alone.
+    /// The meters used, none with a zero quantity. A transcription has `audio.seconds` alone, a speech call `tts.characters`.
     pub meters: Vec<Meter>,
 }
 
@@ -243,6 +252,13 @@ impl Batch {
         .collect();
         if call.billed_seconds > 0 {
             meters.extend(audio);
+        }
+        if call.input_chars > 0 {
+            meters.push(Meter {
+                event_id: format!("{}:characters", call.event_id),
+                meter: METER_TTS_CHARACTERS.to_owned(),
+                quantity: i64::try_from(call.input_chars).unwrap_or(i64::MAX),
+            });
         }
         (!meters.is_empty()).then(|| Self {
             event_id: call.event_id.to_owned(),
@@ -749,6 +765,9 @@ mod tests {
             upstream_audio_ms: None,
             segments: None,
             first_partial_ms: None,
+            input_chars: None,
+            audio_bytes: None,
+            voice: None,
         }
     }
 

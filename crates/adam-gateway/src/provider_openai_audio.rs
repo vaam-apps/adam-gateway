@@ -17,7 +17,19 @@
 //!   text and a 429 or 503 may have no body. *Verified 2026-12-06*, the same document. Every shape is read into OpenAI's.
 //! - The 25 MB file limit is OpenAI's own (413). *Verified 2026-12-06*, the same document. The door's own limit is the file's.
 //! - The answer's `usage` (tokens or duration) is not read: the gateway bills the audio's length, which it measured itself.
-//! - Other providers' answers (DeepInfra, Groq, whisper.cpp's compatible server) are the same shape by their own claim: *unverified*.
+//! - **DeepInfra** documents the same call at `https://api.deepinfra.com/v1/openai/audio/transcriptions`: a multipart form with
+//!   `file`, `model`, `language`, `prompt`, `response_format` (`json` by default; `verbose_json`, `diarized_json`, `text`, `srt`,
+//!   `vtt`), `temperature` and `timestamp_granularities[]`, answering `{"text", "segments"}`. *Verified 2026-12-06*,
+//!   docs.deepinfra.com, "Speech Recognition" and "Openai Audio Transcriptions". That path answers 401 `missing API key` without a
+//!   key, and `/v1/openai/<unknown>` answers 404. *Observed 2026-12-06*, one call each, with no key. So the form this adapter sends
+//!   (`file`, `model`, `language`, `response_format`) is one DeepInfra takes, with `baseUrl: https://api.deepinfra.com/v1/openai`,
+//!   and **no other path or shape is needed**. (Its native `POST /v1/inference/<model>` takes the file as `audio` instead, and
+//!   is not called.)
+//! - *Unverified*, no key to try: which models DeepInfra serves on that path. Its pages for `openai/whisper-large-v3-turbo`,
+//!   `Qwen/Qwen3-ASR-1.7B` and `mistralai/Voxtral-Mini-3B-2507` show their native call and an "OpenAI Speech-to-Text" tab whose
+//!   content could not be read, and the speech page names only `openai/whisper-large-v3` and a Nemotron model. Whether each
+//!   makes `verbose_json` (the segments) is also unverified: the adapter asks for it only when the caller does.
+//! - Other providers' answers (Groq, whisper.cpp's compatible server) are the same shape by their own claim: *unverified*.
 
 use async_trait::async_trait;
 use serde_json::Value;

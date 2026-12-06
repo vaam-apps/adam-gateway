@@ -190,6 +190,9 @@ fn event(id: &str, account: &str) -> UsageEvent {
         upstream_audio_ms: None,
         segments: None,
         first_partial_ms: None,
+        input_chars: None,
+        audio_bytes: None,
+        voice: None,
     }
 }
 

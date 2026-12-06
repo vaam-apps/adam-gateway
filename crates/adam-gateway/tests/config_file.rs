@@ -14,6 +14,8 @@ fn example(dir: &std::path::Path) -> String {
     std::fs::create_dir_all(dir.join("provider-llama")).unwrap();
     std::fs::create_dir_all(dir.join("provider-speech")).unwrap();
     std::fs::write(dir.join("provider-speech/apiKey"), "speech-key\n").unwrap();
+    std::fs::create_dir_all(dir.join("provider-tts")).unwrap();
+    std::fs::write(dir.join("provider-tts/apiKey"), "tts-key\n").unwrap();
     std::fs::create_dir_all(dir.join("otel")).unwrap();
     std::fs::write(dir.join("provider-deepinfra/apiKey"), format!("{KEY}\n")).unwrap();
     std::fs::create_dir_all(dir.join("provider-fireworks")).unwrap();
@@ -50,7 +52,7 @@ fn errors_of(text: &str) -> String {
 fn the_example_loads_and_the_keys_are_read_from_their_files() {
     let dir = tempfile::tempdir().unwrap();
     let config = load(&example(dir.path())).expect("the example is valid");
-    assert_eq!(config.models.len(), 6);
+    assert_eq!(config.models.len(), 7);
     // The shared model: one catalogue entry, its first upstream's provider, and the three upstreams with their weights.
     let shared = &config.upstreams["example-shared-model"];
     assert_eq!(
@@ -1774,7 +1776,7 @@ fn the_example_declares_two_speech_providers_and_two_transcription_models() {
         config
             .models
             .iter()
-            .filter(|m| !m.id.contains("transcription"))
+            .filter(|m| !m.id.contains("transcription") && m.id != "example-speech-model")
             .all(|m| m.extras.kind == ModelKind::Text && m.context_length > 0)
     );
 }
@@ -2042,4 +2044,226 @@ fn a_speech_provider_is_checked_against_its_wire_its_models_and_the_text_keys() 
         "{}",
         errors_of(&no_price)
     );
+}
+
+#[test]
+fn the_example_declares_a_text_to_speech_provider_and_model() {
+    use adam_gateway::catalogue::ModelKind;
+    use adam_gateway::provider::UpstreamWire;
+    use adam_gateway::wire::Wire;
+    let dir = tempfile::tempdir().unwrap();
+    let config = load(&example(dir.path())).expect("the example is valid");
+    let tts = config
+        .providers
+        .iter()
+        .find(|p| p.id == "tts-hosted")
+        .unwrap();
+    assert_eq!(tts.upstream_wire, UpstreamWire::OpenaiSpeech);
+    assert_eq!(tts.wires, [Wire::Speech]);
+    assert_eq!(tts.key.as_ref().unwrap().expose(), "tts-key");
+    let model = config
+        .models
+        .iter()
+        .find(|m| m.id == "example-speech-model")
+        .unwrap();
+    assert_eq!(model.extras.kind, ModelKind::Speech);
+    assert_eq!(model.input_modalities, ["text"]);
+    assert_eq!(model.output_modalities, ["audio"]);
+    assert_eq!(model.extras.voices, ["example-voice-a", "example-voice-b"]);
+    assert_eq!(
+        model.extras.default_voice.as_deref(),
+        Some("example-voice-a")
+    );
+    // The transcription models are as they were.
+    let asr = config
+        .models
+        .iter()
+        .find(|m| m.id == "example-transcription-model")
+        .unwrap();
+    assert_eq!(
+        (asr.input_modalities.clone(), asr.output_modalities.clone()),
+        (vec!["audio".to_owned()], vec!["text".to_owned()])
+    );
+}
+
+#[test]
+fn the_synthesis_limits_have_defaults_and_are_checked_key_by_key() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let config = load(&base).unwrap();
+    assert_eq!(
+        config.synthesis,
+        adam_gateway::synthesis::SynthesisSettings {
+            max_input_chars: 4096,
+            max_audio_bytes: 32 << 20,
+            timeout: Duration::from_secs(120),
+        }
+    );
+    // Left out, the section is the defaults, and a key set changes only itself.
+    let without = base.replace(
+        "  synthesis:\n    maxInputChars: 4096\n    maxAudioBytes: 33554432\n    timeoutSeconds: 120\n",
+        "",
+    );
+    assert!(without != base);
+    assert_eq!(load(&without).unwrap().synthesis, config.synthesis);
+    let set = load(&base.replace("maxInputChars: 4096", "maxInputChars: 100")).unwrap();
+    assert_eq!(set.synthesis.max_input_chars, 100);
+    assert_eq!(set.synthesis.max_audio_bytes, 32 << 20);
+    for (from, to, key) in [
+        (
+            "maxInputChars: 4096",
+            "maxInputChars: 0",
+            "speech.synthesis.maxInputChars",
+        ),
+        (
+            "maxInputChars: 4096",
+            "maxInputChars: 100001",
+            "speech.synthesis.maxInputChars",
+        ),
+        (
+            "maxAudioBytes: 33554432",
+            "maxAudioBytes: 0",
+            "speech.synthesis.maxAudioBytes",
+        ),
+        (
+            "maxAudioBytes: 33554432",
+            "maxAudioBytes: 999999999999",
+            "speech.synthesis.maxAudioBytes",
+        ),
+        (
+            "timeoutSeconds: 120\n  # The live",
+            "timeoutSeconds: 901\n  # The live",
+            "speech.synthesis.timeoutSeconds",
+        ),
+        (
+            "timeoutSeconds: 120\n  # The live",
+            "timeoutSeconds: 0\n  # The live",
+            "speech.synthesis.timeoutSeconds",
+        ),
+        (
+            "maxInputChars: 4096",
+            "maxInputChars: lots",
+            "speech.synthesis.maxInputChars",
+        ),
+        ("maxInputChars: 4096", "maxChars: 4096", "speech.synthesis"),
+    ] {
+        let errors = errors_of(&base.replace(from, to));
+        assert!(errors.contains(key), "{to}: {errors}");
+    }
+}
+
+#[test]
+fn a_text_to_speech_provider_and_model_are_checked_against_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = example(dir.path());
+    let bad = |text: String, key: &str| {
+        let errors = errors_of(&text);
+        assert!(errors.contains(key), "{key}: {errors}");
+    };
+    // `speech` goes with `openai_speech`, and `openai_speech` with `speech`.
+    bad(
+        base.replace(
+            "    upstreamWire: openai_speech\n",
+            "    upstreamWire: whisper_cpp\n",
+        ),
+        "providers[9].upstreamWire",
+    );
+    bad(
+        base.replace("    upstreamWire: openai_speech\n", ""),
+        "providers[9].upstreamWire",
+    );
+    bad(
+        base.replace(
+            "wires: [speech]\n    upstreamWire: openai_speech",
+            "wires: [transcriptions]\n    upstreamWire: openai_speech",
+        ),
+        "wires",
+    );
+    bad(
+        base.replace(
+            "wires: [transcriptions]\n    upstreamWire: whisper_cpp",
+            "wires: [speech]\n    upstreamWire: whisper_cpp",
+        ),
+        "upstreamWire",
+    );
+    // A speech provider speaks nothing else, and reads no person's file.
+    bad(
+        base.replace("wires: [speech]", "wires: [speech, responses]"),
+        "providers[9].wires",
+    );
+    bad(
+        base.replace(
+            "    upstreamWire: openai_speech\n",
+            "    upstreamWire: openai_speech\n    files: extract\n",
+        ),
+        "providers[9].files",
+    );
+    // Each kind needs a provider of its own wire, and a text model may name neither.
+    bad(
+        base.replace(
+            "    provider: tts-hosted\n",
+            "    provider: speech-hosted\n",
+        ),
+        "a `speech` model needs",
+    );
+    bad(
+        base.replace(
+            "    kind: transcription\n    provider: speech-hosted",
+            "    kind: transcription\n    provider: tts-hosted",
+        ),
+        "a `transcription` model needs",
+    );
+    bad(
+        base.replace(
+            "    provider: llama\n    providerModel: example-local-model",
+            "    provider: tts-hosted\n    providerModel: example-local-model",
+        ),
+        "serves only a model of",
+    );
+    // A speech model takes one provider, never `upstreams`.
+    bad(
+        base.replace(
+            "    kind: speech\n    provider: tts-hosted\n    providerModel: example-tts\n",
+            "    kind: speech\n    upstreams:\n      - { provider: tts-hosted, providerModel: a, weight: 100 }\n",
+        ),
+        "upstreams",
+    );
+    // Voices are identifiers, the default is one of them, and only a `speech` model has either.
+    bad(
+        base.replace(
+            "voices: [example-voice-a, example-voice-b]",
+            "voices: [example-voice-a, \"bad voice\"]",
+        ),
+        "models[6].voices[1]",
+    );
+    bad(
+        base.replace(
+            "defaultVoice: example-voice-a",
+            "defaultVoice: example-voice-z",
+        ),
+        "must be one of `voices`",
+    );
+    bad(
+        base.replace("defaultVoice: example-voice-a", "defaultVoice: \"no good\""),
+        "models[6].defaultVoice",
+    );
+    bad(
+        base.replace(
+            "    kind: transcription\n    provider: speech-hosted\n    providerModel: example-transcribe\n",
+            "    kind: transcription\n    provider: speech-hosted\n    providerModel: example-transcribe\n    voices: [a]\n",
+        ),
+        "only with `kind: speech`",
+    );
+    // Without a list, any identifier passes, and without a default none is sent.
+    let open = base
+        .replace("    voices: [example-voice-a, example-voice-b]\n", "")
+        .replace("    defaultVoice: example-voice-a\n", "");
+    let config = load(&open).unwrap();
+    let model = config
+        .models
+        .iter()
+        .find(|m| m.id == "example-speech-model")
+        .unwrap();
+    assert!(model.extras.voices.is_empty() && model.extras.default_voice.is_none());
 }

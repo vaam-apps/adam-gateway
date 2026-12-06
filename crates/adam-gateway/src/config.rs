@@ -127,8 +127,8 @@ pub struct FileConfig {
     /// Where a person's files are read from (ADR-AG-0009, amended by the owner's row 667). Absent: the gateway reads no
     /// file by id.
     pub files: Option<FilesSection>,
-    /// The limits of the speech doors (`POST {openai}/audio/transcriptions`). The door itself is on when a model of kind
-    /// `transcription` is in the catalogue.
+    /// The limits of the speech doors (`POST {openai}/audio/transcriptions` and `POST {openai}/audio/speech`). Each door is on
+    /// when a model of its kind (`transcription`, `speech`) is in the catalogue.
     #[serde(default)]
     pub speech: SpeechSection,
 }
@@ -140,6 +140,9 @@ pub struct SpeechSection {
     /// The limits of `POST {openai}/audio/transcriptions`.
     #[serde(default)]
     pub transcription: TranscriptionSection,
+    /// The limits of `POST {openai}/audio/speech`.
+    #[serde(default)]
+    pub synthesis: SynthesisSection,
     /// The live dictation session, `GET {speech}/stream`.
     #[serde(default)]
     pub stream: StreamSection,
@@ -184,6 +187,21 @@ pub struct TranscriptionSection {
     pub max_body_bytes: Option<u64>,
 }
 
+/// `speech.synthesis`.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SynthesisSection {
+    /// The longest `input` one request may carry, in characters (Unicode scalar values; default 4096, the limit of OpenAI's own
+    /// speech API; 1 to 100000). Longer is refused with a 400 `input_too_long`, before the balance check and the upstream.
+    pub max_input_chars: Option<u64>,
+    /// The most audio one answer may carry, in bytes (default 33554432, 32 MiB; 1 to 268435456). An upstream that sends more is
+    /// cut off and the call is not billed.
+    pub max_audio_bytes: Option<u64>,
+    /// The longest a call may take from the request to the last byte of audio, in seconds (default 120, 1 to 900). An upstream
+    /// that takes longer is a 504 `provider_timeout` before the first byte, and a cut answer, not billed, after it.
+    pub timeout_seconds: Option<u64>,
+}
+
 impl StreamSection {
     /// The settings, with the defaults where the file is silent. Run the rules first.
     fn settings(&self) -> crate::speech_stream::StreamSettings {
@@ -204,6 +222,26 @@ impl StreamSection {
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(d.max_frame_bytes),
             default_model: self.default_model.clone(),
+        }
+    }
+}
+
+impl SynthesisSection {
+    /// The settings, with the defaults where the file is silent. Run the rules first.
+    fn settings(&self) -> crate::synthesis::SynthesisSettings {
+        let d = crate::synthesis::SynthesisSettings::default();
+        crate::synthesis::SynthesisSettings {
+            max_input_chars: self
+                .max_input_chars
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(d.max_input_chars),
+            max_audio_bytes: self
+                .max_audio_bytes
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(d.max_audio_bytes),
+            timeout: self
+                .timeout_seconds
+                .map_or(d.timeout, std::time::Duration::from_secs),
         }
     }
 }
@@ -252,6 +290,12 @@ fn stream_rules(section: &StreamSection, errors: &mut Vec<FileError>) {
 const MAX_TRANSCRIPTION_SECONDS: u64 = 7200;
 /// The largest `speech.transcription.maxBodyBytes`.
 const MAX_TRANSCRIPTION_BODY: u64 = 256 << 20;
+/// The largest `speech.synthesis.maxInputChars`.
+const MAX_SYNTHESIS_CHARS: u64 = 100_000;
+/// The largest `speech.synthesis.maxAudioBytes`.
+const MAX_SYNTHESIS_AUDIO: u64 = 256 << 20;
+/// The largest `speech.synthesis.timeoutSeconds`.
+const MAX_SYNTHESIS_TIMEOUT: u64 = 900;
 
 /// `files` (ADR-AG-0009): the gateway reads a person's file by its `file_id`, for the caller's account only.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -1480,8 +1524,8 @@ pub struct ProviderSection {
     #[serde(default)]
     pub base_url: Option<String>,
     /// The wires it speaks as they are. The first slice passes a call through only to a provider that speaks its wire.
-    /// `transcriptions` is a speech-to-text provider (with `upstreamWire: openai_transcriptions` or `whisper_cpp`), and it
-    /// speaks nothing else.
+    /// `transcriptions` is a speech-to-text provider (with `upstreamWire: openai_transcriptions` or `whisper_cpp`), `speech` a
+    /// text-to-speech provider (with `upstreamWire: openai_speech`); each speaks nothing else.
     pub wires: Vec<Wire>,
     /// Its bearer key: `{ file: PATH }`. Absent for a provider that takes none.
     pub api_key: Option<SecretRef>,
@@ -1496,7 +1540,8 @@ pub struct ProviderSection {
     /// `openrouter`, `fireworks`, `together`, `mistral`, ADR-AG-0005); `chat_completions` for a self-hosted server
     /// (llama.cpp, vLLM); `anthropic_messages`, `gemini_generate_content`, `anthropic_bedrock` or `anthropic_vertex`. The
     /// front door stays Responses; the gateway translates. For speech to text: `openai_transcriptions`
-    /// (`POST {baseUrl}/audio/transcriptions`) or `whisper_cpp` (`POST {baseUrl}/inference`).
+    /// (`POST {baseUrl}/audio/transcriptions`) or `whisper_cpp` (`POST {baseUrl}/inference`). For text to speech:
+    /// `openai_speech` (`POST {baseUrl}/audio/speech`).
     pub upstream_wire: Option<UpstreamWire>,
     /// The optional Responses endpoints a `responses` upstream implements: `input_tokens` and `compact` (default
     /// none). A listed endpoint is passed through to `{baseUrl}/responses/<endpoint>`; any other is served by the
@@ -1599,11 +1644,20 @@ pub struct ChatSection {
 pub struct ModelSection {
     /// The name callers use.
     pub id: String,
-    /// What the model does: `text` (default) or `transcription` (speech to text, served at
-    /// `POST {openai}/audio/transcriptions` by a provider with `wires: [transcriptions]`). A transcription model names
-    /// `provider` and `providerModel`, never `upstreams`; its `contextLength`, `maxCompletionTokens` and `displayPricing`
-    /// may be left out; and its modalities default to `[audio]` in and `[text]` out.
+    /// What the model does: `text` (default), `transcription` (speech to text, served at
+    /// `POST {openai}/audio/transcriptions` by a provider with `wires: [transcriptions]`) or `speech` (text to speech, served at
+    /// `POST {openai}/audio/speech` by a provider with `wires: [speech]`). A speech model names `provider` and
+    /// `providerModel`, never `upstreams`; its `contextLength`, `maxCompletionTokens` and `displayPricing` may be left out; and
+    /// its modalities default to `[audio]` in and `[text]` out for a transcription model, `[text]` in and `[audio]` out for a
+    /// `speech` one.
     pub kind: Option<ModelKind>,
+    /// The voices a `speech` model offers, as identifiers (`A-Z a-z 0-9 _ . -`, at most 64 characters). When listed, a call's
+    /// `voice` must be one of them (else 400 `invalid_voice`). Only with `kind: speech`.
+    #[serde(default)]
+    pub voices: Vec<String>,
+    /// The voice a `speech` call that names none uses. One of `voices` when those are listed. Without it, no voice is sent to
+    /// the upstream. Only with `kind: speech`.
+    pub default_voice: Option<String>,
     /// A display name (default the id).
     pub name: Option<String>,
     /// `providers[].id`. Leave it out when `upstreams` names the providers.
@@ -2095,6 +2149,7 @@ impl Rules for FileConfig {
             only_files(&mut errors, format!("{key}.value"), &header.value);
         }
         speech_section_rules(&self.speech.transcription, &mut errors);
+        synthesis_section_rules(&self.speech.synthesis, &mut errors);
         stream_rules(&self.speech.stream, &mut errors);
         stream_model_rules(self, &mut errors);
         let mut provider_ids = BTreeSet::new();
@@ -2213,7 +2268,10 @@ impl Rules for FileConfig {
                 ));
             }
             model.upstream_rules(&key, &self.providers, &mut errors);
-            let speech_model = model.kind == Some(ModelKind::Transcription);
+            let speech_model = matches!(
+                model.kind,
+                Some(ModelKind::Transcription | ModelKind::Speech)
+            );
             if !speech_model && (model.context_length == 0 || model.max_completion_tokens == 0) {
                 errors.push(FileError::rule(
                     key.clone(),
@@ -2261,66 +2319,95 @@ impl Rules for FileConfig {
 }
 
 /// Whether a provider speaks speech to text.
-fn is_speech_provider(provider: &ProviderSection) -> bool {
+fn is_transcription_provider(provider: &ProviderSection) -> bool {
     provider.wires.contains(&Wire::Transcriptions)
 }
 
-/// The rules of a speech-to-text provider: `wires: [transcriptions]` goes with `upstreamWire: openai_transcriptions` or
-/// `whisper_cpp` and with nothing that belongs to a text wire.
+/// Whether a provider speaks text to speech.
+fn is_synthesis_provider(provider: &ProviderSection) -> bool {
+    provider.wires.contains(&Wire::Speech)
+}
+
+/// The rules of a speech provider: `wires: [transcriptions]` goes with `upstreamWire: openai_transcriptions` or `whisper_cpp`,
+/// `wires: [speech]` with `upstreamWire: openai_speech`, each alone, and with nothing that belongs to a text wire.
 fn speech_rules(
     key: &str,
     provider: &ProviderSection,
     wire: UpstreamWire,
     errors: &mut Vec<FileError>,
 ) {
-    let speech = is_speech_provider(provider);
-    if speech && provider.wires != [Wire::Transcriptions] {
+    let transcription = is_transcription_provider(provider);
+    let synthesis = is_synthesis_provider(provider);
+    let speech = transcription || synthesis;
+    if speech && provider.wires.len() != 1 {
         errors.push(FileError::rule(
             format!("{key}.wires"),
-            "`transcriptions` is a provider of its own: it speaks no other wire; name another provider for text",
+            "`transcriptions` and `speech` are providers of their own: each speaks no other wire; name another provider for text",
         ));
     }
-    if speech && !wire.is_speech() {
+    if transcription && !wire.is_transcription() {
         errors.push(FileError::rule(
             format!("{key}.upstreamWire"),
             "a `transcriptions` provider needs `upstreamWire: openai_transcriptions` or `whisper_cpp`",
         ));
     }
-    if !speech && wire.is_speech() {
+    if synthesis && !wire.is_synthesis() {
+        errors.push(FileError::rule(
+            format!("{key}.upstreamWire"),
+            "a `speech` provider needs `upstreamWire: openai_speech`",
+        ));
+    }
+    if wire.is_transcription() && !transcription {
         errors.push(FileError::rule(
             format!("{key}.wires"),
             "this `upstreamWire` serves speech to text only: name `wires: [transcriptions]`",
+        ));
+    }
+    if wire.is_synthesis() && !synthesis {
+        errors.push(FileError::rule(
+            format!("{key}.wires"),
+            "this `upstreamWire` serves text to speech only: name `wires: [speech]`",
         ));
     }
     if speech {
         if provider.files.is_some() || provider.image_formats.is_some() {
             errors.push(FileError::rule(
                 format!("{key}.files"),
-                "not with `transcriptions`: a speech provider reads no file of a person's",
+                "not with `transcriptions` or `speech`: a speech provider reads no file of a person's",
             ));
         }
         if !provider.supports.is_empty() {
             errors.push(FileError::rule(
                 format!("{key}.supports"),
-                "not with `transcriptions`: it lists Responses endpoints",
+                "not with `transcriptions` or `speech`: it lists Responses endpoints",
             ));
         }
     }
 }
 
-/// The rules of a model's `kind`: a transcription model is served by one speech provider, a text model by providers that
-/// are not speech ones.
+/// Whether a voice is an identifier: `A-Z a-z 0-9 _ . -`, 1 to 64 characters. The only voices the gateway puts in a usage record.
+#[must_use]
+pub fn is_voice_identifier(voice: &str) -> bool {
+    (1..=64).contains(&voice.len())
+        && voice
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// The rules of a model's `kind`: a transcription or speech model is served by one provider of its own wire, a text model by
+/// providers that are not speech ones.
 fn model_kind_rules(
     model: &ModelSection,
     key: &str,
     providers: &[ProviderSection],
     errors: &mut Vec<FileError>,
 ) {
-    let speech_model = model.kind == Some(ModelKind::Transcription);
+    let kind = model.kind.unwrap_or_default();
+    let speech_model = kind != ModelKind::Text;
     if speech_model && !model.upstreams.is_empty() {
         errors.push(FileError::rule(
             format!("{key}.upstreams"),
-            "not with `kind: transcription`: name `provider` and `providerModel`",
+            "not with `kind: transcription` or `kind: speech`: name `provider` and `providerModel`",
         ));
     }
     let named: Vec<&str> = if model.upstreams.is_empty() {
@@ -2336,17 +2423,70 @@ fn model_kind_rules(
         let Some(provider) = providers.iter().find(|p| p.id == id) else {
             continue;
         };
-        if speech_model && !is_speech_provider(provider) {
+        let (own, other) = match kind {
+            ModelKind::Transcription => (
+                is_transcription_provider(provider),
+                is_synthesis_provider(provider),
+            ),
+            ModelKind::Speech => (
+                is_synthesis_provider(provider),
+                is_transcription_provider(provider),
+            ),
+            ModelKind::Text => (
+                !(is_transcription_provider(provider) || is_synthesis_provider(provider)),
+                false,
+            ),
+        };
+        if speech_model && !own {
             errors.push(FileError::rule(
                 format!("{key}.provider"),
-                "a `transcription` model needs a provider with `wires: [transcriptions]`",
+                match kind {
+                    ModelKind::Speech => "a `speech` model needs a provider with `wires: [speech]`",
+                    _ => "a `transcription` model needs a provider with `wires: [transcriptions]`",
+                },
             ));
         }
-        if !speech_model && is_speech_provider(provider) {
+        if !speech_model && !own && !other {
             errors.push(FileError::rule(
                 format!("{key}.provider"),
-                "a provider with `wires: [transcriptions]` serves only a model of `kind: transcription`",
+                "a provider with `wires: [transcriptions]` or `wires: [speech]` serves only a model of `kind: transcription` or `kind: speech`",
             ));
+        }
+    }
+    if kind != ModelKind::Speech {
+        if !model.voices.is_empty() {
+            errors.push(FileError::rule(
+                format!("{key}.voices"),
+                "only with `kind: speech`",
+            ));
+        }
+        if model.default_voice.is_some() {
+            errors.push(FileError::rule(
+                format!("{key}.defaultVoice"),
+                "only with `kind: speech`",
+            ));
+        }
+    } else {
+        for (index, voice) in model.voices.iter().enumerate() {
+            if !is_voice_identifier(voice) {
+                errors.push(FileError::rule(
+                    format!("{key}.voices[{index}]"),
+                    "a voice is an identifier: letters, digits, `_`, `.` and `-`, 1 to 64 characters",
+                ));
+            }
+        }
+        if let Some(voice) = &model.default_voice {
+            if !is_voice_identifier(voice) {
+                errors.push(FileError::rule(
+                    format!("{key}.defaultVoice"),
+                    "a voice is an identifier: letters, digits, `_`, `.` and `-`, 1 to 64 characters",
+                ));
+            } else if !model.voices.is_empty() && !model.voices.contains(voice) {
+                errors.push(FileError::rule(
+                    format!("{key}.defaultVoice"),
+                    "must be one of `voices`",
+                ));
+            }
         }
     }
     if speech_model {
@@ -2378,6 +2518,36 @@ fn stream_model_rules(file: &FileConfig, errors: &mut Vec<FileError>) {
             "speech.stream.defaultModel",
             "must name a model of `kind: transcription`",
         ));
+    }
+}
+
+/// The rules of `speech.synthesis`.
+fn synthesis_section_rules(section: &SynthesisSection, errors: &mut Vec<FileError>) {
+    for (key, value, high) in [
+        (
+            "maxInputChars",
+            section.max_input_chars,
+            MAX_SYNTHESIS_CHARS,
+        ),
+        (
+            "maxAudioBytes",
+            section.max_audio_bytes,
+            MAX_SYNTHESIS_AUDIO,
+        ),
+        (
+            "timeoutSeconds",
+            section.timeout_seconds,
+            MAX_SYNTHESIS_TIMEOUT,
+        ),
+    ] {
+        if let Some(value) = value
+            && !(1..=high).contains(&value)
+        {
+            errors.push(FileError::rule(
+                format!("speech.synthesis.{key}"),
+                format!("expected 1 to {high}"),
+            ));
+        }
     }
 }
 
@@ -2712,6 +2882,8 @@ pub struct Config {
     pub files: Option<FilesSettings>,
     /// The limits of the speech doors (`speech`).
     pub speech: crate::transcriptions::SpeechSettings,
+    /// The limits of the speech synthesis door (`speech.synthesis`).
+    pub synthesis: crate::synthesis::SynthesisSettings,
     /// The live dictation session's limits and timings (`speech.stream`).
     pub stream: crate::speech_stream::StreamSettings,
 }
@@ -3299,6 +3471,7 @@ impl Config {
             },
             catalog,
             stream: file.speech.stream.settings(),
+            synthesis: file.speech.synthesis.settings(),
             speech: crate::transcriptions::SpeechSettings {
                 max_seconds: file
                     .speech
@@ -3345,7 +3518,13 @@ impl Config {
                         }
                         modalities
                     },
-                    output_modalities: strings(m.output_modalities.as_ref()),
+                    output_modalities: if m.kind == Some(ModelKind::Speech) {
+                        m.output_modalities
+                            .clone()
+                            .unwrap_or_else(|| vec!["audio".to_owned()])
+                    } else {
+                        strings(m.output_modalities.as_ref())
+                    },
                     supported_parameters: m.supported_parameters.clone(),
                     top_provider_context_length: m
                         .top_provider_context_length
@@ -3368,6 +3547,8 @@ impl Config {
                     },
                     extras: ModelExtras {
                         kind: m.kind.unwrap_or_default(),
+                        voices: m.voices.clone(),
+                        default_voice: m.default_voice.clone(),
                         description: m.description.clone().unwrap_or_default(),
                         canonical_slug: m.canonical_slug.clone(),
                         hugging_face_id: m.hugging_face_id.clone(),

@@ -78,7 +78,7 @@ pub struct AudioRefusal {
     pub message: String,
 }
 
-fn refuse(
+pub(crate) fn refuse(
     status: u16,
     code: &'static str,
     param: &'static str,
@@ -349,29 +349,8 @@ async fn proxy(
         Ok(transcript) => transcript,
         Err(TranscribeError::Provider(error)) => return Err(GatewayError::Upstream(error)),
         Err(TranscribeError::Refused { status, body }) => {
-            // The upstream's refusal, logged as the text doors log it, and passed on: not metered, not debited.
-            let mut status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut body = body;
-            if let Some(verdict) = crate::upstream_failure::judge(status, &body) {
-                crate::upstream_failure::log(transcriber.id(), status, &verdict, &body);
-                status_code = verdict.status;
-                if let Some(replacement) = verdict.body {
-                    body = replacement;
-                }
-            }
-            std::mem::take(obs).finish(&Outcome {
-                status: status_code.as_u16(),
-                error_type: None,
-                meta: ResponseMeta::default(),
-            });
             drop(slot);
-            let mut response = Response::new(Body::from(body));
-            *response.status_mut() = status_code;
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            return Ok(response);
+            return Ok(pass_back_refusal(transcriber.id(), status, body, obs));
         }
     };
 
@@ -404,6 +383,9 @@ async fn proxy(
         upstream_audio_ms: None,
         segments: None,
         first_partial_ms: None,
+        input_chars: None,
+        audio_bytes: None,
+        voice: None,
     };
     spawn_record(gateway, event, slot);
     std::mem::take(obs).finish(&Outcome {
@@ -419,6 +401,36 @@ async fn proxy(
         billed,
         billing_id.as_deref(),
     ))
+}
+
+/// An upstream's refusal, logged as the text doors log it, and passed on: not metered, not debited. Shared by the speech doors.
+pub(crate) fn pass_back_refusal(
+    provider: &str,
+    status: u16,
+    body: Bytes,
+    obs: &mut crate::telemetry::CallObs,
+) -> Response {
+    let mut status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut body = body;
+    if let Some(verdict) = crate::upstream_failure::judge(status, &body) {
+        crate::upstream_failure::log(provider, status, &verdict, &body);
+        status_code = verdict.status;
+        if let Some(replacement) = verdict.body {
+            body = replacement;
+        }
+    }
+    std::mem::take(obs).finish(&Outcome {
+        status: status_code.as_u16(),
+        error_type: None,
+        meta: ResponseMeta::default(),
+    });
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = status_code;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    response
 }
 
 /// The answer in the caller's format.

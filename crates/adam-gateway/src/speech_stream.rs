@@ -736,6 +736,9 @@ impl Session {
             upstream_audio_ms: Some(self.upstream_ms),
             segments: Some(self.segments),
             first_partial_ms: self.first_partial_ms,
+            input_chars: None,
+            audio_bytes: None,
+            voice: None,
         }
     }
 
