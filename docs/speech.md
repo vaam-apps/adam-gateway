@@ -16,7 +16,7 @@ doors it has no authentication of its own: the caller is the identity the edge s
 |---|---|---|
 | `file` | yes | The audio. WAV with PCM or IEEE float samples, in this version |
 | `model` | yes | A catalogue model with `kind: transcription` |
-| `language` | no | An ISO 639-1 code in lower case, such as `fr`. Without it the upstream detects the language |
+| `language` | no | An ISO 639-1 code in lower case, such as `fr` or `en`. Leave it out to have the language detected. A code fixes the language: it is faster and avoids a wrong guess on a short clip. `language=auto` is refused with 400 `invalid_language`; leaving the field out is how you ask for detection |
 | `response_format` | no | `json` (default), `text` or `verbose_json` |
 
 Any other field is refused with 400 `unsupported_parameter`. The gateway does not ignore a `prompt` or a `temperature`, because
@@ -115,7 +115,9 @@ models:
 | `upstreamWire` | Call | The gateway sends |
 |---|---|---|
 | `openai_transcriptions` | `POST {baseUrl}/audio/transcriptions` | `file`, `model`, `language` when given, `response_format` (`verbose_json` only when the caller asked for it, else `json`) |
-| `whisper_cpp` | `POST {baseUrl}/inference` | `file`, `response_format`, and `language`, or `detect_language=true` without a hint |
+| `whisper_cpp` | `POST {baseUrl}/inference` | `file`, `response_format`, and `language`: the caller's code, or `auto` when the caller names none |
+
+The `whisper_cpp` adapter never sends `detect_language`: whisper.cpp documents that flag as "exit after automatically detecting language" (the `--detect-language` help in `examples/server/server.cpp`, v1.7.6), so the server would return empty text. `language=auto` detects the language and transcribes.
 
 OpenAI, DeepInfra, Groq and whisper.cpp's OpenAI-compatible server speak the first. For DeepInfra, `baseUrl` is
 `https://api.deepinfra.com/v1/openai`: its docs name `/v1/openai/audio/transcriptions` with the same `file`, `model`, `language`

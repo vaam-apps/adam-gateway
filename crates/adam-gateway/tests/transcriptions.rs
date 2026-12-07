@@ -303,7 +303,8 @@ async fn a_transcription_is_answered_debited_in_seconds_and_told_its_billing_id(
             Adapter::OpenAi => assert_eq!(seen[0].field("model"), Some("whisper-test")),
             Adapter::WhisperCpp => {
                 assert!(seen[0].field("model").is_none());
-                assert_eq!(seen[0].field("detect_language"), Some("true"));
+                assert_eq!(seen[0].field("language"), Some("auto"));
+                assert!(seen[0].field("detect_language").is_none());
             }
         }
 
