@@ -190,6 +190,13 @@ async fn responses(
         .to_owned();
     let response = json!({"id": id, "object": "response", "model": format!("{model}-0731"), "status": "completed",
         "output": [{"type": "message", "content": [{"type": "output_text", "text": "the answer"}]}], "usage": usage});
+    // A llama.cpp-style thinking model on the Responses wire: a `reasoning` item, then the `message`. `rsn-*` answers whole,
+    // `rsnstream-*` streams the reasoning as `response.reasoning_text.delta`; `*-summary-*` puts the reasoning in
+    // `summary` (as `response.reasoning_summary_text.delta` on a stream); `*-nocount-*` reports no reasoning count and
+    // `*-plain-*` has no reasoning at all.
+    if model.starts_with("rsn") {
+        return reasoning_script(stub, &model, &id, usage);
+    }
     if model.starts_with("stream") {
         let first = format!(
             "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"{id}\",\"model\":\"m-0731\",\"status\":\"in_progress\"}}}}\n\n"
@@ -205,6 +212,65 @@ async fn responses(
         return sse(stub, vec![first], vec![delta, last]);
     }
     json_response(StatusCode::OK, &response)
+}
+
+fn reasoning_script(stub: Arc<Stub>, model: &str, id: &str, mut usage: Value) -> Response<Body> {
+    let summary = model.contains("-summary-");
+    if model.contains("-nocount-") {
+        usage
+            .as_object_mut()
+            .unwrap()
+            .remove("output_tokens_details");
+    }
+    let mut output = Vec::new();
+    if !model.contains("-plain-") {
+        output.push(if summary {
+            json!({"id": "rs_1", "type": "reasoning", "content": [],
+                "summary": [{"type": "summary_text", "text": "first"}, {"type": "summary_text", "text": "second"}]})
+        } else {
+            json!({"id": "rs_1", "type": "reasoning", "summary": [{"type": "summary_text", "text": "ignored"}],
+                "content": [{"type": "reasoning_text", "text": "let me "}, {"type": "reasoning_text", "text": "think"}]})
+        });
+    }
+    output.push(
+        json!({"id": "msg_1", "type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "the answer"}]}),
+    );
+    let response = json!({"id": id, "object": "response", "model": format!("{model}-0731"), "status": "completed",
+        "output": output, "usage": usage});
+    if !model.starts_with("rsnstream") {
+        return json_response(StatusCode::OK, &response);
+    }
+    let event = |kind: &str, mut body: Value| {
+        body["type"] = json!(kind);
+        format!("event: {kind}\ndata: {body}\n\n")
+    };
+    let mut before = vec![event(
+        "response.created",
+        json!({"response": {"id": id, "model": "m-0731", "status": "in_progress"}}),
+    )];
+    if !model.contains("-plain-") {
+        let (kind, pieces) = if summary {
+            ("response.reasoning_summary_text.delta", ["first", "second"])
+        } else {
+            ("response.reasoning_text.delta", ["let me ", "think"])
+        };
+        for piece in pieces {
+            before.push(event(
+                kind,
+                json!({"item_id": "rs_1", "output_index": 0, "delta": piece}),
+            ));
+        }
+        before.push(event(
+            "response.output_item.done",
+            json!({"output_index": 0, "item": output[0]}),
+        ));
+    }
+    let after = vec![
+        event("response.output_text.delta", json!({"delta": "the answer"})),
+        event("response.completed", json!({"response": response})),
+    ];
+    sse(stub, before, after)
 }
 
 /// `POST /responses/input_tokens`: OpenAI's count object; a `fail-*` model is a 429.

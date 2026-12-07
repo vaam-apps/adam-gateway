@@ -39,7 +39,7 @@ pub enum Event {
     },
     /// A piece of the answer's text.
     Text(String),
-    /// A piece of the reasoning summary.
+    /// A piece of the model's reasoning: its text (`response.reasoning_text.delta`, llama.cpp) or its summary.
     Reasoning(String),
     /// A whole tool call.
     ToolCall {
@@ -146,7 +146,7 @@ pub fn decode_responses(data: &[u8]) -> Event {
     {
         match &*kind {
             "response.output_text.delta" => return Event::Text(delta.into_owned()),
-            "response.reasoning_summary_text.delta" => {
+            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
                 return Event::Reasoning(delta.into_owned());
             }
             _ => {}
@@ -171,7 +171,9 @@ pub fn decode_responses(data: &[u8]) -> Event {
                 meta: meta_of(&event),
             }
         }
-        "response.output_text.delta" | "response.reasoning_summary_text.delta" => {
+        "response.output_text.delta"
+        | "response.reasoning_text.delta"
+        | "response.reasoning_summary_text.delta" => {
             let Some(delta) = event.get("delta").and_then(Value::as_str) else {
                 return Event::Other;
             };
