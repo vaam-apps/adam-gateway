@@ -108,7 +108,13 @@ A streamed answer is SSE, `Content-Type: text/event-stream`, one `data:` line pe
 | Usage | Only with `include_usage`: `choices: []` and `usage`. Every other chunk then has `usage: null` |
 
 A whole answer is one `chat.completion`: `choices[0].message` holds `content` (`null` when there is only a tool call),
-`reasoning_content` when there was reasoning, and `tool_calls`. `usage` is always there.
+`reasoning_content` (a string) when there was reasoning, and `tool_calls`. `usage` is always there.
+
+`reasoning_content` is the reasoning text the provider sent, whatever its wire: a Responses upstream's `reasoning` items
+(the `content` text, else the `summary`, one part per line) or its `response.reasoning_text.delta` and
+`response.reasoning_summary_text.delta` events, or a Chat Completions upstream's own `reasoning_content`. An answer
+without reasoning has no `reasoning_content` key, not `null`. `completion_tokens` includes the reasoning tokens;
+`completion_tokens_details.reasoning_tokens` is the provider's own count and is left out when it sent none.
 
 `finish_reason` is `stop`, `length` (the provider ran out of output tokens), `tool_calls` (the answer made a call), or
 `content_filter`. A stop sequence is `stop`.

@@ -764,3 +764,195 @@ async fn the_model_rate_limit_answers_429_with_retry_after() {
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["error"]["code"], "rate_limit_exceeded");
 }
+
+/// A thinking model on the Responses wire (a llama.cpp server): the provider models of the stub's `rsn*` scripts.
+fn thinking_upstream() -> Options {
+    let names = [
+        "rsn",
+        "rsnstream",
+        "rsn-summary",
+        "rsnstream-summary",
+        "rsn-nocount",
+        "rsnstream-nocount",
+        "rsn-plain",
+        "rsnstream-plain",
+    ];
+    Options {
+        models: Some(
+            names
+                .iter()
+                .map(|n| entry(&format!("m-{n}"), &format!("{n}-model"), &["text"]))
+                .collect::<Vec<ModelEntry>>(),
+        ),
+        ..Options::default()
+    }
+}
+
+async fn whole_answer(gw: &common::Harness, model: &str) -> Value {
+    gw.post(CHAT, &call(model))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn streamed_answer(gw: &common::Harness, model: &str) -> Vec<Value> {
+    gw.stub.gate.notify_one();
+    let mut body = call(model);
+    body["stream"] = json!(true);
+    body["stream_options"] = json!({"include_usage": true});
+    let text = gw
+        .post(CHAT, &body)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    chunks(&text)
+}
+
+#[tokio::test]
+async fn a_reasoning_item_of_a_responses_upstream_is_reasoning_content_of_the_whole_answer() {
+    let gw = start(thinking_upstream()).await;
+    let completion = whole_answer(&gw, "m-rsn").await;
+    let message = &completion["choices"][0]["message"];
+    // The item's `content` text is preferred to its `summary`, and the parts are joined with a newline.
+    assert_eq!(message["reasoning_content"], "let me \nthink");
+    assert_eq!(message["content"], "the answer");
+    // With only a summary, the summary's parts are the reasoning.
+    let completion = whole_answer(&gw, "m-rsn-summary").await;
+    assert_eq!(
+        completion["choices"][0]["message"]["reasoning_content"],
+        "first\nsecond"
+    );
+}
+
+#[tokio::test]
+async fn a_streamed_reasoning_comes_before_the_content_in_order() {
+    let gw = start(thinking_upstream()).await;
+    for (model, reasoning) in [
+        ("m-rsnstream", "let me think"),
+        ("m-rsnstream-summary", "firstsecond"),
+    ] {
+        let chunks = streamed_answer(&gw, model).await;
+        let deltas: Vec<(&str, &str)> = chunks
+            .iter()
+            .filter_map(|c| {
+                let delta = &c["choices"][0]["delta"];
+                delta["reasoning_content"]
+                    .as_str()
+                    .map(|t| ("reasoning_content", t))
+                    .or_else(|| {
+                        delta["content"]
+                            .as_str()
+                            .filter(|t| !t.is_empty())
+                            .map(|t| ("content", t))
+                    })
+            })
+            .collect();
+        let first_content = deltas.iter().position(|(k, _)| *k == "content").unwrap();
+        assert!(first_content > 0, "{model}: reasoning first: {deltas:?}");
+        assert!(
+            deltas[..first_content]
+                .iter()
+                .all(|(k, _)| *k == "reasoning_content")
+                && deltas[first_content..].iter().all(|(k, _)| *k == "content"),
+            "{model}: {deltas:?}"
+        );
+        let joined: String = deltas[..first_content].iter().map(|(_, t)| *t).collect();
+        assert_eq!(joined, reasoning, "{model}");
+        assert_eq!(deltas[first_content].1, "the answer", "{model}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_reasoning_has_no_reasoning_content_key() {
+    let gw = start(thinking_upstream()).await;
+    let completion = whole_answer(&gw, "m-rsn-plain").await;
+    assert_eq!(
+        completion["choices"][0]["message"],
+        json!({"role": "assistant", "content": "the answer", "refusal": null})
+    );
+    let chunks = streamed_answer(&gw, "m-rsnstream-plain").await;
+    assert!(
+        chunks.iter().all(|c| c["choices"]
+            .get(0)
+            .is_none_or(|c| c["delta"].get("reasoning_content").is_none())),
+        "no reasoning_content key on any chunk"
+    );
+    let folded = accumulate(&chunks).unwrap();
+    assert!(
+        folded["choices"][0]["message"]
+            .get("reasoning_content")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn reasoning_tokens_pass_through_when_the_upstream_counts_and_are_left_out_when_it_does_not()
+{
+    let gw = start(thinking_upstream()).await;
+    // Counted: on Chat as `completion_tokens_details.reasoning_tokens`, and `completion_tokens` stays the upstream's.
+    let counted = whole_answer(&gw, "m-rsn").await;
+    assert_eq!(counted["usage"]["completion_tokens"], 500);
+    assert_eq!(
+        counted["usage"]["completion_tokens_details"],
+        json!({"reasoning_tokens": 120})
+    );
+    let streamed = streamed_answer(&gw, "m-rsnstream").await;
+    assert_eq!(
+        streamed.last().unwrap()["usage"]["completion_tokens_details"],
+        json!({"reasoning_tokens": 120})
+    );
+    // Not counted: the field is absent (unknown is not zero), on both forms.
+    let uncounted = whole_answer(&gw, "m-rsn-nocount").await;
+    assert_eq!(uncounted["usage"]["completion_tokens"], 500);
+    assert!(
+        uncounted["usage"]
+            .get("completion_tokens_details")
+            .is_none()
+    );
+    let streamed = streamed_answer(&gw, "m-rsnstream-nocount").await;
+    assert!(
+        streamed.last().unwrap()["usage"]
+            .get("completion_tokens_details")
+            .is_none()
+    );
+    // The billing quantities are the upstream's own, and the record's count is unknown, not zero.
+    let usage = gw.usage.wait_for(4).await;
+    let by_model = |m: &str| usage.iter().find(|u| u.model == m).unwrap();
+    assert_eq!(by_model("m-rsn").reasoning_tokens, Some(120));
+    assert_eq!(by_model("m-rsn-nocount").reasoning_tokens, None);
+    assert!(usage.iter().all(|u| u.completion_tokens == 500));
+}
+
+#[tokio::test]
+async fn the_responses_door_keeps_the_reasoning_item_and_its_token_count() {
+    let gw = start(thinking_upstream()).await;
+    for (model, counted) in [("m-rsn", true), ("m-rsn-nocount", false)] {
+        let response: Value = gw
+            .post(
+                "/openai/v1/responses",
+                &json!({"model": model, "input": "hi"}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(response["output"][0]["type"], "reasoning");
+        assert_eq!(response["output"][1]["type"], "message");
+        if counted {
+            assert_eq!(
+                response["usage"]["output_tokens_details"]["reasoning_tokens"],
+                120
+            );
+        } else {
+            assert!(response["usage"].get("output_tokens_details").is_none());
+        }
+    }
+}

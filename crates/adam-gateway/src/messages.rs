@@ -657,6 +657,26 @@ impl Assembler {
     }
 }
 
+/// The text of a Responses `reasoning` item: its `content` parts (`reasoning_text`), else its `summary` parts, one per line.
+fn reasoning_text(item: &Value) -> String {
+    let parts = |key: &str| -> Vec<&str> {
+        item.get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(text_of)
+            .filter(|text| !text.is_empty())
+            .collect()
+    };
+    let content = parts("content");
+    if content.is_empty() {
+        parts("summary")
+    } else {
+        content
+    }
+    .join("\n")
+}
+
 /// A whole Responses object (a provider that answered in JSON though asked to stream) as the gateway's events.
 #[must_use]
 pub fn events_of_response(body: &[u8]) -> Vec<Event> {
@@ -665,6 +685,7 @@ pub fn events_of_response(body: &[u8]) -> Vec<Event> {
     };
     let meta = ResponseMeta::from_body(body);
     let mut events = Vec::new();
+    let mut reasoned = false;
     for item in value
         .get("output")
         .and_then(Value::as_array)
@@ -685,13 +706,14 @@ pub fn events_of_response(body: &[u8]) -> Vec<Event> {
                 }
             }
             Some("reasoning") => {
-                for part in item
-                    .get("summary")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    events.push(Event::Reasoning(text_of(part).to_owned()));
+                let text = reasoning_text(item);
+                if !text.is_empty() {
+                    // Several reasoning items are one reasoning, one line each.
+                    if reasoned {
+                        events.push(Event::Reasoning("\n".to_owned()));
+                    }
+                    events.push(Event::Reasoning(text));
+                    reasoned = true;
                 }
             }
             Some("function_call") => {
