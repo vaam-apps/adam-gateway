@@ -25,6 +25,10 @@ deny:
 chart:
     tools/ci/chart.sh
 
+# Trivy on an image saved with `docker save`, or on a published reference: a fixable HIGH or CRITICAL finding fails.
+image-scan target:
+    tools/ci/image-scan.sh {{target}}
+
 # Start Redis and a Redis cluster for running tests by hand; `just services-down` stops them.
 services-up:
     tools/ci/services.sh up local
