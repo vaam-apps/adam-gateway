@@ -307,7 +307,8 @@ async fn proxy(
     }
     let entry = gateway
         .catalogue
-        .model(&request.model)
+        .model(Some(&caller), &request.model)
+        .await
         .ok_or_else(|| GatewayError::ModelNotFound(request.model.clone()))?;
     let transcriber = (entry.extras.kind == ModelKind::Transcription)
         .then(|| gateway.transcribers.get(&entry.provider).cloned())

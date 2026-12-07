@@ -15,7 +15,7 @@
 //! | Port | Module | First adapter |
 //! |---|---|---|
 //! | `ModelProvider` | [`provider`] | `OpenAiCompatible`, a bearer key from a mounted file |
-//! | `Catalogue` | [`catalogue`] | `ConfigCatalogue`, from the configuration file |
+//! | `Catalogue` | [`catalogue`] | `ConfigCatalogue`, from the configuration file: the only adapter today. A database adapter is planned (ADR-AG-0010, proposed) |
 //! | `UsageSink` | [`usage`] | `JsonLinesSink`, a file a collector tails |
 //! | `BudgetSource` | [`budget`] | `TreasuryBudget` ([`budget_treasury`], adam-treasury's `getAllowed`); `Unwired` when no source is named |
 //! | `CallerIdentity` | [`identity`] | `TrustedHeaders`, set by the edge verifier |

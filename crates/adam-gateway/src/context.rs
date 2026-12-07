@@ -86,7 +86,8 @@ async fn answer(
     // turn of the rotation. The window, the output limit and the tokenizer are the model's, whoever serves it.
     let model = gateway
         .catalogue
-        .models()
+        .models(Some(&caller))
+        .await
         .into_iter()
         .find(|entry| entry.id == latest.model)
         .ok_or_else(|| GatewayError::ModelNotFound(latest.model.clone()))?;

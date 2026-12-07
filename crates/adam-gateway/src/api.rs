@@ -234,7 +234,7 @@ fn speech_surface(gateway: Arc<Gateway>) -> Router {
 /// Ready when the catalogue has a model and every model's provider exists. A provider that is down is
 /// not a reason to leave rotation: the other models still serve (a call to it says 502 by itself).
 async fn ready(State(gateway): State<Arc<Gateway>>) -> StatusCode {
-    let models = gateway.catalogue.models();
+    let models = gateway.catalogue.all_models().await;
     if !models.is_empty()
         && models.iter().all(|model| {
             gateway.providers.contains_key(&model.provider)
@@ -251,7 +251,8 @@ async fn ready(State(gateway): State<Arc<Gateway>>) -> StatusCode {
 async fn list_models(State(gateway): State<Arc<Gateway>>) -> Json<Value> {
     let data: Vec<Value> = gateway
         .catalogue
-        .models()
+        .models(None)
+        .await
         .iter()
         .map(|model| model.to_json())
         .collect();
@@ -259,7 +260,7 @@ async fn list_models(State(gateway): State<Arc<Gateway>>) -> Json<Value> {
 }
 
 async fn get_model(State(gateway): State<Arc<Gateway>>, Path(id): Path<String>) -> Response {
-    match gateway.catalogue.model(&id) {
+    match gateway.catalogue.model(None, &id).await {
         Some(model) => Json(model.to_json()).into_response(),
         None => GatewayError::ModelNotFound(id).into_response(),
     }
@@ -470,10 +471,11 @@ pub(crate) async fn admit(
         .map(str::to_owned);
     // The stored response the create continues, when it was read to route the call.
     let mut previous = None;
-    let entry = match gateway.catalogue.shared(&asked) {
+    let entry = match gateway.catalogue.shared(Some(&caller), &asked).await {
         None => gateway
             .catalogue
-            .model(&asked)
+            .model(Some(&caller), &asked)
+            .await
             .ok_or(GatewayError::ModelNotFound(asked))?,
         Some(shared) => {
             if let (Some(store), Some(id)) = (&gateway.responses, &previous_id) {

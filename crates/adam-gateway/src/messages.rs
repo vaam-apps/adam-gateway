@@ -1079,7 +1079,7 @@ async fn list_models(
         );
     };
     // "More recently released models are listed first" (Anthropic's reference); ties keep the catalogue's id order.
-    let mut models = gateway.catalogue.models();
+    let mut models = gateway.catalogue.models(None).await;
     models.sort_by_key(|m| std::cmp::Reverse(m.created));
     let limit = usize::try_from(page.limit.unwrap_or(20).clamp(1, 1000)).unwrap_or(20);
     let position = |id: &str| models.iter().position(|m| m.id == id);
@@ -1109,7 +1109,7 @@ async fn list_models(
 
 /// `GET /anthropic/v1/models/{id}`.
 async fn get_model(State(gateway): State<Arc<Gateway>>, Path(id): Path<String>) -> Response {
-    match gateway.catalogue.model(&id) {
+    match gateway.catalogue.model(None, &id).await {
         Some(model) => Json(model_info(&model)).into_response(),
         None => not_found(&id),
     }

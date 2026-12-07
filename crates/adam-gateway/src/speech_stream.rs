@@ -317,7 +317,7 @@ async fn serve(
         return;
     };
 
-    let setup = match setup(&gateway, &caller, &start) {
+    let setup = match setup(&gateway, &caller, &start).await {
         Ok(setup) => setup,
         Err(code) => {
             refuse(&mut socket, code).await;
@@ -410,7 +410,7 @@ struct Setup {
 }
 
 /// Check `start` and choose the model.
-fn setup(gateway: &Gateway, _caller: &Caller, start: &wire::Start) -> Result<Setup, Code> {
+async fn setup(gateway: &Gateway, caller: &Caller, start: &wire::Start) -> Result<Setup, Code> {
     if start.rate != RATE || start.channels != 1 {
         return Err(Code::BadMessage);
     }
@@ -425,17 +425,19 @@ fn setup(gateway: &Gateway, _caller: &Caller, start: &wire::Start) -> Result<Set
     let entry = match start.model.as_deref() {
         Some(id) => gateway
             .catalogue
-            .model(id)
+            .model(Some(caller), id)
+            .await
             .filter(speech)
             .ok_or(Code::BadMessage)?,
         None => match &gateway.stream.settings.default_model {
             Some(id) => gateway
                 .catalogue
-                .model(id)
+                .model(Some(caller), id)
+                .await
                 .filter(speech)
                 .ok_or(Code::SpeechUnavailable)?,
             None => {
-                let mut speech_models = gateway.catalogue.models();
+                let mut speech_models = gateway.catalogue.models(Some(caller)).await;
                 speech_models.retain(speech);
                 match (speech_models.pop(), speech_models.is_empty()) {
                     (Some(only), true) => only,

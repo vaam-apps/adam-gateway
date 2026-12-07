@@ -253,7 +253,8 @@ async fn proxy(
     let input_chars = request.input.chars().count() as u64;
     let entry = gateway
         .catalogue
-        .model(&request.model)
+        .model(Some(&caller), &request.model)
+        .await
         .ok_or_else(|| GatewayError::ModelNotFound(request.model.clone()))?;
     let synthesizer = (entry.extras.kind == ModelKind::Speech)
         .then(|| gateway.synthesizers.get(&entry.provider).cloned())
