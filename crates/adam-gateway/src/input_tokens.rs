@@ -71,7 +71,8 @@ async fn count(
         .to_owned();
     let entry = gateway
         .catalogue
-        .model(&asked)
+        .model(Some(&caller), &asked)
+        .await
         .ok_or(GatewayError::ModelNotFound(asked))?;
     let provider = gateway
         .providers

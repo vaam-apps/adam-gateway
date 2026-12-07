@@ -1,5 +1,15 @@
 //! The model catalogue: what `GET /v1/models` lists and what routing reads (ADR-0058). The port is
-//! [`Catalogue`]; the first adapter reads the configuration file.
+//! [`Catalogue`]; the first adapter, and today the only one, reads the configuration file ([`ConfigCatalogue`]).
+//! A database adapter is planned (ADR-AG-0010, proposed): it would replace the file once enough customer companies
+//! need models of their own. Nothing in the gateway reads a model except through this port.
+//!
+//! **The shape of the port.** It is async, because a database adapter is. Every method that answers a caller takes
+//! the caller (`Option<&Caller>`), which the file adapter ignores, so a per-caller view can be added in an adapter
+//! without a change at any call site. `None` means no identity: the public model list (`/models`, ADR-0070) has none.
+//! Two paths are different on purpose. [`Catalogue::all_models`] has no caller: it is the unfiltered set that
+//! `/readyz` checks against the wired providers, and it never answers a caller. Startup validation does not use the port at
+//! all: it checks the file's models against its providers and wires on the loaded `Config`, before any adapter exists.
+//! The reconciler reads no model.
 //!
 //! **The gateway does not price calls.** A catalogue entry carries a *display* price so the model list
 //! is OpenRouter-level (a request of the maintainers), and nothing computes with it: cost is the OpenTelemetry Collector's,
@@ -10,11 +20,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
+use crate::identity::Caller;
 use crate::routing::{PickReason, RouteKey, Routing};
 
 /// The price a model is listed at, in nano-USD per million tokens. Display only.
@@ -163,16 +175,21 @@ pub struct ModelEntry {
     pub extras: ModelExtras,
 }
 
-/// The catalogue port.
+/// The catalogue port. A method that answers a caller takes the caller (`None`: no identity, the public list), so a
+/// per-caller view can come without a change at a call site. The file adapter returns the same for everyone.
+#[async_trait]
 pub trait Catalogue: Send + Sync {
-    /// Every model, in a stable order.
-    fn models(&self) -> Vec<Arc<ModelEntry>>;
+    /// The models `caller` sees, in a stable order.
+    async fn models(&self, caller: Option<&Caller>) -> Vec<Arc<ModelEntry>>;
     /// One model by the name a caller used, as the model list shows it. For a model that several providers serve, this
     /// is its first upstream: what a call that has no routing key goes to (an input token count). It picks nothing.
-    fn model(&self, id: &str) -> Option<Arc<ModelEntry>>;
+    async fn model(&self, caller: Option<&Caller>, id: &str) -> Option<Arc<ModelEntry>>;
     /// The upstreams of a model that several providers serve, `None` for any other model (ADR-AG-0006). A call of such
     /// a model picks its upstream with [`SharedModel::pick`].
-    fn shared(&self, id: &str) -> Option<&SharedModel>;
+    async fn shared(&self, caller: Option<&Caller>, id: &str) -> Option<Arc<SharedModel>>;
+    /// Every model, whoever may see it, in the order of [`Catalogue::models`]. For the readiness probe only: it
+    /// answers no caller.
+    async fn all_models(&self) -> Vec<Arc<ModelEntry>>;
 }
 
 /// One provider of a model that more than one provider serves (`models[].upstreams[]`), and the share of the
@@ -260,7 +277,7 @@ impl SharedModel {
 #[derive(Debug)]
 pub struct ConfigCatalogue {
     models: BTreeMap<String, Arc<ModelEntry>>,
-    shared: BTreeMap<String, SharedModel>,
+    shared: BTreeMap<String, Arc<SharedModel>>,
 }
 
 impl ConfigCatalogue {
@@ -308,23 +325,49 @@ impl ConfigCatalogue {
                     }
                 })
                 .collect();
-            self.shared.insert(id, SharedModel { choices });
+            self.shared.insert(id, Arc::new(SharedModel { choices }));
         }
         self
     }
 }
 
-impl Catalogue for ConfigCatalogue {
-    fn models(&self) -> Vec<Arc<ModelEntry>> {
+impl ConfigCatalogue {
+    /// Every model, by id.
+    #[must_use]
+    pub fn models(&self) -> Vec<Arc<ModelEntry>> {
         self.models.values().cloned().collect()
     }
 
-    fn model(&self, id: &str) -> Option<Arc<ModelEntry>> {
+    /// One model by id.
+    #[must_use]
+    pub fn model(&self, id: &str) -> Option<Arc<ModelEntry>> {
         self.models.get(id).cloned()
     }
 
-    fn shared(&self, id: &str) -> Option<&SharedModel> {
-        self.shared.get(id)
+    /// The upstreams of a shared model.
+    #[must_use]
+    pub fn shared(&self, id: &str) -> Option<&SharedModel> {
+        self.shared.get(id).map(Arc::as_ref)
+    }
+}
+
+/// The file describes one catalogue for everyone: the caller is not read.
+#[async_trait]
+impl Catalogue for ConfigCatalogue {
+    async fn models(&self, _caller: Option<&Caller>) -> Vec<Arc<ModelEntry>> {
+        Self::models(self)
+    }
+
+    async fn model(&self, _caller: Option<&Caller>, id: &str) -> Option<Arc<ModelEntry>> {
+        Self::model(self, id)
+    }
+
+    async fn shared(&self, _caller: Option<&Caller>, id: &str) -> Option<Arc<SharedModel>> {
+        self.shared.get(id).cloned()
+    }
+
+    async fn all_models(&self) -> Vec<Arc<ModelEntry>> {
+        Self::models(self)
     }
 }
 
@@ -700,5 +743,75 @@ mod tests {
         assert_eq!(usd_per_unit(0), "0.0000000000");
         assert_eq!(usd_per_unit(1), "0.0000000010");
         assert_eq!(usd_per_unit(3_000_000_000), "3.0000000000");
+    }
+
+    fn caller(account: &str) -> crate::identity::Caller {
+        crate::identity::Caller {
+            account_id: account.to_owned(),
+            azp: None,
+            thread_id: None,
+            message_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_port_lists_every_model_in_id_order_for_any_caller() {
+        let catalogue: Box<dyn Catalogue> = Box::new(ConfigCatalogue::new(vec![
+            entry("sonnet"),
+            entry("alpha"),
+            entry("plain"),
+        ]));
+        let ids = |models: Vec<std::sync::Arc<ModelEntry>>| {
+            models.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
+        };
+        let expected = vec!["alpha", "plain", "sonnet"];
+        assert_eq!(ids(catalogue.models(None).await), expected);
+        assert_eq!(
+            ids(catalogue.models(Some(&caller("account-a"))).await),
+            expected
+        );
+        assert_eq!(
+            ids(catalogue.models(Some(&caller("account-b"))).await),
+            expected
+        );
+        assert_eq!(ids(catalogue.all_models().await), expected);
+    }
+
+    #[tokio::test]
+    async fn the_port_finds_a_model_by_id_and_answers_none_for_an_unknown_one() {
+        let catalogue: Box<dyn Catalogue> = Box::new(ConfigCatalogue::new(vec![entry("plain")]));
+        let who = caller("account-a");
+        assert_eq!(
+            catalogue.model(Some(&who), "plain").await,
+            Some(std::sync::Arc::new(entry("plain")))
+        );
+        assert_eq!(
+            catalogue.model(None, "plain").await,
+            catalogue.model(Some(&who), "plain").await
+        );
+        assert!(catalogue.model(Some(&who), "nope").await.is_none());
+        assert!(catalogue.model(None, "").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_port_hands_out_the_upstreams_of_a_shared_model_only() {
+        let catalogue: Box<dyn Catalogue> = Box::new(shared(&[("first", 50), ("second", 50)]));
+        let who = caller("account-a");
+        let upstreams = catalogue
+            .shared(Some(&who), "sonnet")
+            .await
+            .expect("shared");
+        let key = RouteKey::of("account-a", "sonnet", &serde_json::json!({}), Some("k"));
+        let (picked, _) = upstreams.pick(&Routing { chain: None, key });
+        assert!(["first", "second"].contains(&picked.provider.as_str()));
+        assert!(catalogue.shared(Some(&who), "plain").await.is_none());
+        assert!(catalogue.shared(None, "sonnet").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_empty_catalogue_lists_nothing() {
+        let catalogue = ConfigCatalogue::new(Vec::new());
+        assert!(Catalogue::models(&catalogue, None).await.is_empty());
+        assert!(catalogue.all_models().await.is_empty());
     }
 }
