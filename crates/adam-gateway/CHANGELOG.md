@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.8.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.8.0...adam-gateway-v6.8.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **speech:** ask whisper.cpp for language=auto, since detect_language stops before transcribing ([#116](https://github.com/vaam-apps/adam-gateway/issues/116)) ([d723452](https://github.com/vaam-apps/adam-gateway/commit/d72345234c71a0c68581c751080d25adee849692))
+
+
+### Documentation
+
+* **speech:** DeepInfra's OpenAI-compatible speech call answers raw audio ([#114](https://github.com/vaam-apps/adam-gateway/issues/114)) ([9626d21](https://github.com/vaam-apps/adam-gateway/commit/9626d2174529fb5fa56fc0e81c6efdbd49b742b4))
+
 ## [6.8.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.7.0...adam-gateway-v6.8.0) (2026-12-06)
 
 
