@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "adam-gateway"
-version = "6.8.1"
+version = "6.9.0"
 dependencies = [
  "adam-billing",
  "adam-context",

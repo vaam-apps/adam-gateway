@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.9.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.8.1...adam-gateway-v6.9.0) (2026-12-07)
+
+
+### Features
+
+* **chat:** carry the upstream's reasoning as reasoning_content and report reasoning_tokens ([#120](https://github.com/vaam-apps/adam-gateway/issues/120)) ([5040267](https://github.com/vaam-apps/adam-gateway/commit/5040267e69c107123aaec4e2bdadde64c95eb4f7))
+
+
+### Code Refactoring
+
+* **catalog:** the gateway reads its models through the Catalogue port, the config file its first adapter ([#118](https://github.com/vaam-apps/adam-gateway/issues/118)) ([d2408a3](https://github.com/vaam-apps/adam-gateway/commit/d2408a34e206db69307800b60d7e55b4861a5486))
+
 ## [6.8.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.8.0...adam-gateway-v6.8.1) (2026-12-07)
 
 
