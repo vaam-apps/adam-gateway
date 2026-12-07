@@ -22,10 +22,14 @@
 //!   `https://api.deepinfra.com/v1/openai`, which gives `/v1/openai/audio/speech`: that path answers 401 `missing API key`
 //!   without a key, as `/v1/audio/speech` does, and `/v1/openai/<unknown>` answers 404. *Observed 2026-12-06*, one call each,
 //!   with no key. So **this one adapter serves DeepInfra, and no `deepinfra_tts` adapter is needed**.
-//! - *Unverified* for DeepInfra, no key to try: that the answer to `/v1/openai/audio/speech` is the audio bytes (the reference page
-//!   leaves the 200 schema empty; the native page for `hexgrad/Kokoro-82M` shows a JSON answer with an `audio` field, and that
-//!   is the native `/v1/inference/<model>` API, which the gateway does not call); which `response_format` each model makes;
-//!   the voices of `hexgrad/Kokoro-82M` (its page lists none); `ResembleAI/chatterbox-multilingual` takes a custom voice id
+//! - The answer from DeepInfra's `/v1/openai/audio/speech` is the audio bytes. *Verified 2026-12-07*, a live call through the
+//!   gateway (6.8.0): this adapter, model `hexgrad/Kokoro-82M`, `response_format` `mp3` and no `voice`. DeepInfra answered 200
+//!   with raw MP3 bytes, content type `audio/mpeg`, about 9 KB for an 18-character input. The adapter needs no DeepInfra code.
+//!   (The native page for `hexgrad/Kokoro-82M` shows a JSON answer with an `audio` field. That is the native
+//!   `/v1/inference/<model>` API, which the gateway does not call.)
+//! - *Unverified* for DeepInfra: which `response_format` each other model makes (only `mp3` from `hexgrad/Kokoro-82M` was
+//!   tried); the voices of `hexgrad/Kokoro-82M` (its page lists none, and the call above sent none);
+//!   `ResembleAI/chatterbox-multilingual` takes a custom voice id
 //!   (DeepInfra's voice-creation call, `POST /v1/voices/add`) and its page lists no preset; `Qwen/Qwen3-TTS` lists nine
 //!   presets (Vivian, Serena, Uncle_Fu, Dylan, Eric, Ryan, Aiden, Ono_Anna, Sohee) and output in wav, mp3, flac and pcm. An
 //!   operator lists the voices a model accepts in `models[].voices`; the gateway checks nothing else about them.

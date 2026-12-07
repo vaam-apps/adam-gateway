@@ -309,9 +309,14 @@ models:
 OpenAI, DeepInfra and several self-hosted servers speak it. For DeepInfra, `baseUrl` is `https://api.deepinfra.com/v1/openai`,
 and no second adapter is needed: DeepInfra's reference documents the same JSON at `/v1/audio/speech`, and the `/v1/openai/` path
 answers like it. DeepInfra's native `POST /v1/inference/<model>` is not called. What the adapter relies on is in the module
-documentation (`provider_openai_speech.rs`), as *verified* or *unverified*, with the date and the source. Not verified, for want
-of a key: that DeepInfra's OpenAI-compatible path answers audio bytes, which `response_format` each of `hexgrad/Kokoro-82M`,
-`ResembleAI/chatterbox-multilingual` and `Qwen/Qwen3-TTS` makes, and the voices of the first two.
+documentation (`provider_openai_speech.rs`), as *verified* or *unverified*, with the date and the source.
+
+*Verified 2026-12-07*, a live call through the gateway (6.8.0): the `openai_speech` adapter, model `hexgrad/Kokoro-82M`,
+`response_format` `mp3` and no voice. DeepInfra's `/v1/openai/audio/speech` answered 200 with raw MP3 bytes (`audio/mpeg`, about
+9 KB for 18 characters). The adapter needs no DeepInfra-specific code.
+
+Not verified: which `response_format` each of `ResembleAI/chatterbox-multilingual` and `Qwen/Qwen3-TTS` makes (and the other
+formats of `hexgrad/Kokoro-82M`), and the voices of the first two models.
 
 The port is `Synthesizer` (`synthesize.rs`). It returns the audio as chunks, so no adapter buffers an answer.
 
