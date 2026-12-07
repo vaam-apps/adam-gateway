@@ -611,6 +611,42 @@ async fn a_second_run_finds_everything_replayed_and_the_run_is_clean() {
     assert_eq!(second.exit_code(), 0);
 }
 
+/// The archive holds the 36-character UUID v4 ids of calls before 2026-12-07 and the 26-character ULID ids after it: both are
+/// rebuilt and resent, each with its own meter suffixes.
+#[tokio::test]
+async fn a_uuid_v4_id_and_a_ulid_id_in_the_archive_are_both_resent() {
+    const V4: &str = "9b2f1c64-7d3e-4a58-8f0b-3c6d5e1a7b92";
+    const ULID: &str = "01FWHE4YDGFK1SHH6W1G60EECF";
+    let w = world().await;
+    w.put(
+        DAY4,
+        object(vec![
+            Rec::new(V4, "2026-12-04T07:30:00Z").json(),
+            Rec::new(ULID, "2026-12-04T08:30:00Z").json(),
+        ]),
+    )
+    .await;
+    let summary = w.reconcile(3, false).await.unwrap();
+    assert_eq!(summary.batches, 2, "{summary:?}");
+    assert_eq!(summary.accepted, 6, "{summary:?}");
+    assert_eq!(summary.refused, 0, "{summary:?}");
+    let calls = w.treasury.calls.lock().await.clone();
+    let mut ids: Vec<String> = calls
+        .iter()
+        .flat_map(|c| {
+            c.3.iter()
+                .map(|e| e["eventId"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    ids.sort();
+    let mut want: Vec<String> = [ULID, V4]
+        .iter()
+        .flat_map(|id| ["cached", "input", "output"].map(|m| format!("{id}:{m}")))
+        .collect();
+    want.sort();
+    assert_eq!(ids, want);
+}
+
 #[tokio::test]
 async fn the_cache_write_switch_is_honoured_as_the_live_debit_does() {
     let w = world().await;

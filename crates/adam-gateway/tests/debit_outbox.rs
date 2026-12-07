@@ -366,6 +366,49 @@ async fn a_refusal_waits_in_the_outbox_and_a_new_price_lets_it_through() {
     assert_eq!(w.debits("recorded"), 1);
 }
 
+/// The id is a 26-character ULID text since 2026-12-07, and was a 36-character UUID v4 text before: an entry of either waits in
+/// the outbox and is sent again with its meter suffixes, as it was.
+#[tokio::test]
+async fn an_entry_of_a_uuid_v4_id_and_one_of_a_ulid_id_wait_and_are_sent_again() {
+    let v4 = "9b2f1c64-7d3e-4a58-8f0b-3c6d5e1a7b92";
+    let ulid = "01FWHE4YDGFK1SHH6W1G60EECF";
+    assert_eq!((v4.len(), ulid.len()), (36, 26));
+    assert!(adam_gateway::debit_outbox::valid_event_id(v4));
+    assert!(adam_gateway::debit_outbox::valid_event_id(ulid));
+    let w = World::new(fast());
+    *w.billing.rejection.lock().await = Some((ErrorClass::Invalid, "unpriced_model".to_owned()));
+    w.queue.submit(&event(v4, "acc_a"));
+    w.queue.submit(&event(ulid, "acc_a"));
+    let entries = w.wait_entries(2).await;
+    let mut kept: Vec<&str> = entries.iter().map(|e| e.batch.event_id.as_str()).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [ulid, v4]);
+    for id in [v4, ulid] {
+        assert!(w.store.get(id).await.unwrap().is_some(), "{id}");
+        assert!(
+            w.store.due_at(Reason::Refused, id).await.unwrap().is_some(),
+            "{id}"
+        );
+    }
+    *w.billing.rejection.lock().await = None;
+    let at = later(
+        Utc::now(),
+        FIRST_REFUSAL_WAIT + REFUSAL_WAIT + Duration::from_secs(1),
+    );
+    assert_eq!(w.resender.pass(at).await.recorded, 2);
+    assert!(w.store.entries().await.is_empty());
+    let recorded = w.billing.recorded().await;
+    let mut ids: Vec<&str> = recorded.iter().map(|e| e.event_id.as_str()).collect();
+    ids.sort_unstable();
+    let mut want = Vec::new();
+    for id in [ulid, v4] {
+        for suffix in ["cached", "input", "output"] {
+            want.push(format!("{id}:{suffix}"));
+        }
+    }
+    assert_eq!(ids, want);
+}
+
 #[tokio::test]
 async fn a_stop_with_a_full_queue_moves_what_is_left_to_the_outbox() {
     let w = World::new(DebitSettings {

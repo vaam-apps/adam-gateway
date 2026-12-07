@@ -140,7 +140,7 @@ impl Entry {
 #[error("the debit outbox did not answer")]
 pub struct OutboxError;
 
-/// Whether `id` can be a key's last part: 1 to 128 of `A-Z a-z 0-9 _ -` (the gateway's event ids are UUIDs), and not the
+/// Whether `id` can be a key's last part: 1 to 128 of `A-Z a-z 0-9 _ -` (the gateway's event ids are 26-character ULID texts, and those of earlier versions 36-character UUIDs: both pass), and not the
 /// due set's name.
 #[must_use]
 pub fn valid_event_id(id: &str) -> bool {

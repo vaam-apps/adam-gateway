@@ -144,10 +144,12 @@ fn events(body: &str) -> Vec<Value> {
 }
 
 fn billing_id(usage: &Value) -> String {
-    usage["billing_id"]
+    let id = usage["billing_id"]
         .as_str()
         .unwrap_or_else(|| panic!("no billing_id in {usage}"))
-        .to_owned()
+        .to_owned();
+    common::assert_billing_id_form(&id);
+    id
 }
 
 async fn text(response: reqwest::Response) -> (u16, String) {

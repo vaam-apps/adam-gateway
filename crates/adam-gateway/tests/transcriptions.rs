@@ -291,6 +291,7 @@ async fn a_transcription_is_answered_debited_in_seconds_and_told_its_billing_id(
         assert_eq!(body["usage"]["type"], "duration");
         assert_eq!(body["usage"]["seconds"], 3, "2.3 s are billed as 3");
         let billing_id = body["usage"]["billing_id"].as_str().unwrap().to_owned();
+        common::assert_billing_id_form(&billing_id);
 
         // The upstream got the gateway's own form: its file name, its key, the provider's model name, never the caller's file name.
         let seen = w.fake.seen.lock().await.clone();
@@ -377,6 +378,7 @@ async fn text_and_verbose_json_are_written_by_the_gateway_and_the_length_is_its_
         assert_eq!(text.status(), 200);
         assert_eq!(text.headers()["content-type"], "text/plain; charset=utf-8");
         let billing_id = text.headers()["x-billing-id"].to_str().unwrap().to_owned();
+        common::assert_billing_id_form(&billing_id);
         assert_eq!(text.text().await.unwrap(), "Hello world.");
         let verbose: Value = w
             .call(
