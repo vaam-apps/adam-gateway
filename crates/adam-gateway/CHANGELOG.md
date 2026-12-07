@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.10.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.9.0...adam-gateway-v6.10.0) (2026-12-07)
+
+
+### Features
+
+* **billing:** a call's billing id is a UUID v7 in Crockford base32 (26 characters, time-ordered) ([#121](https://github.com/vaam-apps/adam-gateway/issues/121)) ([2077dee](https://github.com/vaam-apps/adam-gateway/commit/2077dee4b3eb913426651a424f5b7869f46d503b))
+
 ## [6.9.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.8.1...adam-gateway-v6.9.0) (2026-12-07)
 
 
