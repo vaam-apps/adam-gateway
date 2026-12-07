@@ -323,7 +323,7 @@ async fn proxy(
     }
 
     // The call is metered when the audio has been sent: the usage event goes to the sink from the forwarding task.
-    let event_id = uuid::Uuid::new_v4().to_string();
+    let event_id = crate::billing_id::new_billing_id();
     let billing_id = gateway.usage.debits().then(|| event_id.clone());
     let event = UsageEvent {
         account_id: caller.account_id,

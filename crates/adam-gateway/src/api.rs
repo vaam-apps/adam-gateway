@@ -735,7 +735,7 @@ pub(crate) async fn dispatch(
         gateway: Arc::clone(gateway),
         entry: Arc::clone(&entry),
         caller,
-        event_id: uuid::Uuid::new_v4().to_string(),
+        event_id: crate::billing_id::new_billing_id(),
         operation,
         status: upstream.status,
         obs: std::mem::take(obs),

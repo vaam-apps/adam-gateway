@@ -369,7 +369,7 @@ async fn serve(
         codec: start.codec,
         opus,
         started: Instant::now(),
-        event_id: uuid::Uuid::new_v4().to_string(),
+        event_id: crate::billing_id::new_billing_id(),
         occurred_at: chrono::Utc::now(),
         decoded: 0,
         admitted_minutes: 1,

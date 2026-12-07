@@ -337,6 +337,7 @@ async fn a_session_sends_partials_and_finals_closes_a_segment_on_silence_and_is_
         let messages = rest(&mut socket).await;
 
         let (billed, billing_id) = done_of(&messages);
+        common::assert_billing_id_form(&billing_id);
         assert_eq!(billed, 4, "3.1 s are billed as 4 ({adapter:?})");
         assert_eq!(
             &messages[..messages.len() - 1],

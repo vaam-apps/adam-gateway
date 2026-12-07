@@ -1,6 +1,18 @@
 //! A local stub provider and a gateway wired to it, over real sockets. No network beyond loopback.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+/// A call's id is a UUID v7 in Crockford base32: 26 characters of the alphabet, the first `0` to `7` (the owner's decision of
+/// 2026-12-07). Panics with `id` when it is not.
+pub fn assert_billing_id_form(id: &str) {
+    const ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    assert!(
+        id.len() == 26
+            && id.chars().all(|c| ALPHABET.contains(c))
+            && matches!(id.as_bytes()[0], b'0'..=b'7'),
+        "not a 26-character ULID text: {id:?}"
+    );
+}
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;

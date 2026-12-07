@@ -36,7 +36,7 @@ pub mod anthropic;
 pub mod api;
 pub mod audio;
 pub mod background;
-pub(crate) mod billing_id;
+pub mod billing_id;
 pub mod budget;
 pub mod budget_treasury;
 pub mod catalogue;

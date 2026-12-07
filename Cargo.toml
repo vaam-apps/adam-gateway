@@ -105,7 +105,7 @@ tower-http = { version = "0.7", features = ["trace", "cors"] }
 tracing = "0.1"
 tracing-opentelemetry = "0.34"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
 # The gateway's routing key and an upstream's score (ADR-AG-0006): XXH3, whose output is fixed by its specification, so a
 # conversation lands on the same upstream on every replica and after an upgrade. Already in the lockfile through redis with
 # this feature, so it adds no crate. 0.8.21; on crates.io since 2020, kept by DoumanAsh.

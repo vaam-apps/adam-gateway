@@ -356,7 +356,7 @@ async fn proxy(
     };
 
     // The call is metered: the usage event goes to the sink from a task of its own, and the debit follows it.
-    let event_id = uuid::Uuid::new_v4().to_string();
+    let event_id = crate::billing_id::new_billing_id();
     let billed = measured.billed_seconds();
     let billing_id = gateway.usage.debits().then(|| event_id.clone());
     let (duration_ms, _) = obs.timings();

@@ -260,6 +260,7 @@ async fn text_is_spoken_debited_in_characters_and_told_its_billing_id() {
         .to_str()
         .unwrap()
         .to_owned();
+    common::assert_billing_id_form(&billing_id);
     let audio = response.bytes().await.unwrap();
     assert_eq!(&audio[..], [FIRST, SECOND].concat());
 

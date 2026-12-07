@@ -1,7 +1,7 @@
 //! The `billing_id` of a call: the id the gateway debits it under, told to the caller so it can look up what the ledger billed
 //! (the owner's decision of 2026-12-06).
 //!
-//! * **Its value** is exactly the call's `event_id`. The debit's meters are `<event_id>:<meter>`, so the ledger's events for the
+//! * **Its value** is exactly the call's `event_id`, minted by [`new_billing_id`] (a UUID v7 in Crockford base32, 26 characters). The debit's meters are `<event_id>:<meter>`, so the ledger's events for the
 //!   call are `<billing_id>:<meter>` ([`crate::debit`]). Nothing of the debit, the outbox or the reconciler changes.
 //! * **Where.** In the `usage` of each front door's final answer: the Responses object (and its last event, `response.completed`,
 //!   `response.incomplete` or `response.failed`, because a header would go out before the answer ends), the Chat Completions
@@ -17,6 +17,31 @@ use serde_json::Value;
 
 use crate::event::Event;
 use crate::tokens::Usage;
+
+/// The id of a new call: its `event_id` and its `billing_id`.
+///
+/// A UUID v7 (a 48-bit Unix time in milliseconds, then random bits) written as a ULID: its 16 bytes, big-endian, in 26 Crockford
+/// base32 characters. It is shorter than the 36 characters of a UUID's text, and it sorts as text in the order of the time it was
+/// minted, which helps the ledger's `(event_id, occurred_on)` index (the owner's decision of 2026-12-07).
+///
+/// Nothing reads the format back: the outbox, the reconciler and the ledger take an id as a printable string of at most 128
+/// bytes, so the 36-character UUID v4 ids of earlier calls, in the outbox and in the archive, are still accepted.
+#[must_use]
+pub fn new_billing_id() -> String {
+    encode(uuid::Uuid::now_v7().as_bytes())
+}
+
+/// `bytes`, big-endian, in 26 Crockford base32 characters: 128 bits padded with two zero bits in front to 130, as a ULID is.
+fn encode(bytes: &[u8; 16]) -> String {
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let mut n = u128::from_be_bytes(*bytes);
+    let mut out = [0_u8; 26];
+    for slot in out.iter_mut().rev() {
+        *slot = ALPHABET[(n & 31) as usize];
+        n >>= 5;
+    }
+    out.iter().map(|&b| char::from(b)).collect()
+}
 
 /// The field's name, in every `usage`.
 pub(crate) const FIELD: &str = "billing_id";
@@ -241,6 +266,58 @@ mod tests {
     use serde_json::json;
 
     const ID: &str = "4c0f6c1e-0000-4000-8000-000000000001";
+
+    const ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+    #[test]
+    fn a_new_id_is_26_characters_of_the_crockford_alphabet_and_starts_with_0_to_7() {
+        for _ in 0..1000 {
+            let id = new_billing_id();
+            assert_eq!(id.len(), 26, "{id}");
+            assert!(id.chars().all(|c| ALPHABET.contains(c)), "{id}");
+            assert!(matches!(id.as_bytes()[0], b'0'..=b'7'), "{id}");
+        }
+    }
+
+    #[test]
+    fn ids_minted_two_milliseconds_apart_sort_in_time_order_as_strings() {
+        let mut ids = Vec::new();
+        for _ in 0..5 {
+            ids.push(new_billing_id());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(ids, sorted);
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len());
+    }
+
+    #[test]
+    fn an_id_is_a_uuid_v7_of_the_time_it_was_minted() {
+        let before = chrono::Utc::now().timestamp_millis();
+        let id = new_billing_id();
+        let after = chrono::Utc::now().timestamp_millis();
+        // The first 10 characters are the 48-bit time (and the two padding bits), 5 bits each.
+        let time = id[..10].bytes().fold(0_i64, |n, c| {
+            n << 5 | ALPHABET.find(c as char).unwrap() as i64
+        });
+        assert!((before..=after).contains(&time), "{before} {time} {after}");
+    }
+
+    #[test]
+    fn a_fixed_uuid_encodes_to_its_known_ulid_text() {
+        // The UUID v7 of RFC 9562, appendix A.6. Its 128 bits, written as 2 padding bits and 26 groups of 5:
+        //   00 00000 00001 01111 11100 10001 01110 00100 11110 01101 10000 01111 10011 00001
+        //      11001 10001 10001 00110 11100 00001 10000 00110 00000 01110 01110 01100 01111
+        // that is the digits 0 1 15 28 17 14 4 30 13 16 15 19 1 25 17 17 6 28 1 16 6 0 14 14 12 15 of the alphabet, which are
+        //   0 1 F W H E 4 Y D G F K 1 S H H 6 W 1 G 6 0 E E C F
+        // (The first ten characters are the time, 0x017F22E279B0 = 1645557742000 ms, 2022-02-22T19:22:22Z.)
+        let uuid = uuid::Uuid::parse_str("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").unwrap();
+        assert_eq!(encode(uuid.as_bytes()), "01FWHE4YDGFK1SHH6W1G60EECF");
+        assert_eq!(encode(&[0; 16]), "0".repeat(26));
+        assert_eq!(encode(&[0xff; 16]), format!("7{}", "Z".repeat(25)));
+    }
 
     fn done(usage: Value) -> String {
         format!(
