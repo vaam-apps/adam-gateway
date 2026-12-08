@@ -167,6 +167,7 @@ impl PdfInChild {
         bytes: Bytes,
         limits: &DocumentLimits,
     ) -> Result<DocumentTextOut, DocumentError> {
+        let started = std::time::Instant::now();
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
@@ -203,6 +204,12 @@ impl PdfInChild {
             // The future, and with it the child, is dropped: `kill_on_drop` kills it.
             return Err(DocumentError::TimedOut);
         };
+        // `tokio::time::timeout` polls the work before its timer, so a task that is polled late (a busy runtime) sees a
+        // finished child and a passed deadline together, and the work wins. The limit is the wall clock of the child,
+        // so a child that took longer than the limit has timed out, whenever this task got to look.
+        if started.elapsed() >= limits.timeout {
+            return Err(DocumentError::TimedOut);
+        }
         if out.len() > max {
             return Err(DocumentError::TooLarge);
         }
