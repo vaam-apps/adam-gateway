@@ -760,6 +760,68 @@ async fn previous_response_id_passes_through_to_the_provider_that_holds_it_and_i
     );
 }
 
+/// A Responses provider that keeps no response (`keepsResponses: false`, llama.cpp): a chained second call gets the whole
+/// conversation in `input` and no `previous_response_id`, even though the same provider answered the first, and a delete
+/// is not passed on to it.
+#[tokio::test]
+async fn previous_response_id_is_emulated_for_a_responses_provider_that_keeps_no_response() {
+    let (harness, _) = gateway(Options {
+        keeps_responses: false,
+        ..Options::default()
+    })
+    .await;
+    create(
+        &harness,
+        "acc_a",
+        &json!({"model": "m-json", "input": "hi", "metadata": {"stub_id": "resp_first"}}),
+    )
+    .await;
+    stored(&harness, "acc_a", "resp_first").await;
+    let second = create(
+        &harness,
+        "acc_a",
+        &json!({"model": "m-json", "input": "next", "previous_response_id": "resp_first"}),
+    )
+    .await;
+    assert_eq!(second.status(), 200);
+    {
+        let seen = harness.stub.seen.lock().await;
+        let body = &seen.last().unwrap().body;
+        assert!(
+            body.get("previous_response_id").is_none(),
+            "the id never reaches a provider that keeps nothing: {body}"
+        );
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input.len(), 3, "the whole conversation: {input:?}");
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(input[0]["content"][0]["text"], "hi");
+        assert_eq!(input[1]["content"][0]["type"], "output_text", "{input:?}");
+        assert_eq!(input[1]["content"][0]["text"], "the answer");
+        assert_eq!(input[2]["content"][0]["text"], "next");
+    }
+    let deleted = call(
+        &harness,
+        reqwest::Method::DELETE,
+        &format!("{RESPONSES}/resp_first"),
+        "acc_a",
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(deleted.status(), 200);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        harness
+            .stub
+            .seen
+            .lock()
+            .await
+            .iter()
+            .all(|seen| !seen.path.starts_with("DELETE")),
+        "a provider that keeps no response is not asked to delete one"
+    );
+}
+
 #[tokio::test]
 async fn without_a_store_the_endpoints_answer_501_and_a_create_behaves_as_before() {
     let harness = start(Options {

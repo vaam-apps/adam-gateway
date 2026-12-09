@@ -67,6 +67,8 @@ pub struct OpenAiWebSocket {
     /// transport of a create).
     http_base: String,
     http: reqwest::Client,
+    /// Whether the upstream keeps the responses it answers (`providers[].keepsResponses`, default `true`).
+    keeps: bool,
 }
 
 /// What can stop the adapter from being built.
@@ -126,7 +128,16 @@ impl OpenAiWebSocket {
             counter: None,
             http_base,
             http,
+            keeps: true,
         })
+    }
+
+    /// Say whether the upstream keeps the responses it answers, as
+    /// [`OpenAiCompatible::with_keeps_responses`](crate::provider::OpenAiCompatible::with_keeps_responses) does.
+    #[must_use]
+    pub fn with_keeps_responses(mut self, keeps: bool) -> Self {
+        self.keeps = keeps;
+        self
     }
 
     /// The HTTP adapter of the same provider (with its `supports`), which answers the calls that have no
@@ -381,7 +392,7 @@ impl ModelProvider for OpenAiWebSocket {
     }
 
     fn keeps_responses(&self) -> bool {
-        self.wires.contains(&Wire::Responses)
+        self.keeps && self.wires.contains(&Wire::Responses)
     }
 
     async fn delete_response(&self, id: &str) -> Result<(), ProviderError> {

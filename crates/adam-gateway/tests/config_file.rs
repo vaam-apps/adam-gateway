@@ -800,6 +800,32 @@ fn a_provider_declares_the_optional_endpoints_it_implements_and_an_unknown_one_i
     assert!(load(&unknown).is_err());
 }
 
+/// `keepsResponses` is `true` unless the file says otherwise, and only a `responses` upstream may say it.
+#[test]
+fn a_responses_provider_may_say_it_keeps_no_response_and_only_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = example(dir.path());
+    let config = load(&text).expect("the example is valid");
+    assert!(config.providers.iter().all(|p| p.keeps_responses));
+    let none = text.replacen(
+        "    # keepsResponses: false\n",
+        "    keepsResponses: false\n",
+        1,
+    );
+    assert_ne!(none, text);
+    let config = load(&none).expect("valid");
+    assert!(!config.providers[0].keeps_responses);
+    assert!(config.providers[1..].iter().all(|p| p.keeps_responses));
+    let translated = text.replacen(
+        "    upstreamWire: fireworks\n",
+        "    upstreamWire: fireworks\n    keepsResponses: false\n",
+        1,
+    );
+    assert_ne!(translated, text);
+    let shown = errors_of(&translated);
+    assert!(shown.contains("keepsResponses"), "{shown}");
+}
+
 #[test]
 fn the_count_tokenizer_is_read_and_checked() {
     let dir = tempfile::tempdir().unwrap();

@@ -1007,6 +1007,8 @@ pub struct Options {
     pub surfaces: adam_gateway::api::Surfaces,
     /// `providers[].supports` of a Responses provider.
     pub supports: Vec<adam_gateway::provider::ResponsesEndpoint>,
+    /// `providers[].keepsResponses` of a Responses provider (default `true`).
+    pub keeps_responses: bool,
     /// The Responses WebSocket mode's limits (`responses.websocket`).
     pub websocket: adam_gateway::responses_ws::WebsocketSettings,
     /// How the replica runs background responses (`responses.background`).
@@ -1049,6 +1051,7 @@ impl Default for Options {
             base_path: adam_service::base_path::BasePath::root(),
             surfaces: adam_gateway::api::Surfaces::default(),
             supports: Vec::new(),
+            keeps_responses: true,
             websocket: adam_gateway::responses_ws::WebsocketSettings::default(),
             background: adam_gateway::background::BackgroundSettings::default(),
             files: None,
@@ -1074,6 +1077,7 @@ pub async fn start(options: Options) -> Harness {
     };
     let base = format!("http://{addr}/v1/openai");
     let supports = options.supports.clone();
+    let keeps_responses = options.keeps_responses;
     let sse = |wires: Vec<Wire>, key: String| {
         OpenAiCompatible::new(
             "stub".to_owned(),
@@ -1085,6 +1089,7 @@ pub async fn start(options: Options) -> Harness {
         )
         .unwrap()
         .with_supports(supports.clone())
+        .with_keeps_responses(keeps_responses)
     };
     let provider: Arc<dyn ModelProvider> = if let Some(provider) = options.provider {
         provider
@@ -1140,7 +1145,8 @@ pub async fn start(options: Options) -> Harness {
                     Duration::from_secs(10),
                     (mode == TransportMode::WebsocketThenSse).then(|| sse(options.wires, key)),
                 )
-                .unwrap(),
+                .unwrap()
+                .with_keeps_responses(keeps_responses),
             ),
         }
     };

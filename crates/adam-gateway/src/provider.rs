@@ -325,6 +325,8 @@ pub struct OpenAiCompatible {
     target: ProviderTarget,
     client: reqwest::Client,
     supports: Vec<ResponsesEndpoint>,
+    /// Whether the upstream keeps the responses it answers (`providers[].keepsResponses`, default `true`).
+    keeps: bool,
 }
 
 impl OpenAiCompatible {
@@ -371,6 +373,7 @@ impl OpenAiCompatible {
             target,
             client,
             supports: Vec::new(),
+            keeps: true,
         })
     }
 
@@ -378,6 +381,15 @@ impl OpenAiCompatible {
     #[must_use]
     pub fn with_supports(mut self, supports: Vec<ResponsesEndpoint>) -> Self {
         self.supports = supports;
+        self
+    }
+
+    /// Say whether this Responses upstream keeps the responses it answers (`providers[].keepsResponses`). `false` for a
+    /// server that speaks the wire but keeps nothing (llama.cpp): the gateway then serves `previous_response_id` from its
+    /// own store, as for a translated wire, and never asks the upstream to delete a response (ADR-AG-0001).
+    #[must_use]
+    pub fn with_keeps_responses(mut self, keeps: bool) -> Self {
+        self.keeps = keeps;
         self
     }
 }
@@ -401,7 +413,7 @@ impl ModelProvider for OpenAiCompatible {
     }
 
     fn keeps_responses(&self) -> bool {
-        self.wires.contains(&Wire::Responses)
+        self.keeps && self.wires.contains(&Wire::Responses)
     }
 
     async fn delete_response(&self, id: &str) -> Result<(), ProviderError> {

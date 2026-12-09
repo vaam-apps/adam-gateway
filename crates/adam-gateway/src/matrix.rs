@@ -276,7 +276,7 @@ pub fn field(wire: UpstreamWire, field: Field) -> Cell {
     match (field, wire) {
         (Field::PreviousResponseId, Responses) => cell(
             Pass,
-            "when the same provider kept the response; otherwise emulated from the store",
+            "when the same provider kept the response; otherwise, or with `keepsResponses: false`, emulated from the store",
         ),
         (Field::PreviousResponseId, _) => cell(
             Emulate,
