@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.11.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.10.0...adam-gateway-v6.11.0) (2026-12-09)
+
+
+### Features
+
+* **responses:** let a Responses provider say it keeps no response ([#128](https://github.com/vaam-apps/adam-gateway/issues/128)) ([a3ac6fc](https://github.com/vaam-apps/adam-gateway/commit/a3ac6fc77f38671f37cf897170b7925e61047c9a))
+
+
+### Bug Fixes
+
+* **document:** hold the PDF time limit when the task is polled late ([#125](https://github.com/vaam-apps/adam-gateway/issues/125)) ([063a7ed](https://github.com/vaam-apps/adam-gateway/commit/063a7ed3f3108a61ac16d506c830f1d802c7bc94))
+
 ## [6.10.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.9.0...adam-gateway-v6.10.0) (2026-12-07)
 
 
