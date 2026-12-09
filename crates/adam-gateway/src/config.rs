@@ -1548,6 +1548,11 @@ pub struct ProviderSection {
     /// gateway (ADR-AG-0001). The other upstream wires ignore it.
     #[serde(default)]
     pub supports: Vec<ResponsesEndpoint>,
+    /// Whether a `responses` upstream keeps the responses it answers, so a `previous_response_id` can go to it as it is
+    /// (default `true`). `false` for a server that speaks the Responses wire but keeps nothing, such as llama.cpp: the
+    /// gateway then serves `previous_response_id` from its own response store, as it does for a translated wire, and never
+    /// asks the upstream to delete a response (ADR-AG-0001). Only with `upstreamWire: responses`.
+    pub keeps_responses: Option<bool>,
     /// What differs on a self-hosted Chat Completions server. Only with `upstreamWire: chat_completions`: a named
     /// provider's differences are in its adapter, not in the file (ADR-AG-0005).
     pub chat: Option<ChatSection>,
@@ -2246,6 +2251,12 @@ impl Rules for FileConfig {
                     "only with `upstreamWire: chat_completions`",
                 ));
             }
+            if provider.keeps_responses.is_some() && wire != UpstreamWire::Responses {
+                errors.push(FileError::rule(
+                    format!("{key}.keepsResponses"),
+                    "only with `upstreamWire: responses`: the gateway keeps every other wire's responses itself",
+                ));
+            }
             if wire != UpstreamWire::Responses
                 && provider.transport.is_some_and(|t| t != TransportMode::Sse)
             {
@@ -2681,6 +2692,8 @@ pub struct ProviderSettings {
     pub upstream_wire: UpstreamWire,
     /// The optional Responses endpoints it implements.
     pub supports: Vec<ResponsesEndpoint>,
+    /// Whether a Responses upstream keeps the responses it answers (`keepsResponses`, default `true`).
+    pub keeps_responses: bool,
     /// The Chat Completions differences.
     pub chat: ChatFlavour,
     /// The Anthropic differences.
@@ -3109,6 +3122,7 @@ impl Config {
                     read_timeout: Duration::from_secs(provider.read_timeout_secs.unwrap_or(900)),
                     transport: provider.transport.unwrap_or_default(),
                     supports: provider.supports.clone(),
+                    keeps_responses: provider.keeps_responses.unwrap_or(true),
                     upstream_wire: provider.upstream_wire.unwrap_or_default(),
                     gemini: GeminiSettings {
                         thinking: provider

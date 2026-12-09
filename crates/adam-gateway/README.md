@@ -155,7 +155,7 @@ Listing the models and counting input tokens pick nothing: a count goes to the m
 
 ## The adapter matrix
 
-What each upstream wire does with each endpoint and special create field (pass, emulate or refuse) is declared in `src/matrix.rs`. The table is generated into [the adapter matrix](../../docs/adapter-matrix.md), and a test fails when it differs. A provider can narrow it with `supports`.
+What each upstream wire does with each endpoint and special create field (pass, emulate or refuse) is declared in `src/matrix.rs`. The table is generated into [the adapter matrix](../../docs/adapter-matrix.md), and a test fails when it differs. A provider can narrow it with `supports`, and a Responses provider that keeps no response (llama.cpp) says so with `keepsResponses: false`, so its `previous_response_id` is emulated from the store.
 
 ## Conformance
 

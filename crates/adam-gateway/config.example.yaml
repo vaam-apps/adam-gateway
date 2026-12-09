@@ -292,6 +292,9 @@ providers:
     # `responses` upstream reads it; an Anthropic or Gemini provider counts upstream without being listed, and a Chat
     # Completions provider is always counted by the gateway.
     # supports: [compact]
+    # A server that speaks the Responses wire but keeps no response (llama.cpp refuses `previous_response_id`): the gateway serves
+    # the chain from `responses.store` instead of passing the id on. Default true. Only with `upstreamWire: responses`.
+    # keepsResponses: false
   # A named provider that speaks Chat Completions, not Responses: the Responses front door stays, and the gateway
   # translates at its edge. Each named provider has its own wire and its own adapter (ADR-AG-0005), which knows the
   # provider's names for the output limit, the reasoning effort and the usage option, where its usage and reasoning
