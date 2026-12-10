@@ -277,22 +277,22 @@ fn budget_model(reasoning: &str) -> String {
 fn a_table_of_budgets_derives_the_listed_efforts_lowest_first() {
     // The table is written out of order; the listing is not.
     let optional = only(&budget_model(
-        "{ budgets: { high: 4096, low: 1024, medium: 2048 }, defaultEffort: medium, defaultEnabled: true }",
+        "{ budgets: { max: null, high: 8191, low: 512, medium: 2048 }, defaultEffort: medium, defaultEnabled: true }",
     ));
     assert_eq!(
         optional.to_json()["reasoning"],
         json!({
             "mandatory": false,
             "default_enabled": true,
-            "supported_efforts": ["none", "low", "medium", "high"],
+            "supported_efforts": ["none", "low", "medium", "high", "max"],
             "default_effort": "medium",
         })
     );
     // The numbers are not part of the listing.
-    assert!(!optional.to_json().to_string().contains("1024"));
+    assert!(!optional.to_json().to_string().contains("512"));
     // A model that always reasons has no `none`.
     let mandatory = only(&budget_model(
-        "{ mandatory: true, budgets: { low: 1024, max: 8191 } }",
+        "{ mandatory: true, budgets: { low: 512, max: null } }",
     ));
     assert_eq!(
         mandatory.to_json()["reasoning"],
@@ -317,6 +317,8 @@ fn a_table_of_budgets_is_checked_at_load() {
     let none = with("{ budgets: { none: 10 } }");
     assert!(none.contains("models[0].reasoning.budgets.none"), "{none}");
     assert!(none.contains("no budget"), "{none}");
+    // `null` is a level with no limit; for `none` it still says nothing that makes sense.
+    assert!(with("{ budgets: { none: null } }").contains("budgets.none"));
     let zero = with("{ budgets: { low: 0 } }");
     assert!(zero.contains("budgets.low"), "{zero}");
     assert!(zero.contains("at least 1"), "{zero}");
@@ -387,15 +389,25 @@ fn a_model_with_no_table_lists_exactly_what_it_listed() {
     assert!(loaded.extras.reasoning.unwrap().budgets.is_empty());
 }
 
-/// A model that takes a budget: `none`, `low` and `high`; the table is `low` 1024, `high` 8192 (below the entry's 16384).
+/// A model that takes a budget: `none`, `low`, `high` and `max`; the table is `low` 512, `high` 8192 (below the entry's
+/// 16384) and `max` with no limit.
 fn budget_entry() -> ModelEntry {
     let mut model = entry("m-budget", "budget-model", &["text"]);
     model.extras.reasoning = Some(adam_gateway::catalogue::Reasoning {
         mandatory: false,
         default_enabled: None,
-        supported_efforts: vec!["none".to_owned(), "low".to_owned(), "high".to_owned()],
+        supported_efforts: vec![
+            "none".to_owned(),
+            "low".to_owned(),
+            "high".to_owned(),
+            "max".to_owned(),
+        ],
         default_effort: None,
-        budgets: vec![("low".to_owned(), 1024), ("high".to_owned(), 8192)],
+        budgets: vec![
+            ("low".to_owned(), Some(512)),
+            ("high".to_owned(), Some(8192)),
+            ("max".to_owned(), None),
+        ],
     });
     model
 }
@@ -437,7 +449,7 @@ async fn an_effort_with_a_budget_goes_upstream_with_that_budget() {
     )
     .await;
     assert!(sent.get("reasoning").is_none(), "{sent}");
-    assert_eq!(sent["thinking_budget_tokens"], 1024);
+    assert_eq!(sent["thinking_budget_tokens"], 512);
     assert_eq!(sent["model"], "budget-model");
     let high = upstream_body(
         &harness,
@@ -452,7 +464,23 @@ async fn an_effort_with_a_budget_goes_upstream_with_that_budget() {
     )
     .await;
     assert_eq!(kept["reasoning"], json!({"summary": "auto"}));
-    assert_eq!(kept["thinking_budget_tokens"], 1024);
+    assert_eq!(kept["thinking_budget_tokens"], 512);
+}
+
+/// A level the table gives `null` is listed, but the level word and any budget stay out of the body: thinking on, no limit.
+/// Fails first: the body keeps `reasoning.effort: max`.
+#[tokio::test]
+async fn a_level_with_no_limit_sends_neither_the_level_nor_a_budget() {
+    let harness = budget_harness().await;
+    let sent = upstream_body(
+        &harness,
+        json!({"model": "m-budget", "input": "hi", "max_output_tokens": 100, "reasoning": {"effort": "max"}}),
+    )
+    .await;
+    assert!(sent.get("reasoning").is_none(), "{sent}");
+    assert!(sent.get("thinking_budget_tokens").is_none(), "{sent}");
+    assert!(sent.get("reasoning_budget_tokens").is_none(), "{sent}");
+    assert_eq!(sent["model"], "budget-model");
 }
 
 /// `none` turns thinking off upstream and carries no budget; a call with no effort carries none either. Passes before the
@@ -492,7 +520,7 @@ async fn an_effort_the_table_does_not_give_is_refused_as_before() {
         body["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("none, low, high")
+            .contains("none, low, high, max")
     );
     assert!(harness.stub.seen.lock().await.is_empty());
 }

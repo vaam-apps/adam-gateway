@@ -93,11 +93,12 @@ pub struct Reasoning {
     pub supported_efforts: Vec<String>,
     /// The effort used when the caller names none: one of `supported_efforts`.
     pub default_effort: Option<String>,
-    /// The token budget the gateway sends upstream for each effort (`thinking_budget_tokens`), lowest effort first
+    /// The token budget the gateway sends upstream for each effort (`thinking_budget_tokens`), lowest effort first; `None`
+    /// is a level that is listed but has no limit (thinking on, no budget sent)
     /// (draft ADR in `docs/adr/proposed-effort-budgets.md`). Empty: the model has no table and nothing is added to
     /// a call. When set, `supported_efforts` is derived from it at load (`none` when reasoning is optional, then these keys).
     /// Not listed in the model list: the numbers are tuning, the levels are the contract.
-    pub budgets: Vec<(String, u64)>,
+    pub budgets: Vec<(String, Option<u64>)>,
 }
 
 /// OpenRouter's `per_request_limits`, when a model has them.
@@ -502,10 +503,11 @@ impl ModelEntry {
         })
     }
 
-    /// The token budget this model's table gives `effort`, when it has a table and the effort has a budget. `none` has
-    /// none by construction (it turns thinking off), and a model without a table always answers `None`.
+    /// What this model's table says about `effort`: `None` when the table does not name it (or the model has no table),
+    /// `Some(None)` for a level with no limit, `Some(Some(tokens))` for a budget. `none` is never in a table (it turns
+    /// thinking off), so it answers `None`.
     #[must_use]
-    pub fn reasoning_budget(&self, effort: &str) -> Option<u64> {
+    pub fn reasoning_budget(&self, effort: &str) -> Option<Option<u64>> {
         self.extras
             .reasoning
             .as_ref()?

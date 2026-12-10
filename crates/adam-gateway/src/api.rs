@@ -642,7 +642,8 @@ const BUDGET_MEMBERS: [&str; 2] = ["thinking_budget_tokens", "reasoning_budget_t
 /// Sets `thinking_budget_tokens` from the model's table for the request's `reasoning.effort`, and takes the named level out
 /// of the body (the whole `reasoning` object when nothing else is left in it): llama.cpp turns a level into a template
 /// variable and throws when the model's chat template rejects the word, so a model that takes a budget never gets one.
-/// No effort or `none` (thinking off, no budget) add nothing and `none` stays in the body. The budget is capped at
+/// A level the table gives no number (`null`: no limit) loses its `effort` too and gets no budget: thinking stays on and
+/// unrestricted. No effort or `none` (thinking off, no budget) add nothing and `none` stays in the body. The budget is capped at
 /// the caller's `max_output_tokens`: thinking counts toward the output limit, and a lower limit is a ceiling the caller
 /// chose, so the call still works instead of being refused for a number the caller never wrote.
 fn apply_budget(entry: &ModelEntry, request: &mut Value) -> Result<(), GatewayError> {
@@ -661,17 +662,19 @@ fn apply_budget(entry: &ModelEntry, request: &mut Value) -> Result<(), GatewayEr
         .and_then(|r| r.get("effort"))
         .and_then(Value::as_str)
         .and_then(|effort| entry.reasoning_budget(effort));
-    if let Some(mut tokens) = budget {
+    if let Some(tokens) = budget {
         if let Some(reasoning) = object.get_mut("reasoning").and_then(Value::as_object_mut) {
             reasoning.remove("effort");
             if reasoning.is_empty() {
                 object.remove("reasoning");
             }
         }
-        if let Some(limit) = object.get("max_output_tokens").and_then(Value::as_u64) {
-            tokens = tokens.min(limit.max(1));
+        if let Some(mut tokens) = tokens {
+            if let Some(limit) = object.get("max_output_tokens").and_then(Value::as_u64) {
+                tokens = tokens.min(limit.max(1));
+            }
+            object.insert("thinking_budget_tokens".to_owned(), Value::from(tokens));
         }
-        object.insert("thinking_budget_tokens".to_owned(), Value::from(tokens));
     }
     Ok(())
 }

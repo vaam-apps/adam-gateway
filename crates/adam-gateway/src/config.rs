@@ -1863,13 +1863,14 @@ pub struct ReasoningSection {
     /// The effort used when the caller names none; one of `supportedEfforts` (or, with `budgets`, `none` or a key of it).
     pub default_effort: Option<String>,
     /// For a model that takes a token budget and no named level (llama.cpp serving Qwen3.5): the budget in tokens the
-    /// gateway sends as `thinking_budget_tokens` for each effort a caller asks for, e.g. `{ low: 1024, medium: 4096 }`.
-    /// A key is an effort other than `none` (which turns thinking off and has no budget); a value is at least 1 and below
-    /// the model's `maxCompletionTokens`. The model then takes `none` (unless `mandatory`) and the keys, and no other effort:
+    /// gateway sends as `thinking_budget_tokens` for each effort a caller asks for. Recommended entry:
+    /// `{ low: 512, medium: 2048, high: 8192, max: null }`. A key is an effort other than `none` (which turns thinking off and
+    /// has no budget); a value is at least 1 and below the model's `maxCompletionTokens`, or `null` for a level with no limit
+    /// (thinking on, no budget sent) that is still listed. The model then takes `none` (unless `mandatory`) and the keys, and no other effort:
     /// `supportedEfforts` is derived from it and, when also written, must say the same. Only for a model served by providers
     /// with `upstreamWire: responses`. Default: no table, and the call is passed on as it is.
     #[serde(default)]
-    pub budgets: BTreeMap<String, u64>,
+    pub budgets: BTreeMap<String, Option<u64>>,
 }
 
 /// A model's **display** price, in nano-USD per million tokens: the charged price
@@ -2731,12 +2732,14 @@ fn budget_rules(
                 format!("{at}.none"),
                 "`none` turns thinking off and has no budget",
             ));
-        } else if *tokens == 0 {
+        } else if *tokens == Some(0) {
             errors.push(FileError::rule(
                 format!("{at}.{effort}"),
                 "a budget must be at least 1 token",
             ));
-        } else if model.max_completion_tokens > 0 && *tokens >= model.max_completion_tokens {
+        } else if model.max_completion_tokens > 0
+            && tokens.is_some_and(|n| n >= model.max_completion_tokens)
+        {
             errors.push(FileError::rule(
                 format!("{at}.{effort}"),
                 "a budget must be below the model's maxCompletionTokens",
