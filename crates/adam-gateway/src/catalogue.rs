@@ -93,6 +93,11 @@ pub struct Reasoning {
     pub supported_efforts: Vec<String>,
     /// The effort used when the caller names none: one of `supported_efforts`.
     pub default_effort: Option<String>,
+    /// The token budget the gateway sends upstream for each effort (`thinking_budget_tokens`), lowest effort first
+    /// (draft ADR in `docs/adr/proposed-effort-budgets.md`). Empty: the model has no table and nothing is added to
+    /// a call. When set, `supported_efforts` is derived from it at load (`none` when reasoning is optional, then these keys).
+    /// Not listed in the model list: the numbers are tuning, the levels are the contract.
+    pub budgets: Vec<(String, u64)>,
 }
 
 /// OpenRouter's `per_request_limits`, when a model has them.
@@ -495,6 +500,28 @@ impl ModelEntry {
             "is_open_weight": extras.is_open_weight,
             "supported_voices": Value::Null,
         })
+    }
+
+    /// The token budget this model's table gives `effort`, when it has a table and the effort has a budget. `none` has
+    /// none by construction (it turns thinking off), and a model without a table always answers `None`.
+    #[must_use]
+    pub fn reasoning_budget(&self, effort: &str) -> Option<u64> {
+        self.extras
+            .reasoning
+            .as_ref()?
+            .budgets
+            .iter()
+            .find(|(name, _)| name == effort)
+            .map(|(_, tokens)| *tokens)
+    }
+
+    /// Whether this model's catalogue entry carries an effort-to-budget table.
+    #[must_use]
+    pub fn has_budgets(&self) -> bool {
+        self.extras
+            .reasoning
+            .as_ref()
+            .is_some_and(|r| !r.budgets.is_empty())
     }
 
     /// Whether a caller's `reasoning.effort` is one this model lists. A model that names no efforts

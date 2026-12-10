@@ -457,6 +457,13 @@ providers:
 # call that asks for another one: 400, code `reasoning_effort_not_supported`. A model that lists none refuses nothing.
 # The file is refused at load if an effort is not one of those values, defaultEffort is not in supportedEfforts, a
 # mandatory model lists `none`, or the model does not list `reasoning` in supportedParameters.
+# A model that takes a token budget and no named level (llama.cpp serving Qwen3.5) can say so with
+# `reasoning.budgets`, a table from effort to tokens, e.g. `reasoning: { mandatory: false, budgets: { low: 1024, medium: 4096,
+# high: 12288 }, defaultEffort: medium }` on a model served by a `responses` provider. Callers keep sending
+# `reasoning.effort`; the gateway adds `thinking_budget_tokens` with the budget of that effort. The model lists `none`
+# (unless mandatory) and the keys of the table, so `supportedEfforts` is derived, and when written must agree. A key is an
+# effort other than `none`, a value is at least 1 and below `maxCompletionTokens`, and the model must be served only by
+# providers with `upstreamWire: responses`. A caller who sends `thinking_budget_tokens` to it is refused. The numbers are examples.
 models:
   - id: example-model
     name: Example Model

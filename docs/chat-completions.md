@@ -56,7 +56,7 @@ Each field is mapped, ignored for a stated reason, or refused with `400` and a s
 | `tool_choice` | `none`, `auto`, `required` and `{"type": "function", "function": {"name"}}` |
 | `parallel_tool_calls` | Sent as it is |
 | `response_format` | `text` asks for nothing. `json_object` becomes `text.format` `json_object`. `json_schema` becomes `text.format` `json_schema` with its `name`, `schema`, `strict` and `description` |
-| `reasoning_effort` | Sent as `reasoning.effort`, with `reasoning.summary: auto` so the reasoning text comes back (not for `none`). A model whose catalogue entry lists efforts refuses another, as on `/openai/v1/responses` |
+| `reasoning_effort` | Sent as `reasoning.effort`, with `reasoning.summary: auto` so the reasoning text comes back (not for `none`). A model whose catalogue entry lists efforts refuses another, as on `/openai/v1/responses` For a model whose entry has a table of budgets, the effort also sets `thinking_budget_tokens` upstream ([the adapter matrix](adapter-matrix.md#effort-budgets)) |
 | `user` | Sent as `user`. A string of at most 256 bytes |
 
 ### Messages

@@ -21,6 +21,25 @@ A Responses provider can list `input_tokens` and `compact` in `providers[].suppo
 provider as it is, instead of emulated. The other wires ignore `supports`. A Responses provider that keeps no response (llama.cpp)
 sets `providers[].keepsResponses: false`: its `previous_response_id` is emulated from the store, as on a translated wire.
 
+## Effort budgets
+
+Some self-hosted models reason but take no named level: they take a token budget (llama.cpp serving Qwen3.5). A model entry
+can say so with `reasoning.budgets`, a table from effort to tokens, for example `{ low: 1024, medium: 4096, high: 12288 }`.
+Callers keep sending `reasoning.effort`, on `POST /responses` and on the legacy Chat door alike. The rules:
+
+- The model lists `none` (when `reasoning.mandatory` is false) and the keys of the table, lowest first. The list is derived,
+  not written. If `supportedEfforts` is also written, it must say the same, or the file is refused at load.
+- An effort with a budget is passed on as it is, and the gateway adds the top-level `thinking_budget_tokens` with the budget.
+  The budget is cut to the call's `max_output_tokens` when the caller set a lower one.
+- `none` is passed on as `none`, which llama.cpp reads as thinking off. It has no budget. A call with no effort gets no budget.
+- An effort the model does not list is refused with `reasoning_effort_not_supported`, as for any model with a list.
+- A caller who sends `thinking_budget_tokens` or `reasoning_budget_tokens` to such a model is refused (`unknown_parameter`):
+  the gateway's value is the only one. A model with no table is not touched: the body goes on as before.
+- Only the `responses` wire passes the member on. A table on a model served through any other wire is refused at load,
+  because that adapter would drop the field.
+
+The budget numbers are placeholders until measured. The decision is drafted in `docs/adr/proposed-effort-budgets.md`.
+
 <!-- matrix:begin -->
 
 | Endpoint | Responses | Chat Completions (self-hosted) | DeepInfra | OpenRouter | Fireworks AI | Together AI | Mistral AI | Anthropic Messages | Gemini | Anthropic on Bedrock | Anthropic on Vertex AI |
