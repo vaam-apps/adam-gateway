@@ -426,8 +426,8 @@ async fn upstream_body(harness: &common::Harness, body: Value) -> Value {
     seen[before].body.clone()
 }
 
-/// Fails first: the upstream body has no `thinking_budget_tokens`, so the second assertion fails (and until the
-/// `budgets` field exists the file does not compile).
+/// Fails first: the upstream body has no `thinking_budget_tokens`, and still has `reasoning.effort` (and until the
+/// `budgets` field exists the file does not compile). The level word never goes upstream: the template can refuse it.
 #[tokio::test]
 async fn an_effort_with_a_budget_goes_upstream_with_that_budget() {
     let harness = budget_harness().await;
@@ -436,7 +436,7 @@ async fn an_effort_with_a_budget_goes_upstream_with_that_budget() {
         json!({"model": "m-budget", "input": "hi", "reasoning": {"effort": "low"}}),
     )
     .await;
-    assert_eq!(sent["reasoning"]["effort"], "low");
+    assert!(sent.get("reasoning").is_none(), "{sent}");
     assert_eq!(sent["thinking_budget_tokens"], 1024);
     assert_eq!(sent["model"], "budget-model");
     let high = upstream_body(
@@ -445,6 +445,14 @@ async fn an_effort_with_a_budget_goes_upstream_with_that_budget() {
     )
     .await;
     assert_eq!(high["thinking_budget_tokens"], 8192);
+    // What else the caller put in `reasoning` stays; only the level goes.
+    let kept = upstream_body(
+        &harness,
+        json!({"model": "m-budget", "input": "hi", "reasoning": {"effort": "low", "summary": "auto"}}),
+    )
+    .await;
+    assert_eq!(kept["reasoning"], json!({"summary": "auto"}));
+    assert_eq!(kept["thinking_budget_tokens"], 1024);
 }
 
 /// `none` turns thinking off upstream and carries no budget; a call with no effort carries none either. Passes before the

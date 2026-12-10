@@ -29,8 +29,9 @@ Callers keep sending `reasoning.effort`, on `POST /responses` and on the legacy 
 
 - The model lists `none` (when `reasoning.mandatory` is false) and the keys of the table, lowest first. The list is derived,
   not written. If `supportedEfforts` is also written, it must say the same, or the file is refused at load.
-- An effort with a budget is passed on as it is, and the gateway adds the top-level `thinking_budget_tokens` with the budget.
-  The budget is cut to the call's `max_output_tokens` when the caller set a lower one.
+- An effort with a budget is not passed on. The gateway takes `reasoning.effort` out of the body (the `reasoning` object too,
+  when nothing else is in it) and adds the top-level `thinking_budget_tokens` with the budget. The level word stays home
+  because llama.cpp hands it to the model's chat template, which can refuse a word it does not know. The budget is cut to the call's `max_output_tokens` when the caller set a lower one.
 - `none` is passed on as `none`, which llama.cpp reads as thinking off. It has no budget. A call with no effort gets no budget.
 - An effort the model does not list is refused with `reasoning_effort_not_supported`, as for any model with a list.
 - A caller who sends `thinking_budget_tokens` or `reasoning_budget_tokens` to such a model is refused (`unknown_parameter`):
