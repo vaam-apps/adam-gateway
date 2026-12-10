@@ -458,8 +458,8 @@ providers:
 # The file is refused at load if an effort is not one of those values, defaultEffort is not in supportedEfforts, a
 # mandatory model lists `none`, or the model does not list `reasoning` in supportedParameters.
 # A model that takes a token budget and no named level (llama.cpp serving Qwen3.5) can say so with
-# `reasoning.budgets`, a table from effort to tokens, e.g. the recommended `reasoning: { mandatory: false, budgets: { low: 512, medium: 2048,
-# high: 8192, max: null }, defaultEffort: medium }` (`null`: that level has no limit and gets no budget; the numbers are sized
+# `reasoning.budgets`, a table from effort to tokens, e.g. a proposed `reasoning: { mandatory: false, budgets: { low: 512, medium: 2048,
+# high: 8192, max: null }, defaultEffort: medium }` (`null`: that level has no limit and gets no budget; the numbers are a proposal, sized
 # for about 30 tokens per second and remain to be measured) on a model served by a `responses` provider. Callers keep sending
 # `reasoning.effort`; the gateway adds `thinking_budget_tokens` with the budget of that effort. The model lists `none`
 # (unless mandatory) and the keys of the table, so `supportedEfforts` is derived, and when written must agree. A key is an

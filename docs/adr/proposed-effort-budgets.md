@@ -17,7 +17,7 @@ thing, to be kept in step in every client.
 ## Decision
 
 1. The catalogue entry may carry `reasoning.budgets`, a table from effort to tokens, per model
-   and configurable. The recommended entry is `{ low: 512, medium: 2048, high: 8192, max: null }`. Its keys are the efforts
+   and configurable. A proposed entry is `{ low: 512, medium: 2048, high: 8192, max: null }`. Its keys are the efforts
    the catalogue already knows, except `none`. A value is at least 1 and below the model's `maxCompletionTokens`, or `null`:
    a listed level with no limit. The load refuses anything else.
 2. The efforts the model lists are derived from the table: `none` when reasoning is optional (`mandatory: false`), then the
@@ -40,7 +40,7 @@ thing, to be kept in step in every client.
 ## Consequences
 
 - Clients change nothing. An operator tunes the numbers in the catalogue, per model.
-- The recommended numbers are sized for about 30 tokens per second and remain to be measured on the served model.
+- The proposed numbers are sized for about 30 tokens per second and remain to be measured on the served model.
 - A budget is a ceiling, not a promise: the model may think less.
 - A model served through a Chat Completions wire cannot use a table until that adapter maps the budget. That is a later decision.
 - llama.cpp's own behaviour (the field names, `none` as thinking off) was read from its sources and is not verified against a

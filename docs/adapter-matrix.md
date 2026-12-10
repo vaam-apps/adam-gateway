@@ -24,7 +24,7 @@ sets `providers[].keepsResponses: false`: its `previous_response_id` is emulated
 ## Effort budgets
 
 Some self-hosted models reason but take no named level: they take a token budget (llama.cpp serving Qwen3.5). A model entry
-can say so with `reasoning.budgets`, a table from effort to tokens, per model. The recommended entry is `{ low: 512, medium: 2048, high: 8192, max: null }`: `null` means no limit for that level.
+can say so with `reasoning.budgets`, a table from effort to tokens, per model. A proposed entry is `{ low: 512, medium: 2048, high: 8192, max: null }`: `null` means no limit for that level.
 Callers keep sending `reasoning.effort`, on `POST /responses` and on the legacy Chat door alike. The rules:
 
 - The model lists `none` (when `reasoning.mandatory` is false) and the keys of the table, lowest first. The list is derived,
@@ -40,7 +40,7 @@ Callers keep sending `reasoning.effort`, on `POST /responses` and on the legacy 
 - Only the `responses` wire passes the member on. A table on a model served through any other wire is refused at load,
   because that adapter would drop the field.
 
-The recommended numbers are sized for about 30 tokens per second and remain to be measured. The decision is drafted in `docs/adr/proposed-effort-budgets.md`.
+The proposed numbers are sized for about 30 tokens per second and remain to be measured. The decision is drafted in `docs/adr/proposed-effort-budgets.md`.
 
 <!-- matrix:begin -->
 
