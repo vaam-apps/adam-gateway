@@ -45,7 +45,7 @@ base64 = "0.23"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 ciborium = "0.2"
-cratestack-catalog = { version = "=0.21.1", default-features = false, features = ["axum"] }
+cratestack-catalog = { version = "=0.23.1", default-features = false, features = ["axum"] }
 # gzip, for the reconciler's read of the collector's archive (ADR-AG-0008; `GzDecoder` over a byte slice). 1.1.11 of 2026-11-06,
 # on crates.io since 2014, owned by the Rust project (rust-lang/flate2-rs); its default backend is the pure-Rust miniz_oxide.
 flate2 = "1"
