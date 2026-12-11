@@ -753,9 +753,9 @@ dependencies = [
 
 [[package]]
 name = "cratestack-catalog"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93ee1d378e955c0afd4e7d14f8db5a0a323613e9c35f0ad0586e6f2e4dcb62dd"
+checksum = "adf60c4f44a406414a581bcbda0d666b1f60811d383f2850c886e2f0a0eca4d4"
 dependencies = [
  "axum",
  "bytes",
