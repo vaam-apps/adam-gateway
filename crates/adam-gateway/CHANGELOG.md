@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.12.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.11.0...adam-gateway-v6.12.0) (2026-12-11)
+
+
+### Features
+
+* **responses:** map reasoning.effort to a thinking budget for a model with a table ([#138](https://github.com/vaam-apps/adam-gateway/issues/138)) ([202dd1e](https://github.com/vaam-apps/adam-gateway/commit/202dd1e125a2fba7f7b139254716f653b531b87d))
+
 ## [6.11.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.10.0...adam-gateway-v6.11.0) (2026-12-09)
 
 
