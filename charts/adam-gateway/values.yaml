@@ -185,6 +185,8 @@ config:
   # `defaultParameters`, extra `displayPricing` prices, and `reasoning: { mandatory, defaultEnabled,
   # supportedEfforts, defaultEffort }`. An effort is a Responses API `reasoning.effort` value
   # (none, minimal, low, medium, high, xhigh, max); a model that lists efforts refuses any other with a 400.
+  # A model that takes a token budget instead of a level may carry `reasoning.budgets` (effort to tokens, proposed
+  # `{ low: 512, medium: 2048, high: 8192, max: null }`, `null` being no limit); its efforts are then derived from the table. Optional; no default changes.
   # The service's `config.example.yaml` documents every key (ADR-0058, amended 2026-11-30).
   models:
     - id: llama

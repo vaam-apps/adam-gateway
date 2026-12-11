@@ -1860,8 +1860,17 @@ pub struct ReasoningSection {
     /// The `reasoning.effort` values it takes (default: none named, nothing refused).
     #[serde(default)]
     pub supported_efforts: Vec<String>,
-    /// The effort used when the caller names none; one of `supportedEfforts`.
+    /// The effort used when the caller names none; one of `supportedEfforts` (or, with `budgets`, `none` or a key of it).
     pub default_effort: Option<String>,
+    /// For a model that takes a token budget and no named level (llama.cpp serving Qwen3.5): the budget in tokens the
+    /// gateway sends as `thinking_budget_tokens` for each effort a caller asks for. A proposed entry:
+    /// `{ low: 512, medium: 2048, high: 8192, max: null }`. A key is an effort other than `none` (which turns thinking off and
+    /// has no budget); a value is at least 1 and below the model's `maxCompletionTokens`, or `null` for a level with no limit
+    /// (thinking on, no budget sent) that is still listed. The model then takes `none` (unless `mandatory`) and the keys, and no other effort:
+    /// `supportedEfforts` is derived from it and, when also written, must say the same. Only for a model served by providers
+    /// with `upstreamWire: responses`. Default: no table, and the call is passed on as it is.
+    #[serde(default)]
+    pub budgets: BTreeMap<String, Option<u64>>,
 }
 
 /// A model's **display** price, in nano-USD per million tokens: the charged price
@@ -2323,7 +2332,7 @@ impl Rules for FileConfig {
                     ));
                 }
             }
-            model_extras_rules(model, &key, &mut errors);
+            model_extras_rules(model, &key, &self.providers, &mut errors);
         }
         errors
     }
@@ -2583,7 +2592,12 @@ fn speech_section_rules(section: &TranscriptionSection, errors: &mut Vec<FileErr
 }
 
 /// The rules for the OpenRouter fields and the reasoning levels of one model.
-fn model_extras_rules(model: &ModelSection, key: &str, errors: &mut Vec<FileError>) {
+fn model_extras_rules(
+    model: &ModelSection,
+    key: &str,
+    providers: &[ProviderSection],
+    errors: &mut Vec<FileError>,
+) {
     for (name, value) in [
         ("canonicalSlug", &model.canonical_slug),
         ("modality", &model.modality),
@@ -2648,12 +2662,22 @@ fn model_extras_rules(model: &ModelSection, key: &str, errors: &mut Vec<FileErro
             ));
         }
     }
+    let efforts = if reasoning.budgets.is_empty() {
+        reasoning.supported_efforts.clone()
+    } else {
+        budget_rules(model, reasoning, &at, providers, errors);
+        efforts_of_budgets(reasoning)
+    };
     if let Some(default) = &reasoning.default_effort
-        && !reasoning.supported_efforts.contains(default)
+        && !efforts.contains(default)
     {
         errors.push(FileError::rule(
             format!("{at}.defaultEffort"),
-            "must be one of supportedEfforts",
+            if reasoning.budgets.is_empty() {
+                "must be one of supportedEfforts"
+            } else {
+                "must be `none` (when the model is not mandatory) or a key of budgets"
+            },
         ));
     }
     if reasoning.mandatory == Some(true) && reasoning.supported_efforts.iter().any(|e| e == "none")
@@ -2668,6 +2692,86 @@ fn model_extras_rules(model: &ModelSection, key: &str, errors: &mut Vec<FileErro
             format!("{key}.supportedParameters"),
             "a model with `reasoning` levels must list `reasoning` as a supported parameter",
         ));
+    }
+}
+
+/// The efforts a table of budgets gives a model, lowest first: `none` when the model may also not reason, then each key of
+/// the table in the order of [`REASONING_EFFORTS`]. A key that is not an effort is left out (the load refuses it).
+fn efforts_of_budgets(reasoning: &ReasoningSection) -> Vec<String> {
+    let mut efforts = Vec::new();
+    if reasoning.mandatory != Some(true) {
+        efforts.push("none".to_owned());
+    }
+    efforts.extend(
+        REASONING_EFFORTS
+            .iter()
+            .filter(|effort| **effort != "none" && reasoning.budgets.contains_key(**effort))
+            .map(|effort| (*effort).to_owned()),
+    );
+    efforts
+}
+
+/// The rules of `reasoning.budgets` (a non-empty table): its keys and values, its agreement with `supportedEfforts`, and the
+/// providers that would drop the field it makes the gateway send.
+fn budget_rules(
+    model: &ModelSection,
+    reasoning: &ReasoningSection,
+    at: &str,
+    providers: &[ProviderSection],
+    errors: &mut Vec<FileError>,
+) {
+    let at = format!("{at}.budgets");
+    for (effort, tokens) in &reasoning.budgets {
+        if !REASONING_EFFORTS.contains(&effort.as_str()) {
+            errors.push(FileError::rule(
+                format!("{at}.{effort}"),
+                "each key must be a Responses API `reasoning.effort` value: minimal, low, medium, high, xhigh or max",
+            ));
+        } else if effort == "none" {
+            errors.push(FileError::rule(
+                format!("{at}.none"),
+                "`none` turns thinking off and has no budget",
+            ));
+        } else if *tokens == Some(0) {
+            errors.push(FileError::rule(
+                format!("{at}.{effort}"),
+                "a budget must be at least 1 token",
+            ));
+        } else if model.max_completion_tokens > 0
+            && tokens.is_some_and(|n| n >= model.max_completion_tokens)
+        {
+            errors.push(FileError::rule(
+                format!("{at}.{effort}"),
+                "a budget must be below the model's maxCompletionTokens",
+            ));
+        }
+    }
+    if !reasoning.supported_efforts.is_empty() {
+        let derived = efforts_of_budgets(reasoning);
+        let derived: BTreeSet<&str> = derived.iter().map(String::as_str).collect();
+        let listed: BTreeSet<&str> = reasoning
+            .supported_efforts
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if derived != listed {
+            errors.push(FileError::rule(
+                at.clone(),
+                "supportedEfforts must list the efforts the budgets give (`none` when the model is not mandatory, and each key of budgets), or be left out",
+            ));
+        }
+    }
+    // Only a Responses provider passes the body on, so only there does `thinking_budget_tokens` reach the server.
+    for upstream in model.upstreams() {
+        if let Some(provider) = providers.iter().find(|p| p.id == upstream.provider)
+            && provider.upstream_wire.unwrap_or_default() != UpstreamWire::Responses
+        {
+            errors.push(FileError::rule(
+                at.clone(),
+                "only for a model served by providers with `upstreamWire: responses`: another wire would drop `thinking_budget_tokens`",
+            ));
+            break;
+        }
     }
 }
 
@@ -3578,8 +3682,20 @@ impl Config {
                         reasoning: m.reasoning.as_ref().map(|r| Reasoning {
                             mandatory: r.mandatory.unwrap_or(false),
                             default_enabled: r.default_enabled,
-                            supported_efforts: r.supported_efforts.clone(),
+                            supported_efforts: if r.budgets.is_empty() {
+                                r.supported_efforts.clone()
+                            } else {
+                                efforts_of_budgets(r)
+                            },
                             default_effort: r.default_effort.clone(),
+                            budgets: REASONING_EFFORTS
+                                .iter()
+                                .filter_map(|effort| {
+                                    r.budgets
+                                        .get(*effort)
+                                        .map(|tokens| ((*effort).to_owned(), *tokens))
+                                })
+                                .collect(),
                         }),
                         count_tokenizer: m.count_tokenizer,
                         expiration_date: m.expiration_date.clone(),

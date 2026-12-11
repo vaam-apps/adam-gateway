@@ -536,6 +536,13 @@ pub(crate) async fn admit(
         .cloned()
         .ok_or(GatewayError::UnsupportedWire)?;
 
+    // A model whose entry carries a table of budgets (draft ADR `docs/adr/proposed-effort-budgets.md`) takes a token budget
+    // where others take a level: the caller keeps sending `reasoning.effort`, and the gateway adds the budget the table
+    // gives it. Only a Responses upstream passes the member on, so no other wire gets it (the load refuses the pairing).
+    if entry.has_budgets() && provider.upstream_wire() == UpstreamWire::Responses {
+        apply_budget(&entry, &mut request)?;
+    }
+
     // A `compaction` item left in the input is not the gateway's (the front door expanded its own): only a
     // Responses upstream can read it (ADR-AG-0001, decision 9).
     if provider.upstream_wire() != UpstreamWire::Responses
@@ -626,6 +633,50 @@ pub(crate) async fn admit(
         keep,
         slot,
     })
+}
+
+/// The members llama.cpp reads as a thinking budget. A caller never sets them for a model with a table: the gateway's value
+/// is the only one, and a second silent winner would hide which one applied.
+const BUDGET_MEMBERS: [&str; 2] = ["thinking_budget_tokens", "reasoning_budget_tokens"];
+
+/// Sets `thinking_budget_tokens` from the model's table for the request's `reasoning.effort`, and takes the named level out
+/// of the body (the whole `reasoning` object when nothing else is left in it): llama.cpp turns a level into a template
+/// variable and throws when the model's chat template rejects the word, so a model that takes a budget never gets one.
+/// A level the table gives no number (`null`: no limit) loses its `effort` too and gets no budget: thinking stays on and
+/// unrestricted. No effort or `none` (thinking off, no budget) add nothing and `none` stays in the body. The budget is capped at
+/// the caller's `max_output_tokens`: thinking counts toward the output limit, and a lower limit is a ceiling the caller
+/// chose, so the call still works instead of being refused for a number the caller never wrote.
+fn apply_budget(entry: &ModelEntry, request: &mut Value) -> Result<(), GatewayError> {
+    let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
+        "the body is not a JSON object",
+    ))?;
+    if let Some(member) = BUDGET_MEMBERS.iter().find(|m| object.contains_key(**m)) {
+        return Err(GatewayError::ChatRefused {
+            code: "unknown_parameter",
+            param: (*member).to_owned(),
+            why: "the gateway sets the thinking budget of this model from reasoning.effort",
+        });
+    }
+    let budget = object
+        .get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .and_then(Value::as_str)
+        .and_then(|effort| entry.reasoning_budget(effort));
+    if let Some(tokens) = budget {
+        if let Some(reasoning) = object.get_mut("reasoning").and_then(Value::as_object_mut) {
+            reasoning.remove("effort");
+            if reasoning.is_empty() {
+                object.remove("reasoning");
+            }
+        }
+        if let Some(mut tokens) = tokens {
+            if let Some(limit) = object.get("max_output_tokens").and_then(Value::as_u64) {
+                tokens = tokens.min(limit.max(1));
+            }
+            object.insert("thinking_budget_tokens".to_owned(), Value::from(tokens));
+        }
+    }
+    Ok(())
 }
 
 impl Admitted {
