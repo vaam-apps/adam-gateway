@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.13.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.12.0...adam-gateway-v6.13.0) (2026-12-14)
+
+
+### Features
+
+* **gateway:** cap a provider's calls in flight and answer 429 model_busy past it ([#140](https://github.com/vaam-apps/adam-gateway/issues/140)) ([88acda7](https://github.com/vaam-apps/adam-gateway/commit/88acda7c862947f7c474bc2362312b077c65ade4))
+
 ## [6.12.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.11.0...adam-gateway-v6.12.0) (2026-12-11)
 
 
