@@ -20,7 +20,7 @@
 //! | `BudgetSource` | [`budget`] | `TreasuryBudget` ([`budget_treasury`], adam-treasury's `getAllowed`); `Unwired` when no source is named |
 //! | `CallerIdentity` | [`identity`] | `TrustedHeaders`, set by the edge verifier |
 //! | `RateStore` | [`limits`] | `RedisStore` of `adam-request-verify`, fixed windows in Redis (`limits`) |
-//! | `InFlightStore` | [`in_flight`] | `RedisInFlight`, a lease set per person in the Redis of `limits` (`budget.maxInFlight`, ADR-AG-0004) |
+//! | `InFlightStore` | [`in_flight`] | `RedisInFlight`, a lease set per person in the Redis of `limits` (`budget.maxInFlight`, ADR-AG-0004); a second set per provider (`providers[].maxConcurrent`, ADR-AG-NNNN, proposed) |
 //! | `ResponseStore` | [`store`] | `RedisResponseStore` (`responses.store.redis`) and `MemoryResponseStore` (ADR-AG-0001) |
 //! | `DocumentText` | [`document`] | `PlainText`; `NoDocumentText` refuses every call. [`files`] checks an `input_file` first (ADR-AG-0009). Nothing in the request path calls them yet |
 //! | `FileSource` | [`file_source`] | `NoFileSource` refuses every call; the S3 adapter comes with the wiring. A file id is read for the caller's account only |

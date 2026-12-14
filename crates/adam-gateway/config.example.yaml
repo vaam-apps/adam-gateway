@@ -396,6 +396,11 @@ providers:
     wires: [responses]
     apiKey: { file: /secrets/provider-llama/apiKey }
     readTimeoutSecs: 900
+    # The most calls this server runs at once (a llama.cpp server with 3 slots: 3). The call past it is a 429
+    # `model_busy` with `Retry-After: busyRetryAfterSecs` (default 5), at once, before the server is asked. Counted
+    # in `limits.redis`, so the replicas share the count and `limits` is required. Absent: no cap.
+    # maxConcurrent: 3
+    # busyRetryAfterSecs: 5
   # A self-hosted server that speaks Chat Completions, such as vLLM or llama.cpp's `/v1/chat/completions`:
   # `upstreamWire: chat_completions`, the generic adapter, with the `chat` block for what differs. Reasoning effort:
   # `reasoning_effort` (default) or `reasoning_object` (`reasoning: {effort}`). Output limit: `max_tokens` (default) or

@@ -71,6 +71,8 @@ pub struct Gateway {
     pub limits: Option<crate::limits::ModelLimits>,
     /// The cap on each person's metered calls in flight (`budget.maxInFlight`, ADR-AG-0004), when it is on.
     pub in_flight: Option<crate::in_flight::InFlight>,
+    /// The cap on a provider's calls in flight (`providers[].maxConcurrent`), by provider id. A provider with no entry has no cap.
+    pub provider_caps: HashMap<String, crate::in_flight::ProviderCap>,
     /// Where the Responses API's state lives (`responses.store`), when the file names one. Without it, retrieve, delete and
     /// input items answer 501 and a create keeps nothing (ADR-AG-0001).
     pub responses: Option<Arc<dyn crate::store::ResponseStore>>,
@@ -411,7 +413,7 @@ pub(crate) struct Admitted {
     keep: Option<crate::responses::Keep>,
     /// The call's slot of the in-flight cap (ADR-AG-0004): it goes to the call's [`Recorder`], and dropping the call
     /// anywhere before gives it back.
-    slot: Option<crate::in_flight::Slot>,
+    slot: crate::in_flight::Slots,
 }
 
 /// The steps every front door shares (ADR-0058): caller, model, effort, provider, balance, the provider call, and
@@ -619,10 +621,15 @@ pub(crate) async fn admit(
     }
     // ADR-AG-0004: after the rate limit and before the balance, so a call over the cap costs neither. A refusal of the
     // balance drops the slot, which gives it back.
-    let slot = match &gateway.in_flight {
-        Some(cap) => Some(cap.admit(&caller).await?),
-        None => None,
-    };
+    let mut slot = crate::in_flight::Slots::default();
+    if let Some(cap) = &gateway.in_flight {
+        slot.push(cap.admit(&caller).await?);
+    }
+    // The provider's own cap: its slots are full, so the model is busy. A 429 `model_busy` before the balance and the
+    // provider, so it costs neither; the person's slot just taken goes back with the refusal.
+    if let Some(cap) = gateway.provider_caps.get(&entry.provider) {
+        slot.push(cap.admit(&entry.id).await?);
+    }
     gateway.budget.admit(&caller).await?;
 
     Ok(Admitted {
@@ -1046,7 +1053,7 @@ struct Recorder {
     obs: CallObs,
     /// The call's slot of the in-flight cap (ADR-AG-0004), given back once the debit is queued, or when the call ends
     /// without one.
-    slot: Option<crate::in_flight::Slot>,
+    slot: crate::in_flight::Slots,
 }
 
 impl Recorder {
@@ -1122,7 +1129,7 @@ impl Recorder {
 pub(crate) fn spawn_record(
     gateway: &Arc<Gateway>,
     event: UsageEvent,
-    slot: Option<crate::in_flight::Slot>,
+    slot: crate::in_flight::Slots,
 ) {
     let sink = Arc::clone(&gateway.usage);
     let telemetry = gateway.telemetry.clone();

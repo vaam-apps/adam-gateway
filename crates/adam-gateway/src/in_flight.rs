@@ -175,23 +175,105 @@ impl InFlight {
     /// [`GatewayError::TooManyInFlight`] when the account holds `max` slots; [`GatewayError::LimitUnavailable`] when the
     /// store does not answer (fail closed).
     pub async fn admit(&self, caller: &Caller) -> Result<Slot, GatewayError> {
+        self.take(&caller.account_id)
+            .await?
+            .ok_or(GatewayError::TooManyInFlight { max: self.max })
+    }
+
+    /// Take a slot under `holder`, or `None` when it holds `max` already.
+    ///
+    /// # Errors
+    /// [`GatewayError::LimitUnavailable`] when the store does not answer (fail closed).
+    async fn take(&self, holder: &str) -> Result<Option<Slot>, GatewayError> {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let lease = Self::lease(self.clock.as_ref(), self.lease_secs);
         let taken = self
             .store
-            .take(&caller.account_id, &id, lease, self.max)
+            .take(holder, &id, lease, self.max)
             .await
             .map_err(|_| GatewayError::LimitUnavailable)?;
-        if !taken {
-            return Err(GatewayError::TooManyInFlight { max: self.max });
+        Ok(taken.then(|| {
+            Slot::hold(
+                Arc::clone(&self.store),
+                Arc::clone(&self.clock),
+                holder.to_owned(),
+                id,
+                self.lease_secs,
+            )
+        }))
+    }
+}
+
+/// The default of `providers[].busyRetryAfterSecs`, seconds.
+pub const DEFAULT_BUSY_RETRY_AFTER_SECS: u64 = 5;
+
+/// The highest `providers[].maxConcurrent` a file may set.
+pub const MAX_CONCURRENT_LIMIT: u64 = 10_000;
+
+/// The cap on one provider's calls in flight (`providers[].maxConcurrent`, ADR-AG-NNNN, proposed): the slots of one provider
+/// are counted with the same leases as a person's, under a key of their own, so every replica that shares the Redis shares the
+/// count. A call over the cap is a 429 `model_busy` before the provider is asked.
+pub struct ProviderCap {
+    provider: String,
+    flight: InFlight,
+    retry_after: u64,
+}
+
+impl ProviderCap {
+    /// A cap of `max` calls at once on `provider`, counted in `store`, that tells a refused caller to wait `retry_after`
+    /// seconds.
+    #[must_use]
+    pub fn new(
+        provider: String,
+        max: u64,
+        retry_after: u64,
+        store: Arc<dyn InFlightStore>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            provider,
+            flight: InFlight::new(max, store, clock),
+            retry_after,
         }
-        Ok(Slot::hold(
-            Arc::clone(&self.store),
-            Arc::clone(&self.clock),
-            caller.account_id.clone(),
-            id,
-            self.lease_secs,
-        ))
+    }
+
+    /// The same with leases of `secs` (at least 1), for a test.
+    #[must_use]
+    pub fn with_lease_secs(mut self, secs: u64) -> Self {
+        self.flight = self.flight.with_lease_secs(secs);
+        self
+    }
+
+    /// Take a slot of the provider for a call to `model`, or refuse the call.
+    ///
+    /// # Errors
+    /// [`GatewayError::ModelBusy`] when the provider holds `max` slots; [`GatewayError::LimitUnavailable`] when the store does
+    /// not answer (fail closed).
+    pub async fn admit(&self, model: &str) -> Result<Slot, GatewayError> {
+        self.flight
+            .take(&self.provider)
+            .await?
+            .ok_or_else(|| GatewayError::ModelBusy {
+                model: model.to_owned(),
+                retry_after: self.retry_after,
+            })
+    }
+}
+
+/// The slots one call holds: the person's, and the provider's. Dropping them gives them back, on every path.
+#[derive(Debug, Default)]
+pub struct Slots(Vec<Slot>);
+
+impl From<Option<Slot>> for Slots {
+    fn from(slot: Option<Slot>) -> Self {
+        Self(slot.into_iter().collect())
+    }
+}
+
+impl Slots {
+    /// Hold `slot` too.
+    pub fn push(&mut self, slot: Slot) {
+        self.0.push(slot);
     }
 }
 

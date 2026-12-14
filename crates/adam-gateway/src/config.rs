@@ -1400,6 +1400,56 @@ fn in_flight_rules(file: &FileConfig, max: u64, errors: &mut Vec<FileError>) {
     }
 }
 
+/// The rules of `providers[].maxConcurrent` and `busyRetryAfterSecs` (ADR-AG-NNNN, proposed).
+fn max_concurrent_rules(
+    key: &str,
+    provider: &ProviderSection,
+    has_limits: bool,
+    errors: &mut Vec<FileError>,
+) {
+    if provider.busy_retry_after_secs.is_some() && provider.max_concurrent.is_none() {
+        errors.push(FileError::rule(
+            format!("{key}.busyRetryAfterSecs"),
+            "only with `maxConcurrent`",
+        ));
+    }
+    if provider.busy_retry_after_secs == Some(0) {
+        errors.push(FileError::rule(
+            format!("{key}.busyRetryAfterSecs"),
+            "expected at least 1",
+        ));
+    }
+    let Some(max) = provider.max_concurrent else {
+        return;
+    };
+    let at = format!("{key}.maxConcurrent");
+    if !(1..=crate::in_flight::MAX_CONCURRENT_LIMIT).contains(&max) {
+        errors.push(FileError::rule(
+            at.clone(),
+            format!(
+                "expected a whole number from 1 to {}",
+                crate::in_flight::MAX_CONCURRENT_LIMIT
+            ),
+        ));
+    }
+    if provider
+        .wires
+        .iter()
+        .any(|w| matches!(w, Wire::Transcriptions | Wire::Speech))
+    {
+        errors.push(FileError::rule(
+            at.clone(),
+            "only for a text provider: the speech doors do not use it",
+        ));
+    }
+    if !has_limits {
+        errors.push(FileError::rule(
+            at,
+            "is counted in the Redis of the rate limits: add `limits` with its `redis`, or remove it",
+        ));
+    }
+}
+
 /// The rules of `budget.treasury`.
 fn treasury_rules(section: &TreasurySection, mode: Option<&str>, errors: &mut Vec<FileError>) {
     if BudgetModeSetting::parse(mode) == Ok(BudgetModeSetting::Off) {
@@ -1533,6 +1583,12 @@ pub struct ProviderSection {
     pub genai_name: Option<String>,
     /// Seconds to wait for each piece of an answer (default 900; a llama.cpp model that is asleep is slow).
     pub read_timeout_secs: Option<u64>,
+    /// The most calls this provider runs at once, 1 to 10000 (ADR-AG-NNNN, proposed). A call over it is a 429 `model_busy` at
+    /// once, before the provider is asked. Absent: no cap. Counted in the Redis of `limits` (`limits.redis`), so every replica
+    /// shares the count, and it needs that section. For a text provider only (not `transcriptions` or `speech`).
+    pub max_concurrent: Option<u64>,
+    /// The `Retry-After` of a `model_busy` answer, seconds (default 5, at least 1). Only with `maxConcurrent`.
+    pub busy_retry_after_secs: Option<u64>,
     /// How the gateway reaches it: `sse` (default), `websocket` (the Responses WebSocket mode; a refused
     /// upgrade fails the call) or `websocket_then_sse` (SSE only when the upgrade is refused).
     pub transport: Option<TransportMode>,
@@ -2197,6 +2253,7 @@ impl Rules for FileConfig {
                     "name at least one wire",
                 ));
             }
+            max_concurrent_rules(&key, provider, self.limits.is_some(), &mut errors);
             if provider.read_timeout_secs == Some(0) {
                 errors.push(FileError::rule(
                     format!("{key}.readTimeoutSecs"),
@@ -2790,6 +2847,10 @@ pub struct ProviderSettings {
     pub genai_name: String,
     /// The wait for each piece of an answer.
     pub read_timeout: Duration,
+    /// The most calls it runs at once (`maxConcurrent`), when it is capped.
+    pub max_concurrent: Option<u64>,
+    /// The `Retry-After` of a `model_busy` answer, seconds.
+    pub busy_retry_after_secs: u64,
     /// How it is reached.
     pub transport: TransportMode,
     /// The wire it speaks upstream.
@@ -3224,6 +3285,10 @@ impl Config {
                         .clone()
                         .unwrap_or_else(|| "openai".to_owned()),
                     read_timeout: Duration::from_secs(provider.read_timeout_secs.unwrap_or(900)),
+                    max_concurrent: provider.max_concurrent,
+                    busy_retry_after_secs: provider
+                        .busy_retry_after_secs
+                        .unwrap_or(crate::in_flight::DEFAULT_BUSY_RETRY_AFTER_SECS),
                     transport: provider.transport.unwrap_or_default(),
                     supports: provider.supports.clone(),
                     keeps_responses: provider.keeps_responses.unwrap_or(true),

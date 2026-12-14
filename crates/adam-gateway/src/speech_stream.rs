@@ -788,7 +788,7 @@ impl Session {
             let mut event = self.usage_event(decoded_ms, billed);
             event.trace = obs.trace_ids();
             event.duration_ms = obs.timings().0;
-            spawn_record(&self.gateway, event, None);
+            spawn_record(&self.gateway, event, crate::in_flight::Slots::default());
         }
         tracing::info!(
             segments = self.segments,

@@ -18,7 +18,7 @@ use adam_gateway::config::{
 use adam_gateway::debit::{DebitQueue, DebitingSink};
 use adam_gateway::debit_outbox::{Outbox, OutboxStore, RedisOutbox, Resender};
 use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
-use adam_gateway::in_flight::{InFlight, RedisInFlight};
+use adam_gateway::in_flight::{InFlight, ProviderCap, RedisInFlight};
 use adam_gateway::limits::ModelLimits;
 use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode, UpstreamWire};
 use adam_gateway::provider_anthropic::AnthropicMessages;
@@ -403,15 +403,17 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         None => None,
     };
     // The rate limits and the cap on calls in flight (ADR-AG-0004) count in the same Redis, over one connection.
-    let (limits, in_flight) = match &config.limits {
+    let (limits, in_flight, provider_caps) = match &config.limits {
         Some(settings) => {
             let redis = limits_redis(settings).await?;
             let in_flight = config
                 .max_in_flight
                 .map(|max| in_flight(settings, redis.clone(), max));
+            let caps = provider_caps(&config.providers, settings, &redis);
             (
                 Some(model_limits(settings, redis, telemetry.clone())),
                 in_flight,
+                caps,
             )
         }
         None => {
@@ -420,7 +422,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
                     "limits is not set, so budget.maxInFlight has no Redis to count in: a person's metered calls in flight are not capped"
                 );
             }
-            (None, None)
+            (None, None, HashMap::new())
         }
     };
     let responses = config
@@ -442,6 +444,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         signed_agents,
         limits,
         in_flight,
+        provider_caps,
         responses,
         budget: BudgetGate::new(config.budget_mode, budget, telemetry.clone()),
         usage,
@@ -511,6 +514,39 @@ fn in_flight(settings: &LimitsSettings, store: RedisStore, max: u64) -> InFlight
         Arc::new(RedisInFlight::new(store, settings.redis_prefix.clone())),
         Arc::new(SystemClock),
     )
+}
+
+/// The caps on providers' calls in flight (`providers[].maxConcurrent`, ADR-AG-NNNN, proposed), in the same Redis as the limits,
+/// under keys of their own (`<keyPrefix>provider-inflight:{<provider>}`), so replicas share each count.
+fn provider_caps(
+    providers: &[ProviderSettings],
+    settings: &LimitsSettings,
+    store: &RedisStore,
+) -> HashMap<String, ProviderCap> {
+    let flights = Arc::new(RedisInFlight::new(
+        store.clone(),
+        format!("{}provider-", settings.redis_prefix),
+    ));
+    providers
+        .iter()
+        .filter_map(|p| {
+            let max = p.max_concurrent?;
+            tracing::info!(
+                provider = %p.id,
+                "providers[].maxConcurrent is on: at most {max} calls at once, counted in the limits' Redis"
+            );
+            Some((
+                p.id.clone(),
+                ProviderCap::new(
+                    p.id.clone(),
+                    max,
+                    p.busy_retry_after_secs,
+                    flights.clone(),
+                    Arc::new(SystemClock),
+                ),
+            ))
+        })
+        .collect()
 }
 
 /// The store of the Responses API's state (`responses.store`, ADR-AG-0001): the gateway's own Redis (`redis`, connected by

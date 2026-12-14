@@ -137,7 +137,41 @@ Listing the models and counting input tokens pick nothing: a count goes to the m
 
 ## Rate limits
 
-`limits` caps each model's calls per window, per person and in total, counted in Redis. **Absent, the gateway limits nothing.** Over a limit: `429` with `Retry-After`; counters unreadable: `503`. The same Redis counts each person's calls in flight (`budget.maxInFlight`, in "The balance check"), so without `limits` that cap is off too. A section with only `redis` limits no model and counts the cap alone. Details: rate limits.
+`limits` caps each model's calls per window, per person and in total, counted in Redis. **Absent, the gateway limits nothing.** Over a limit: `429` with `Retry-After`; counters unreadable: `503`. The same Redis counts each person's calls in flight (`budget.maxInFlight`, in "The balance check"), so without `limits` that cap is off too. A section with only `redis` limits no model and counts the caps alone. The same Redis counts each provider's calls in flight (`providers[].maxConcurrent`, below). Details: rate limits.
+
+## A provider's slots
+
+A self-hosted server runs only so many requests at once, and a request past that waits in its queue for a long time. `providers[].maxConcurrent` (1 to 10000; ADR-AG-NNNN, proposed) caps the calls the gateway has open on one provider, so a caller is told the model is busy instead of waiting in the server's queue. **Absent, the provider has no cap** and nothing changes.
+
+| Setting | What it does |
+|---|---|
+| `providers[].maxConcurrent` | The most calls the provider runs at once, over all replicas and all callers. For a llama.cpp server that runs 3 requests at once, `3`. A text provider only; it needs `limits` (a file that sets it without `limits` does not load) |
+| `providers[].busyRetryAfterSecs` | The `Retry-After` of the refusal, seconds, at least 1 (default 5). Only with `maxConcurrent` |
+
+A call to a model of the provider that finds every slot taken is refused at once, before adam-treasury and the provider are asked, and takes no slot:
+
+| | Provider's slots full | A person's own cap (`budget.maxInFlight`) | A rate limit (`limits`) |
+|---|---|---|---|
+| Status | `429` | `429` | `429` |
+| `error.type` | `rate_limit_error` | `rate_limit_error` | `rate_limit_error` |
+| `error.code` | `model_busy` | `too_many_in_flight` | `rate_limit_exceeded` |
+| `Retry-After` | `busyRetryAfterSecs` | `1` | seconds until the window ends |
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 5
+Content-Type: application/json
+
+{"error":{"message":"The model `example-local-model` is busy: all its slots are in use. Retry in 5 seconds.","type":"rate_limit_error","param":null,"code":"model_busy"}}
+```
+
+On Anthropic's Messages surface the body is Anthropic's, with `error.details.error_code` `model_busy`. The gateway sets no `RateLimit` header on any refusal today, so this one sets none. A caller tells the three apart by `error.code`: wait the `Retry-After` and retry on `model_busy` (the model is busy, not the caller); `too_many_in_flight` is the caller's own calls.
+
+- **What counts.** The calls that take a slot of a person: a Responses create (streamed, whole, compact, or `background: true` until its task ends), a Messages or Chat Completions call, and each `response.create` of the WebSocket mode. The speech doors take no slot of a provider.
+- **When a slot is free.** With the person's slot: when the call's usage event has gone to the debit queue, or when the call ends without one (a provider error, a cut stream, a caller that left, a stopped background response).
+- **Where it is counted.** In the Redis of the rate limits, as the person's cap is, one sorted set per provider, `<limits.redis.keyPrefix>provider-inflight:{<provider id>}`, each call a member with a 60-second lease the call renews while it runs. Replicas that share the Redis share the count. A replica that dies leaks its slots for at most one lease.
+- **Fail closed.** A Redis that does not answer refuses the call `503` `rate_limit_unavailable`, as for the person's cap.
+- **Order.** After the rate limit and the person's cap, before the balance check. A refused call gives back the slot of the person it took.
 
 ## Input token counts
 

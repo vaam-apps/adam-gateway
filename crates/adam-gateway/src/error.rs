@@ -54,6 +54,15 @@ pub enum GatewayError {
         /// The cap.
         max: u64,
     },
+    /// The model's provider already runs `providers[].maxConcurrent` calls: its slots are full (ADR-AG-NNNN, proposed). Not the
+    /// person's own cap ([`Self::TooManyInFlight`]) and not a rate limit: nobody is over a limit, the model is busy.
+    #[error("model busy")]
+    ModelBusy {
+        /// The catalogue id.
+        model: String,
+        /// Seconds the caller is told to wait.
+        retry_after: u64,
+    },
     /// A file or image of the call is refused, or could not be read (ADR-AG-0009). The refusal names the limit it passed, never
     /// a name, bytes or text.
     #[error("input file refused: {}", .0.code())]
@@ -252,6 +261,15 @@ impl GatewayError {
                     "You already have {max} model calls in flight, the most one account may run at once. Retry when one of them ends."
                 ),
             ),
+            Self::ModelBusy { model, retry_after } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "model_busy",
+                None,
+                format!(
+                    "The model `{model}` is busy: all its slots are in use. Retry in {retry_after} seconds."
+                ),
+            ),
             Self::LimitUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "service_unavailable",
@@ -409,6 +427,9 @@ impl GatewayError {
             }
             // A slot is free when a call ends, which nobody can foretell: a second is a polite first wait.
             Self::TooManyInFlight { .. } => Some(HeaderValue::from_static("1")),
+            Self::ModelBusy { retry_after, .. } => {
+                HeaderValue::try_from(retry_after.to_string()).ok()
+            }
             // A busy reader or a busy budget frees up when a call ends.
             Self::File(crate::files::FileRefusal::Busy | crate::files::FileRefusal::BudgetBusy) => {
                 Some(HeaderValue::from_static("1"))

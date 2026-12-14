@@ -388,7 +388,7 @@ async fn proxy(
         audio_bytes: None,
         voice: None,
     };
-    spawn_record(gateway, event, slot);
+    spawn_record(gateway, event, slot.into());
     std::mem::take(obs).finish(&Outcome {
         status: 200,
         error_type: None,
