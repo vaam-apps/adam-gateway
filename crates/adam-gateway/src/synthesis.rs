@@ -389,7 +389,7 @@ async fn proxy(
             audio_bytes: Some(total as u64),
             ..event
         };
-        spawn_record(&task_gateway, event, slot);
+        spawn_record(&task_gateway, event, slot.into());
     });
 
     let stream = futures_util::stream::unfold(receiver, |mut rx| async move {

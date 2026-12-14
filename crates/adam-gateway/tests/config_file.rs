@@ -1563,6 +1563,68 @@ fn the_in_flight_cap_is_checked() {
     );
 }
 
+#[test]
+fn a_providers_cap_is_checked_and_read_with_its_default_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let limited = with_limits(dir.path(), LIMITS);
+    let with = |text: &str, lines: &str| {
+        text.replace(
+            "    # maxConcurrent: 3\n    # busyRetryAfterSecs: 5\n",
+            lines,
+        )
+    };
+    let llama = |config: &Config| {
+        config
+            .providers
+            .iter()
+            .find(|p| p.id == "llama")
+            .unwrap()
+            .clone()
+    };
+    // Absent: no cap, and the default wait is there for nobody.
+    let none = llama(&load(&limited).unwrap());
+    assert_eq!(none.max_concurrent, None);
+    // Set: read, with the default wait of 5 seconds, or the file's own.
+    let set = with(&limited, "    maxConcurrent: 3\n");
+    assert_ne!(set, limited);
+    let set = llama(&load(&set).unwrap());
+    assert_eq!(
+        (set.max_concurrent, set.busy_retry_after_secs),
+        (Some(3), 5)
+    );
+    let set = llama(
+        &load(&with(
+            &limited,
+            "    maxConcurrent: 3\n    busyRetryAfterSecs: 9\n",
+        ))
+        .unwrap(),
+    );
+    assert_eq!(set.busy_retry_after_secs, 9);
+    // Refused: out of range, a wait of nothing, a wait with no cap, and a cap with no Redis to count in.
+    for value in ["0", "10001"] {
+        let errors = errors_of(&with(&limited, &format!("    maxConcurrent: {value}\n")));
+        assert!(
+            errors.contains("maxConcurrent") && errors.contains("1 to 10000"),
+            "{value}: {errors}"
+        );
+    }
+    let errors = errors_of(&with(
+        &limited,
+        "    maxConcurrent: 3\n    busyRetryAfterSecs: 0\n",
+    ));
+    assert!(errors.contains("busyRetryAfterSecs"), "{errors}");
+    let errors = errors_of(&with(&limited, "    busyRetryAfterSecs: 5\n"));
+    assert!(
+        errors.contains("busyRetryAfterSecs") && errors.contains("maxConcurrent"),
+        "{errors}"
+    );
+    let errors = errors_of(&with(&example(dir.path()), "    maxConcurrent: 3\n"));
+    assert!(
+        errors.contains("maxConcurrent") && errors.contains("limits"),
+        "{errors}"
+    );
+}
+
 /// `reconcile` (ADR-AG-0008): the serving process ignores it, the job resolves only its own secrets.
 #[test]
 fn the_reconcile_section_is_checked_and_the_job_reads_no_provider_key() {
