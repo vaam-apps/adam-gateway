@@ -77,6 +77,8 @@ pub fn valid_role(role: &str) -> bool {
 pub enum EdgeKind {
     /// iOS and Android, from the stores.
     Phone,
+    /// The Android app handed out directly, outside the stores (`phone-direct`).
+    PhoneDirect,
     /// macOS, Windows and Linux.
     Desktop,
     /// The web app.
@@ -93,6 +95,7 @@ impl EdgeKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Phone => "phone",
+            Self::PhoneDirect => "phone-direct",
             Self::Desktop => "desktop",
             Self::Web => "web",
             Self::Agent => "agent",
@@ -105,6 +108,7 @@ impl EdgeKind {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "phone" => Some(Self::Phone),
+            "phone-direct" => Some(Self::PhoneDirect),
             "desktop" => Some(Self::Desktop),
             "web" => Some(Self::Web),
             "agent" => Some(Self::Agent),
@@ -410,6 +414,7 @@ mod tests {
     fn a_whole_stamp_is_the_person_and_their_kind() {
         for (text, kind) in [
             ("phone", EdgeKind::Phone),
+            ("phone-direct", EdgeKind::PhoneDirect),
             ("desktop", EdgeKind::Desktop),
             ("web", EdgeKind::Web),
             ("agent", EdgeKind::Agent),
