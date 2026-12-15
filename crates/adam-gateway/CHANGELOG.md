@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.13.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.13.0...adam-gateway-v6.13.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **gateway:** the phone-direct kind signs a prompt and reads as a person's stamp ([#143](https://github.com/vaam-apps/adam-gateway/issues/143)) ([ad79db0](https://github.com/vaam-apps/adam-gateway/commit/ad79db08fe305c81126823b03d9d0443d901dc8b))
+
 ## [6.13.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.12.0...adam-gateway-v6.13.0) (2026-12-14)
 
 
