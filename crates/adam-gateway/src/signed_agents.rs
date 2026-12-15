@@ -76,7 +76,7 @@ pub const RUN_ID: &str = "x-run-id";
 /// (`orchestrator`). A closed list, as the record's `kind` is a word of the identity provider's; any other kind is refused.
 pub const WORKLOAD_KINDS: [&str; 2] = ["agent", "orchestrator"];
 /// The kinds of key that may sign a prompt envelope. A closed list, as the record's `kind` is a word of the identity provider's.
-const PROMPT_KINDS: [&str; 4] = ["phone", "desktop", "web", "webhook"];
+const PROMPT_KINDS: [&str; 5] = ["phone", "phone-direct", "desktop", "web", "webhook"];
 /// Whether a workload's name may go into a log line and a usage event: an id's characters ([`crate::identity::usable`]),
 /// or a `<namespace>/<serviceaccount>` name, as the orchestrator's leaf has, with its one slash.
 fn workload_name_usable(name: &str) -> bool {

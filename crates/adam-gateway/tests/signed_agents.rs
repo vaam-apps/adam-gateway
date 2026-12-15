@@ -456,6 +456,19 @@ async fn one_envelope_pays_for_every_call_of_its_run_until_it_expires() {
 }
 
 #[tokio::test]
+async fn every_app_a_person_uses_signs_a_prompt() {
+    let world = world().await;
+    let agent = world.key("workload-adam", "agent").await;
+    // the Android app handed out directly signs as `phone-direct`, as the edge stamps it
+    for kind in ["phone", "phone-direct", "desktop", "web"] {
+        let device = world.device(kind).await;
+        let (status, body) =
+            answer(with(world.called(&agent, &ask()), &prompt(&device, NOW))).await;
+        assert_eq!(status, 200, "{kind}: {body}");
+    }
+}
+
+#[tokio::test]
 async fn a_call_without_both_prompt_headers_once_each_is_refused() {
     let world = world().await;
     let agent = world.key("workload-adam", "agent").await;
@@ -599,7 +612,7 @@ async fn a_key_that_is_not_an_agents_cannot_carry_a_prompt_to_the_gateway() {
     let world = world().await;
     let device = world.device("phone").await;
     let honest = prompt(&device, NOW);
-    for kind in ["phone", "desktop", "web", "webhook", ""] {
+    for kind in ["phone", "phone-direct", "desktop", "web", "webhook", ""] {
         let key = world.key("person-1", kind).await;
         assert_refused(
             &world,
