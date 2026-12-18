@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.13.2](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.13.1...adam-gateway-v6.13.2) (2026-12-18)
+
+
+### Build System
+
+* **deps:** Bump rustls from 0.23.46 to 0.23.48 ([#135](https://github.com/vaam-apps/adam-gateway/issues/135)) ([e4bb62b](https://github.com/vaam-apps/adam-gateway/commit/e4bb62b3926cf1a5be467ad78100dfeacbc82616))
+
 ## [6.13.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.13.0...adam-gateway-v6.13.1) (2026-12-15)
 
 
