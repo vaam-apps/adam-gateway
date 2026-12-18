@@ -358,6 +358,8 @@ async fn close(mut socket: Socket) {
 /// The TLS connector, with an explicit crypto provider: the process has more than one linked, so the
 /// library's default would panic.
 fn connector() -> Result<Connector, BuildError> {
+    // rustls deprecates the ring provider (no post-quantum groups); moving to aws-lc-rs is a separate decision.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),

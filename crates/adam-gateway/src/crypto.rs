@@ -8,5 +8,7 @@
 /// Makes `ring` the process default. Safe to call twice; a provider installed earlier stays.
 pub fn install_default_provider() {
     // `Err` means a default is already installed: either this function ran, or the host did it. Both are fine.
+    // rustls deprecates the ring provider (no post-quantum groups); moving to aws-lc-rs is a separate decision.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
