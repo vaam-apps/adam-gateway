@@ -12,6 +12,7 @@ say so instead of building it. [How we work](docs/how-we-work.md) is the method 
 
 - Load the `aa-ssdlc` skill before any change (`npx skills add vaam-apps/aa-ssdlc`). It holds the gates, the risk tiers and
   the documentation rules.
+- Code follows the `aa-hexagonal` skill: one port per kind of work, a facade over its adapters, a testkit per port. Only the root calls builders. Load it before you add a port, an adapter or a root.
 - Never change a wire or operational value: HTTP paths, header names, media types, CBOR layouts, config keys, metric, span and
   attribute names, error codes, Redis key formats, test vectors and golden files.
 - Run `just check` before pushing, and before approving a pull request when CI can't run. CI calls `tools/ci/<job>.sh`; a new
