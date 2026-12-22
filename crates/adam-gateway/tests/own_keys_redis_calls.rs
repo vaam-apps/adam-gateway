@@ -180,7 +180,7 @@ async fn a_write_after_a_forget_brings_nothing_back() {
     assert!(ev!(dir.served("a", "2026-12")).is_empty());
     assert!(ev!(dir.get("a", OwnProvider::Openai)).is_none());
     // And after forget all, the month's meter is not made again.
-    let eid = put(&dir, "a", &entry(1, None)).await;
+    let _eid = put(&dir, "a", &entry(1, None)).await;
     ev!(dir.remove_person("a"));
     ev!(meter.served("a", OwnProvider::Openai, "own.openai.gpt-4.1", "2026-12", 5));
     assert!(ev!(dir.served("a", "2026-12")).is_empty());
