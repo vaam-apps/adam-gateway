@@ -504,9 +504,15 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     .await
     .context("serving");
     if let Some(task) = internal_task {
+        // A public port that could not be bound, or a server that failed, must not leave the internal API alone and the process
+        // alive: it is stopped with the rest. After a shutdown signal both ports drain on their own, so it is waited for.
+        if served.is_err() {
+            task.abort();
+        }
         match task.await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::error!("the internal API of the own keys stopped: {error}"),
+            Err(error) if error.is_cancelled() => {}
             Err(error) => tracing::error!("the internal API of the own keys stopped: {error}"),
         }
     }

@@ -1715,7 +1715,7 @@ mod isolation {
         let r = rig(&all_on()).await;
         r.own
             .dir
-            .set_state("alice", OwnProvider::Openai, KeyState::Refused)
+            .set_state("alice", OwnProvider::Openai, 1, KeyState::Refused)
             .await
             .unwrap();
         let (_, list) = r.get("/openai/v1/models", "alice").await;
@@ -1736,10 +1736,8 @@ mod isolation {
         );
         assert_eq!(off.call("alice", OWN_NAME).await.0, 404);
         let status = off.keys.status("alice").await.unwrap();
-        assert_eq!(
-            status.iter().map(|l| l.state).collect::<Vec<_>>(),
-            ["refused"]
-        );
+        // Status leaves it out: "no news", never `refused` (that is the provider's own refusal of a key).
+        assert!(status.is_empty(), "{status:?}");
         // `forget` still reaches it: an erasure never depends on what is switched on.
         off.keys.forget("alice", "openai").await.unwrap();
         assert!(
@@ -1776,6 +1774,23 @@ mod isolation {
         let (status, list) = r.get("/openai/v1/models", "alice").await;
         assert_eq!(status, 200);
         assert!(ids(&list).iter().all(|id| !id.starts_with("own.")));
+        // Counting the input tokens of an own model is a call too: a store that does not answer is a 503, never a 404.
+        let device = r.world.device_of("alice", "phone").await;
+        let path = "/openai/v1/responses/input_tokens";
+        let data = serde_json::to_vec(&json!({"model": OWN_NAME, "input": "hi"})).unwrap();
+        let signed = r
+            .agent
+            .signed_body("POST", path, "application/json", &data, NOW + 60);
+        let (status, body) = answer(with(
+            r.world.post_signed(path, &signed),
+            &prompt(&device, NOW - 30),
+        ))
+        .await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (503, Some("own_key_unavailable")),
+            "{body}"
+        );
         assert_eq!(
             r.call("alice", "m-json").await.0,
             200,
@@ -1886,5 +1901,92 @@ async fn signed_put_bodies_go_through_the_real_verifier() {
         .unwrap()
         .cap,
         Some(7)
+    );
+}
+
+/// The signed path's own refusals reach the internal API's caller as themselves, through the real verifier: a key over its rate
+/// limit is a 429, a body over the limit a 413, a media type that is not the signed wire's a 415, and none of them a 401.
+#[tokio::test]
+async fn the_signed_paths_own_refusals_are_not_a_401_on_the_internal_api() {
+    use tower::ServiceExt as _;
+    let mut shared = None;
+    let world = world_built(
+        None,
+        Limits {
+            key_requests: 2,
+            ..Limits::default()
+        },
+        |options| {
+            shared = options.signed_agents.clone();
+        },
+    )
+    .await;
+    let own = own_common::world().await;
+    let router = adam_gateway::own_keys::internal::router(own.keys.clone(), shared.unwrap());
+    let leaf = world
+        .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
+        .await;
+    let class = |response: axum::http::Response<axum::body::Body>| async move {
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let class = ciborium::from_reader::<Value, _>(body.as_ref())
+            .ok()
+            .and_then(|v| v["class"].as_str().map(str::to_owned));
+        (status, class)
+    };
+    let path = "/internal/own-keys/person-1";
+
+    // A body over the limit: a signed octet-stream of more than the path's limit.
+    let big = vec![b'x'; (1 << 20) + 64];
+    let signed = leaf.signed_body(
+        "PUT",
+        "/internal/own-keys/person-1/openai/cap",
+        "application/octet-stream",
+        &big,
+        NOW + 60,
+    );
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/internal/own-keys/person-1/openai/cap")
+        .header("content-type", &signed.content_type)
+        .body(axum::body::Body::from(signed.body.clone()))
+        .unwrap();
+    assert_eq!(
+        class(router.clone().oneshot(request).await.unwrap()).await,
+        (413, Some("too_large".to_owned()))
+    );
+
+    // A media type that is not the signed wire's.
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/internal/own-keys/person-1/openai/cap")
+        .header("content-type", "application/vnd.another.cose+cbor-seq; v=2")
+        .body(axum::body::Body::from(b"x".to_vec()))
+        .unwrap();
+    assert_eq!(
+        class(router.clone().oneshot(request).await.unwrap()).await,
+        (415, Some("unsupported_media_type".to_owned()))
+    );
+
+    // The key's own limit: two requests in the window, the third is refused as such. The first two were used above.
+    let again = |n: u64| {
+        let mut request = internal_request(&leaf, AUDIENCE, "GET", path, b"");
+        let _ = n;
+        *request.method_mut() = axum::http::Method::GET;
+        request
+    };
+    let mut seen = Vec::new();
+    for n in 0..3 {
+        seen.push(class(router.clone().oneshot(again(n)).await.unwrap()).await);
+    }
+    assert!(
+        seen.contains(&(429, Some("rate_limited".to_owned()))),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().all(|(status, _)| *status != 401),
+        "a refusal that is not the signature's is never a 401: {seen:?}"
     );
 }

@@ -261,11 +261,19 @@ impl OpenBaoReader {
     async fn get(&self, url: &str, token: &str) -> Result<reqwest::Response, VaultError> {
         self.http
             .get(url)
-            .header("x-vault-token", token)
+            .header("x-vault-token", token_header(token)?)
             .send()
             .await
             .map_err(|_| VaultError::Unavailable)
     }
+}
+
+/// The vault token as a header value that is marked sensitive: no debug output of a request prints it.
+fn token_header(token: &str) -> Result<reqwest::header::HeaderValue, VaultError> {
+    let mut value =
+        reqwest::header::HeaderValue::from_str(token).map_err(|_| VaultError::Unavailable)?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 async fn bounded(mut response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>, VaultError> {
@@ -390,5 +398,21 @@ impl OwnKeyVault for MemoryVault {
             .get(&(vault_id.to_owned(), provider, version))
             .map(|k| OwnKey::new(k.clone()))
             .ok_or(VaultError::Missing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_header_is_sensitive() {
+        let value = token_header("s.SECRET-TOKEN").unwrap();
+        assert!(value.is_sensitive());
+        assert!(!format!("{value:?}").contains("SECRET"));
+        assert_eq!(
+            token_header("bad\ntoken").err(),
+            Some(VaultError::Unavailable)
+        );
     }
 }

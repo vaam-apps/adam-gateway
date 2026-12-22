@@ -65,19 +65,14 @@ impl Checker {
     /// # Errors
     /// The HTTP client could not be built.
     pub fn fixed() -> Result<Self, reqwest::Error> {
-        let http = reqwest::Client::builder()
-            .timeout(TIMEOUT)
-            .connect_timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            // The key goes to the provider's host and to no proxy that a process setting names.
-            .no_proxy()
-            .https_only(true)
-            .build()?;
         let bases = OwnProvider::ALL
             .into_iter()
             .map(|p| (p, p.host().to_owned()))
             .collect();
-        Ok(Self { http, bases })
+        Ok(Self {
+            http: client_builder(TIMEOUT, true).build()?,
+            bases,
+        })
     }
 
     /// A checker that talks to local stub servers, for tests. No configuration key and no request reaches it: a deployment
@@ -89,13 +84,10 @@ impl Checker {
         bases: HashMap<OwnProvider, String>,
         timeout: Duration,
     ) -> Result<Self, reqwest::Error> {
-        let http = reqwest::Client::builder()
-            .timeout(timeout)
-            .connect_timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()?;
-        Ok(Self { http, bases })
+        Ok(Self {
+            http: client_builder(timeout, false).build()?,
+            bases,
+        })
     }
 
     /// The origin this checker asks for `provider`: the provider's fixed host for [`Self::fixed`].
@@ -139,6 +131,31 @@ impl Checker {
         }
     }
 
+    /// The `GET` of `url` with the key as the provider reads it. The header that holds the key is marked sensitive, so no debug
+    /// output of the request, or of a layer under it, ever prints it. A key that cannot be a header value is no valid key.
+    pub(crate) fn request(
+        &self,
+        provider: OwnProvider,
+        key: &OwnKey,
+        url: &str,
+    ) -> Result<reqwest::Request, CheckFailure> {
+        let mut value = reqwest::header::HeaderValue::from_str(&match provider.wire() {
+            ListWire::Bearer => format!("Bearer {}", key.expose()),
+            ListWire::Anthropic => key.expose().to_owned(),
+        })
+        .map_err(|_| CheckFailure::Auth)?;
+        value.set_sensitive(true);
+        let request = self.http.get(url);
+        match provider.wire() {
+            ListWire::Bearer => request.header(reqwest::header::AUTHORIZATION, value),
+            ListWire::Anthropic => request
+                .header("x-api-key", value)
+                .header("anthropic-version", ANTHROPIC_VERSION),
+        }
+        .build()
+        .map_err(|_| CheckFailure::Unreachable)
+    }
+
     /// One `GET` of `url` with the key as the provider reads it. The body of a pass; a class otherwise. The body of a failure is
     /// read only to tell a missing credit from anything else, and dropped.
     async fn fetch(
@@ -147,15 +164,10 @@ impl Checker {
         key: &OwnKey,
         url: &str,
     ) -> Result<Vec<u8>, CheckFailure> {
-        let request = self.http.get(url);
-        let request = match provider.wire() {
-            ListWire::Bearer => request.bearer_auth(key.expose()),
-            ListWire::Anthropic => request
-                .header("x-api-key", key.expose())
-                .header("anthropic-version", ANTHROPIC_VERSION),
-        };
-        let mut response = request
-            .send()
+        let request = self.request(provider, key, url)?;
+        let mut response = self
+            .http
+            .execute(request)
             .await
             .map_err(|_| CheckFailure::Unreachable)?;
         let status = response.status().as_u16();
@@ -178,6 +190,17 @@ impl Checker {
             _ => Err(CheckFailure::Unreachable),
         }
     }
+}
+
+/// The HTTP client of every check, deployment or test: no redirect is followed, no proxy that a process setting names is used (the key
+/// goes to the provider's host and nowhere else), and `https` only for a deployment.
+fn client_builder(timeout: Duration, https_only: bool) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .https_only(https_only)
 }
 
 /// The most pages of Anthropic's list that are read.
@@ -317,6 +340,48 @@ mod tests {
             (402, "no credit"),
         ] {
             assert!(!says_no_credit(status, body.as_bytes()), "{body}");
+        }
+    }
+
+    /// The builder of every client ignores the proxies a process setting names: a test that sees a proxy there breaks when `no_proxy`
+    /// goes. The control shows the text is what tells the two apart.
+    #[test]
+    fn the_one_builder_uses_no_proxy_and_follows_no_redirect() {
+        let with = format!("{:?}", client_builder(TIMEOUT, true));
+        let without = format!(
+            "{:?}",
+            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+        );
+        assert_ne!(
+            with, without,
+            "the Debug of a builder must show its proxy setting"
+        );
+        let fixed = format!("{:?}", Checker::fixed().unwrap());
+        assert_eq!(fixed, "Checker");
+        let stub = format!("{:?}", client_builder(Duration::from_secs(1), false));
+        assert_eq!(
+            with.replace("https_only: true", "https_only: false")
+                .replace(&format!("{TIMEOUT:?}"), "1s"),
+            stub,
+            "the stub client and the deployment's differ only in https and the time"
+        );
+    }
+
+    #[test]
+    fn the_header_that_holds_the_key_is_sensitive() {
+        let checker =
+            Checker::for_stub_servers_only(HashMap::new(), Duration::from_secs(1)).unwrap();
+        let key = OwnKey::new("sk-SENSITIVE".to_owned());
+        for (provider, header) in [
+            (OwnProvider::Anthropic, "x-api-key"),
+            (OwnProvider::Openai, "authorization"),
+        ] {
+            let request = checker
+                .request(provider, &key, "http://127.0.0.1:1/x")
+                .unwrap();
+            let value = request.headers().get(header).unwrap();
+            assert!(value.is_sensitive(), "{header}");
+            assert!(!format!("{value:?}").contains("SENSITIVE"), "{header}");
         }
     }
 

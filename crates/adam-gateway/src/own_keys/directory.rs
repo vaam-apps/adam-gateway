@@ -92,9 +92,11 @@ mod models {
 
 /// What a check read: the person's epoch and the entry's generation. A write that carries it is stored only while both are still
 /// what they were.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
-    epoch: u64,
+    /// The person's epoch: a fresh random token that every forget writes, `""` when there is none. Compared as a string, so an
+    /// epoch that expired or was evicted can never be taken for the one a check read.
+    epoch: String,
     generation: u64,
 }
 
@@ -121,7 +123,7 @@ pub trait OwnKeyDirectory: Send + Sync {
         &self,
         person: &str,
         provider: OwnProvider,
-        stamp: Stamp,
+        stamp: &Stamp,
         entry: &DirEntry,
     ) -> Result<bool, StoreError>;
     /// Set the cap. `false` when the person holds no key for the provider.
@@ -131,11 +133,13 @@ pub trait OwnKeyDirectory: Send + Sync {
         provider: OwnProvider,
         cap: Option<u64>,
     ) -> Result<bool, StoreError>;
-    /// Set the state. `false` when the person holds no key for the provider.
+    /// Set the state of the key at vault `version`. `false`, and nothing changed, when the person holds no key for the provider or
+    /// the entry is at another version: a late refusal of an old key never touches a newer one.
     async fn set_state(
         &self,
         person: &str,
         provider: OwnProvider,
+        version: u64,
         state: KeyState,
     ) -> Result<bool, StoreError>;
     /// Record a use at `at` (unix seconds); never moves it back.
@@ -171,11 +175,12 @@ pub struct MemoryDirectory {
     inner: Mutex<MemoryInner>,
     down: std::sync::atomic::AtomicBool,
     reads: std::sync::atomic::AtomicU64,
+    remove_delay_ms: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
 struct MemoryInner {
-    epochs: BTreeMap<String, u64>,
+    epochs: BTreeMap<String, String>,
     entries: BTreeMap<(String, OwnProvider), (DirEntry, u64)>,
     day: BTreeMap<(String, OwnProvider, String), u64>,
     month: BTreeMap<(String, String), BTreeMap<String, u64>>,
@@ -191,6 +196,23 @@ impl MemoryDirectory {
     /// Make every call fail as if the store were down.
     pub fn set_down(&self, down: bool) {
         self.down.store(down, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Make a forget take this long before it acts, as a slow store does (a test uses it to put a read in the middle).
+    pub fn set_remove_delay(&self, delay: std::time::Duration) {
+        self.remove_delay_ms.store(
+            u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    async fn remove_delayed(&self) {
+        let ms = self
+            .remove_delay_ms
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
     }
 
     /// How many entries a `get` or an `all` was asked for (a test reads it).
@@ -277,7 +299,7 @@ impl OwnKeyDirectory for MemoryDirectory {
     ) -> Result<(Option<DirEntry>, Stamp), StoreError> {
         self.check()?;
         let inner = self.inner.lock().await;
-        let epoch = inner.epochs.get(person).copied().unwrap_or(0);
+        let epoch = inner.epochs.get(person).cloned().unwrap_or_default();
         let held = inner.entries.get(&(person.to_owned(), provider));
         Ok((
             held.map(|(e, _)| e.clone()),
@@ -307,12 +329,12 @@ impl OwnKeyDirectory for MemoryDirectory {
         &self,
         person: &str,
         provider: OwnProvider,
-        stamp: Stamp,
+        stamp: &Stamp,
         entry: &DirEntry,
     ) -> Result<bool, StoreError> {
         self.check()?;
         let mut inner = self.inner.lock().await;
-        let epoch = inner.epochs.get(person).copied().unwrap_or(0);
+        let epoch = inner.epochs.get(person).cloned().unwrap_or_default();
         let slot = (person.to_owned(), provider);
         let held = inner.entries.get(&slot);
         if epoch != stamp.epoch || held.map_or(0, |(_, g)| *g) != stamp.generation {
@@ -346,6 +368,7 @@ impl OwnKeyDirectory for MemoryDirectory {
         &self,
         person: &str,
         provider: OwnProvider,
+        version: u64,
         state: KeyState,
     ) -> Result<bool, StoreError> {
         self.check()?;
@@ -353,6 +376,7 @@ impl OwnKeyDirectory for MemoryDirectory {
         Ok(inner
             .entries
             .get_mut(&(person.to_owned(), provider))
+            .filter(|(e, _)| e.version == version)
             .map(|(e, g)| {
                 e.state = state;
                 *g += 1;
@@ -376,8 +400,9 @@ impl OwnKeyDirectory for MemoryDirectory {
 
     async fn remove(&self, person: &str, provider: OwnProvider) -> Result<(), StoreError> {
         self.check()?;
+        self.remove_delayed().await;
         let mut inner = self.inner.lock().await;
-        *inner.epochs.entry(person.to_owned()).or_default() += 1;
+        inner.epochs.insert(person.to_owned(), fresh_epoch());
         inner.entries.remove(&(person.to_owned(), provider));
         inner
             .day
@@ -387,8 +412,9 @@ impl OwnKeyDirectory for MemoryDirectory {
 
     async fn remove_person(&self, person: &str) -> Result<(), StoreError> {
         self.check()?;
+        self.remove_delayed().await;
         let mut inner = self.inner.lock().await;
-        *inner.epochs.entry(person.to_owned()).or_default() += 1;
+        inner.epochs.insert(person.to_owned(), fresh_epoch());
         inner.entries.retain(|(p, _), _| p != person);
         inner.day.retain(|(p, _, _), _| p != person);
         inner.month.retain(|(p, _), _| p != person);
@@ -451,6 +477,11 @@ impl OwnKeyDirectory for MemoryDirectory {
     }
 }
 
+/// A fresh random epoch: 128 bits that no earlier epoch had, so one that expired can never be mistaken for another.
+fn fresh_epoch() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// How long the epoch of a person is kept after a forget: far longer than a check may last, so a check that read the epoch before
 /// the forget always meets a changed one.
 const EPOCH_TTL_SECS: u64 = 86_400;
@@ -458,8 +489,8 @@ const EPOCH_TTL_SECS: u64 = 86_400;
 /// Store a checked entry if the person's epoch and the entry's generation are what the check read, keeping the stored last use.
 /// Keys: the epoch, the entry. Arguments: epoch, generation, vault id, version, models, state, cap (empty: none).
 const PUT_CHECKED: &str = r"
-local epoch = tonumber(redis.call('GET', KEYS[1]) or '0')
-if epoch ~= tonumber(ARGV[1]) then return 0 end
+local epoch = redis.call('GET', KEYS[1]) or ''
+if epoch ~= ARGV[1] then return 0 end
 local gen = tonumber(redis.call('HGET', KEYS[2], 'gen') or '0')
 if gen ~= tonumber(ARGV[2]) then return 0 end
 redis.call('HSET', KEYS[2], 'vault_id', ARGV[3], 'version', ARGV[4], 'models', ARGV[5], 'state', ARGV[6], 'cap', ARGV[7], 'gen', gen + 1)
@@ -475,6 +506,16 @@ redis.call('HINCRBY', KEYS[1], 'gen', 1)
 return 1
 ";
 
+/// Set the state of an entry that exists and is at the vault version the change is about; anything else changes nothing. Keys: the
+/// entry. Arguments: the version, the state.
+const SET_STATE: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+if redis.call('HGET', KEYS[1], 'version') ~= ARGV[1] then return 0 end
+redis.call('HSET', KEYS[1], 'state', ARGV[2])
+redis.call('HINCRBY', KEYS[1], 'gen', 1)
+return 1
+";
+
 /// Move the last use forward on an entry that exists. Keys: the entry. Arguments: the time.
 const TOUCH: &str = r"
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
@@ -483,27 +524,29 @@ if last == nil or last < tonumber(ARGV[1]) then redis.call('HSET', KEYS[1], 'las
 return 1
 ";
 
-/// Forget one provider: the epoch moves, so a check in flight stores nothing. Keys: the epoch, the entry, the counters.
+/// Forget one provider. The entry and the counters go **first**, then a fresh epoch is written, so a store that refuses the write
+/// (a Redis at its memory limit) has still deleted what was to be forgotten, and the caller repeats the forget. A check in flight
+/// then stores nothing: the epoch it read is not the one that stands. Keys: the epoch, the entry, the counters. Arguments: the
+/// epoch's time to live, the fresh epoch.
 const REMOVE: &str = r"
-redis.call('INCR', KEYS[1])
-redis.call('EXPIRE', KEYS[1], ARGV[1])
 redis.call('DEL', KEYS[2], KEYS[3])
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[1])
 return 1
 ";
 
-/// Forget a person: the epoch moves and every entry, counter and monthly meter goes, in one step. Keys: the epoch, the set of
-/// months. Arguments: the epoch's time to live, the base of the person's keys, then the provider ids.
+/// Forget a person: every entry, counter and monthly meter goes first, then a fresh epoch is written, in one step. Keys: the epoch,
+/// the set of months, then the seven entries and the seven counters. Arguments: the epoch's time to live, the fresh epoch, the base
+/// of the person's keys (for the months, which are only known from the set).
 const REMOVE_PERSON: &str = r"
-redis.call('INCR', KEYS[1])
-redis.call('EXPIRE', KEYS[1], ARGV[1])
-for i = 3, #ARGV do
-  redis.call('DEL', ARGV[2] .. ':k:' .. ARGV[i], ARGV[2] .. ':c:' .. ARGV[i])
-end
 local months = redis.call('SMEMBERS', KEYS[2])
+for i = 3, #KEYS do
+  redis.call('DEL', KEYS[i])
+end
 for _, month in ipairs(months) do
-  redis.call('DEL', ARGV[2] .. ':m:' .. month)
+  redis.call('DEL', ARGV[3] .. ':m:' .. month)
 end
 redis.call('DEL', KEYS[2])
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[1])
 return 1
 ";
 
@@ -586,11 +629,11 @@ impl RedisDirectory {
         self.store.command(&eval).await.map_err(|_| StoreError)
     }
 
-    async fn epoch(&self, person: &str) -> Result<u64, StoreError> {
+    async fn epoch(&self, person: &str) -> Result<String, StoreError> {
         let mut get = redis::cmd("GET");
         get.arg(self.epoch_key(person));
-        let value: Option<u64> = self.store.command(&get).await.map_err(|_| StoreError)?;
-        Ok(value.unwrap_or(0))
+        let value: Option<String> = self.store.command(&get).await.map_err(|_| StoreError)?;
+        Ok(value.unwrap_or_default())
     }
 
     /// The hash of an entry, read whole; an entry that does not parse is a store that cannot be read, never "no key".
@@ -700,7 +743,7 @@ impl OwnKeyDirectory for RedisDirectory {
         &self,
         person: &str,
         provider: OwnProvider,
-        stamp: Stamp,
+        stamp: &Stamp,
         entry: &DirEntry,
     ) -> Result<bool, StoreError> {
         let models: Vec<ModelRow> = entry
@@ -722,7 +765,7 @@ impl OwnKeyDirectory for RedisDirectory {
                 PUT_CHECKED,
                 &[self.epoch_key(person), self.entry_key(person, provider)],
                 &[
-                    stamp.epoch.to_string(),
+                    stamp.epoch.clone(),
                     stamp.generation.to_string(),
                     entry.vault_id.clone(),
                     entry.version.to_string(),
@@ -758,6 +801,7 @@ impl OwnKeyDirectory for RedisDirectory {
         &self,
         person: &str,
         provider: OwnProvider,
+        version: u64,
         state: KeyState,
     ) -> Result<bool, StoreError> {
         let word = match state {
@@ -766,9 +810,9 @@ impl OwnKeyDirectory for RedisDirectory {
         };
         let set: u64 = self
             .run(
-                SET_FIELD,
+                SET_STATE,
                 &[self.entry_key(person, provider)],
-                &["state".to_owned(), word.to_owned()],
+                &[version.to_string(), word.to_owned()],
             )
             .await?;
         Ok(set == 1)
@@ -794,20 +838,22 @@ impl OwnKeyDirectory for RedisDirectory {
                     self.entry_key(person, provider),
                     self.day_key(person, provider),
                 ],
-                &[EPOCH_TTL_SECS.to_string()],
+                &[EPOCH_TTL_SECS.to_string(), fresh_epoch()],
             )
             .await?;
         Ok(())
     }
 
     async fn remove_person(&self, person: &str) -> Result<(), StoreError> {
-        let mut args = vec![EPOCH_TTL_SECS.to_string(), self.base(person)];
-        args.extend(OwnProvider::ALL.iter().map(|p| p.id().to_owned()));
+        // Every key the script touches that is known beforehand is declared; only the months come from the set.
+        let mut keys = vec![self.epoch_key(person), self.months_key(person)];
+        keys.extend(OwnProvider::ALL.iter().map(|p| self.entry_key(person, *p)));
+        keys.extend(OwnProvider::ALL.iter().map(|p| self.day_key(person, *p)));
         let _: u64 = self
             .run(
                 REMOVE_PERSON,
-                &[self.epoch_key(person), self.months_key(person)],
-                &args,
+                &keys,
+                &[EPOCH_TTL_SECS.to_string(), fresh_epoch(), self.base(person)],
             )
             .await?;
         Ok(())

@@ -70,8 +70,9 @@ async fn a_lookup_reads_one_provider_and_copies_no_list() {
     assert_eq!(w.dir.reads(), before);
     // The list: 3500 models, seven entries; every model of a provider shares its provider's entry.
     let all = w.keys.models_of("p").await.unwrap();
-    assert_eq!(all.len(), 3500);
-    for provider in OwnProvider::ALL {
+    // DeepInfra is off, so six providers are listed.
+    assert_eq!(all.len(), 3000);
+    for provider in OwnProvider::ALL.into_iter().filter(|p| p.verifiable()) {
         let mine: Vec<_> = all.iter().filter(|r| r.provider == provider).collect();
         assert_eq!(mine.len(), 500);
         assert!(
@@ -408,7 +409,8 @@ async fn a_provider_that_is_switched_off_is_off_for_stored_keys_too() {
         keys.set_cap("p", "openai", Some(5)).await.err(),
         Some(OwnKeyError::UnknownProvider)
     );
-    assert_eq!(keys.status("p").await.unwrap()[0].state, "refused");
+    // Status leaves the provider out: "no news" for the orchestrator, never `refused` (that is the provider's own refusal).
+    assert!(keys.status("p").await.unwrap().is_empty());
     assert!(
         keys.key_for("p", OwnProvider::Openai, &big_entry(OwnProvider::Openai, 1))
             .await
@@ -416,4 +418,110 @@ async fn a_provider_that_is_switched_off_is_off_for_stored_keys_too() {
     );
     keys.forget("p", "openai").await.unwrap();
     assert!(w.dir.get("p", OwnProvider::Openai).await.unwrap().is_none());
+}
+
+/// DeepInfra's model list serves a key without the right scope as an anonymous caller, and no route that an inference key alone
+/// opens is documented: a check could store a key that was never valid as `ready`. It stays off, whatever the file says.
+#[tokio::test]
+async fn deepinfra_is_off_because_its_check_cannot_tell_a_key_from_none() {
+    use adam_gateway::own_keys::OwnKeys;
+    use adam_gateway::own_keys::checker::Checker;
+    let w = world().await;
+    let keys = OwnKeys::new(
+        [OwnProvider::Deepinfra, OwnProvider::Openai],
+        w.dir.clone(),
+        w.vault.clone(),
+        Checker::for_stub_servers_only(
+            OwnProvider::ALL
+                .into_iter()
+                .map(|p| (p, w.stub.base.clone()))
+                .collect(),
+            Duration::from_secs(1),
+        )
+        .unwrap(),
+        Duration::from_secs(60),
+    );
+    w.vault
+        .put(VID, OwnProvider::Deepinfra, 1, "not-a-real-key")
+        .await;
+    // The anonymous answer of a list: a 200 with models, whatever the key was.
+    w.stub.say(Script::ok(json!([{"id": "meta/llama"}]))).await;
+    assert_eq!(
+        keys.check("p", "deepinfra", VID, 1, None).await.err(),
+        Some(OwnKeyError::UnknownProvider)
+    );
+    assert!(
+        w.dir
+            .get("p", OwnProvider::Deepinfra)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(w.stub.hits(), 0, "the provider was never asked");
+    assert!(!keys.serves(OwnProvider::Deepinfra));
+    assert!(keys.serves(OwnProvider::Openai));
+}
+
+/// A forget clears the cache again after the directory's: a key that a call read between the two steps is not left behind.
+#[tokio::test(start_paused = true)]
+async fn a_key_cached_while_the_forget_was_running_is_cleared_when_it_ends() {
+    let w = world().await;
+    w.vault.put(VID, OwnProvider::Openai, 1, "k1").await;
+    let held = big_entry(OwnProvider::Openai, 1);
+    w.dir.put("p", OwnProvider::Openai, &held).await.unwrap();
+    // The forget reaches the directory only after 5 s.
+    w.dir.set_remove_delay(Duration::from_secs(5));
+    let keys = w.keys.clone();
+    let forgetting = tokio::spawn(async move { keys.forget("p", "openai").await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // A call reads the key now: the entry is still there, so the key is cached.
+    w.keys
+        .key_for("p", OwnProvider::Openai, &held)
+        .await
+        .unwrap();
+    assert_eq!(w.keys.cache().len().await, 1);
+    forgetting.await.unwrap().unwrap();
+    assert!(w.dir.get("p", OwnProvider::Openai).await.unwrap().is_none());
+    assert_eq!(w.keys.cache().len().await, 0, "the forget cleared it again");
+}
+
+/// A check whose caller closes the connection stores nothing, with a real connection: the handler is dropped where it stands, so
+/// the write that would follow the provider's answer never happens.
+#[tokio::test]
+async fn a_check_whose_connection_was_closed_stores_nothing() {
+    use tokio::io::AsyncWriteExt;
+    let w = world_with(Duration::from_secs(30), Duration::from_secs(60)).await;
+    w.vault.put(VID, OwnProvider::Openai, 1, "k").await;
+    let mut slow = Script::ok(json!([{"id": "m"}]));
+    slow.delay = Duration::from_secs(3);
+    w.stub.say(slow).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = w.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let body = cbor(&json!({"vaultId": VID, "version": 1, "dailyTokens": null}));
+    let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+    let head = format!(
+        "PUT /internal/own-keys/p/openai HTTP/1.1\r\nHost: x\r\nContent-Type: application/cbor\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    socket.write_all(&body).await.unwrap();
+    // The provider has been asked, and has not answered yet.
+    for _ in 0..50 {
+        if w.stub.hits() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(w.stub.hits(), 1);
+    // The caller goes away: the connection is closed, for real.
+    socket.shutdown().await.unwrap();
+    drop(socket);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        w.dir.get("p", OwnProvider::Openai).await.unwrap().is_none(),
+        "the check kept running after its caller had gone, and stored"
+    );
+    assert_eq!(w.keys.cache().len().await, 0);
 }

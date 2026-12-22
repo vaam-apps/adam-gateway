@@ -113,7 +113,8 @@ impl OwnKeys {
         cache_ttl: Duration,
     ) -> Self {
         Self {
-            on: providers.into_iter().collect(),
+            // A provider whose check cannot tell a key from none is never on, whatever the caller says.
+            on: providers.into_iter().filter(|p| p.verifiable()).collect(),
             directory,
             vault,
             checker,
@@ -216,7 +217,7 @@ impl OwnKeys {
         };
         if !self
             .directory
-            .put_checked(person, provider, stamp, &entry)
+            .put_checked(person, provider, &stamp, &entry)
             .await?
         {
             return Err(OwnKeyError::Changed);
@@ -233,7 +234,10 @@ impl OwnKeys {
     pub async fn forget(&self, person: &str, provider: &str) -> Result<(), OwnKeyError> {
         let provider = OwnProvider::parse(provider).ok_or(OwnKeyError::UnknownProvider)?;
         self.cache.forget(person, provider).await;
-        self.directory.remove(person, provider).await?;
+        let removed = self.directory.remove(person, provider).await;
+        // A call may have read the key between the two steps, while the entry still stood: clear it again, whatever the store said.
+        self.cache.forget(person, provider).await;
+        removed?;
         Ok(())
     }
 
@@ -243,7 +247,9 @@ impl OwnKeys {
     /// [`OwnKeyError::Store`].
     pub async fn forget_all(&self, person: &str) -> Result<(), OwnKeyError> {
         self.cache.forget_person(person).await;
-        self.directory.remove_person(person).await?;
+        let removed = self.directory.remove_person(person).await;
+        self.cache.forget_person(person).await;
+        removed?;
         Ok(())
     }
 
@@ -278,12 +284,14 @@ impl OwnKeys {
             .all(person)
             .await?
             .into_iter()
+            // A provider the deployment switched off is left out: "no news" for the caller, never `refused` (that word is the
+            // provider's own refusal of a key).
+            .filter(|(provider, _)| self.on.contains(provider))
             .map(|(provider, entry)| StatusLine {
                 provider: provider.id(),
-                // A provider the deployment switched off is not ready, whatever was stored.
                 state: match entry.state {
-                    KeyState::Ready if self.on.contains(&provider) => "ready",
-                    _ => "refused",
+                    KeyState::Ready => "ready",
+                    KeyState::Refused => "refused",
                 },
                 last_used_at: entry.last_used_at.and_then(rfc3339),
             })
