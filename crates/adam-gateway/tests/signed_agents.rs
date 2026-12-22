@@ -1327,7 +1327,7 @@ async fn the_internal_api_of_the_own_keys_admits_only_the_orchestrators_workload
         .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
         .await;
     for request in [
-        internal_request(&again, "another-service", "GET", path, b""),
+        internal_request(&again, "other-service", "GET", path, b""),
         {
             let mut request =
                 internal_request(&again, AUDIENCE, "GET", "/internal/own-keys/other", b"");

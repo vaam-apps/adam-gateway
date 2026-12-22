@@ -5,8 +5,8 @@
 //!   providers: [openai, anthropic]        # a subset of the seven; each has a fixed host in the code, never one in the file
 //!   internal: { port: 3011 }              # the listener of the internal API (default 3011)
 //!   vault:
-//!     address: https://bao.internal:8200
-//!     auth: { kubernetes: { role: another-llm } }   # or { token: { file: /secrets/dev-token } } on a developer's machine
+//!     address: https://vault.example.invalid:8200
+//!     auth: { kubernetes: { role: model-gateway } }   # or { token: { file: /secrets/dev-token } } on a developer's machine
 //!   redis: { url: { file: /secrets/own-keys-redis/url } }
 //! ```
 //!
