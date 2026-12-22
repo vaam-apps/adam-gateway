@@ -358,22 +358,37 @@ async fn a_store_that_does_not_answer_is_a_503_on_every_route_that_uses_it() {
     assert_eq!(answer.status, 503);
 }
 
+/// Our clients never send JSON on this API: a JSON payload is refused, whatever it says.
 #[tokio::test]
-async fn a_json_signed_body_is_read_as_json() {
+async fn a_json_payload_is_refused() {
     use tower::ServiceExt as _;
     let w = world().await;
     w.dir
         .put("p", OwnProvider::Openai, &entry(1, KeyState::Ready, None))
         .await
         .unwrap();
-    let request = axum::http::Request::builder()
-        .method("PUT")
-        .uri("/internal/own-keys/p/openai/cap")
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(r#"{"dailyTokens": 7}"#))
-        .unwrap();
-    let response = w.router.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), 204);
+    w.vault.put(VID, OwnProvider::Openai, 1, "k").await;
+    for (method, path, body) in [
+        (
+            "PUT",
+            "/internal/own-keys/p/openai/cap",
+            r#"{"dailyTokens": 7}"#.to_owned(),
+        ),
+        (
+            "PUT",
+            "/internal/own-keys/p/openai",
+            format!(r#"{{"vaultId":"{VID}","version":1,"dailyTokens":null}}"#),
+        ),
+    ] {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let response = w.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 400, "{path}");
+    }
     assert_eq!(
         w.dir
             .get("p", OwnProvider::Openai)
@@ -381,6 +396,75 @@ async fn a_json_signed_body_is_read_as_json() {
             .unwrap()
             .unwrap()
             .cap,
-        Some(7)
+        None
     );
+    assert_eq!(w.stub.hits(), 0);
+}
+
+/// The check carries the cap: the orchestrator is the source of truth, so a repeated check can never bring a capped key back
+/// uncapped, and a check that says nothing of the cap is refused.
+#[tokio::test]
+async fn the_check_carries_the_cap() {
+    let w = world().await;
+    w.vault.put(VID, OwnProvider::Openai, 1, "k").await;
+    w.stub.say(Script::ok(json!([{"id": "gpt-4.1"}]))).await;
+    let path = "/internal/own-keys/p/openai";
+    let with = |cap: Value| json!({"vaultId": VID, "version": 1, "dailyTokens": cap});
+    let held = || async { w.dir.get("p", OwnProvider::Openai).await.unwrap().unwrap() };
+    assert_eq!(
+        call(&w.router, "PUT", path, Some(&with(json!(50))), None)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(held().await.cap, Some(50));
+    // A cap set by the cap route, then the same check again with the orchestrator's cap: the orchestrator's wins.
+    assert_eq!(
+        call(
+            &w.router,
+            "PUT",
+            &format!("{path}/cap"),
+            Some(&json!({"dailyTokens": 9})),
+            None
+        )
+        .await
+        .status,
+        204
+    );
+    assert_eq!(
+        call(&w.router, "PUT", path, Some(&with(json!(50))), None)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(held().await.cap, Some(50));
+    // The gateway lost its entry; the repeated check brings the key back with its cap, not uncapped.
+    call(&w.router, "DELETE", path, None, None).await;
+    assert_eq!(
+        call(&w.router, "PUT", path, Some(&with(json!(50))), None)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(held().await.cap, Some(50));
+    // `null` clears it; a missing member and a bad value are refused.
+    assert_eq!(
+        call(&w.router, "PUT", path, Some(&with(Value::Null)), None)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(held().await.cap, None);
+    expect(&w, "check-400-no_cap_member", None).await;
+    expect(&w, "check-400-bad_cap", None).await;
+    assert_eq!(held().await.cap, None);
+}
+
+/// The signed path's own refusals keep their own answers: a rate limit is a 429, an oversize body a 413, a wrong media type a 415.
+#[tokio::test]
+async fn a_rate_limit_a_big_body_and_a_wrong_media_type_are_not_a_401() {
+    let w = world().await;
+    expect(&w, "any-429-rate_limited", Some("limited")).await;
+    expect(&w, "any-413-too_large", Some("large")).await;
+    expect(&w, "any-415-unsupported_media_type", Some("media")).await;
 }

@@ -3,6 +3,15 @@
 //!
 //! A store that does not answer is [`StoreError`], and nothing reads that as an answer: an unreadable cap is never "no cap", and
 //! an unreadable entry is never "no key".
+//!
+//! **Every change is atomic**, so no change is undone by another that raced it:
+//!
+//! * a check writes through [`OwnKeyDirectory::put_checked`], which stores only if the person's epoch and the entry's generation
+//!   are what the check read. A `forget`, a `forget all` or another check that came in between changes one of them, so the check
+//!   stores nothing and the caller repeats it;
+//! * a cap and a state are each one atomic step on the stored entry that also moves its generation, so a check that read the
+//!   entry before refuses to write over them; a use is one atomic step that moves nothing a check reads;
+//! * `forget all` is one step that finds every month of the meter, and a token count is added only while the entry exists.
 
 use std::collections::BTreeMap;
 
@@ -81,6 +90,14 @@ mod models {
     }
 }
 
+/// What a check read: the person's epoch and the entry's generation. A write that carries it is stored only while both are still
+/// what they were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    epoch: u64,
+    generation: u64,
+}
+
 /// The directory port.
 #[async_trait]
 pub trait OwnKeyDirectory: Send + Sync {
@@ -90,15 +107,23 @@ pub trait OwnKeyDirectory: Send + Sync {
         person: &str,
         provider: OwnProvider,
     ) -> Result<Option<DirEntry>, StoreError>;
-    /// Every provider the person holds, in the order of [`OwnProvider::ALL`].
-    async fn all(&self, person: &str) -> Result<Vec<(OwnProvider, DirEntry)>, StoreError>;
-    /// Write the entry.
-    async fn put(
+    /// The entry, with the stamp a later [`put_checked`](Self::put_checked) needs.
+    async fn get_stamped(
         &self,
         person: &str,
         provider: OwnProvider,
+    ) -> Result<(Option<DirEntry>, Stamp), StoreError>;
+    /// Every provider the person holds, in the order of [`OwnProvider::ALL`].
+    async fn all(&self, person: &str) -> Result<Vec<(OwnProvider, DirEntry)>, StoreError>;
+    /// Store a checked entry (`state` ready) only if nothing changed since `stamp`; the stored last use is kept. `false` when
+    /// something did: nothing was written.
+    async fn put_checked(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        stamp: Stamp,
         entry: &DirEntry,
-    ) -> Result<(), StoreError>;
+    ) -> Result<bool, StoreError>;
     /// Set the cap. `false` when the person holds no key for the provider.
     async fn set_cap(
         &self,
@@ -115,16 +140,11 @@ pub trait OwnKeyDirectory: Send + Sync {
     ) -> Result<bool, StoreError>;
     /// Record a use at `at` (unix seconds); never moves it back.
     async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError>;
-    /// Drop the entry, the cap and the day's counter of one provider (`day` is today's `YYYYMMDD`).
-    async fn remove(
-        &self,
-        person: &str,
-        provider: OwnProvider,
-        day: &str,
-    ) -> Result<(), StoreError>;
+    /// Drop the entry, the cap and the counters of one provider.
+    async fn remove(&self, person: &str, provider: OwnProvider) -> Result<(), StoreError>;
     /// Drop everything of a person: every entry, cap and counter, and the monthly meters.
-    async fn remove_person(&self, person: &str, day: &str) -> Result<(), StoreError>;
-    /// Add the tokens a call used to the day's counter and to the month's meter of the model `name`.
+    async fn remove_person(&self, person: &str) -> Result<(), StoreError>;
+    /// Add the tokens a call used to the day's counter and to the month's meter of the model `name`, while the entry exists.
     async fn add_tokens(
         &self,
         person: &str,
@@ -134,7 +154,7 @@ pub trait OwnKeyDirectory: Send + Sync {
         month: &str,
         tokens: u64,
     ) -> Result<(), StoreError>;
-    /// The tokens counted today on one key.
+    /// The tokens counted on one key on `day` (`YYYYMMDD`).
     async fn day_tokens(
         &self,
         person: &str,
@@ -150,11 +170,13 @@ pub trait OwnKeyDirectory: Send + Sync {
 pub struct MemoryDirectory {
     inner: Mutex<MemoryInner>,
     down: std::sync::atomic::AtomicBool,
+    reads: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
 struct MemoryInner {
-    entries: BTreeMap<(String, OwnProvider), DirEntry>,
+    epochs: BTreeMap<String, u64>,
+    entries: BTreeMap<(String, OwnProvider), (DirEntry, u64)>,
     day: BTreeMap<(String, OwnProvider, String), u64>,
     month: BTreeMap<(String, String), BTreeMap<String, u64>>,
 }
@@ -171,12 +193,38 @@ impl MemoryDirectory {
         self.down.store(down, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// How many entries a `get` or an `all` was asked for (a test reads it).
+    #[must_use]
+    pub fn reads(&self) -> u64 {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn check(&self) -> Result<(), StoreError> {
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
             Err(StoreError)
         } else {
             Ok(())
         }
+    }
+
+    /// Write an entry whatever the stamp says: for a test's set-up only. The gateway's own code never calls it.
+    pub async fn put(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        entry: &DirEntry,
+    ) -> Result<(), StoreError> {
+        self.check()?;
+        let mut inner = self.inner.lock().await;
+        let generation = inner
+            .entries
+            .get(&(person.to_owned(), provider))
+            .map_or(0, |(_, g)| *g);
+        inner.entries.insert(
+            (person.to_owned(), provider),
+            (entry.clone(), generation + 1),
+        );
+        Ok(())
     }
 
     /// Everything held for a person, as text: a test searches it for what must not be there.
@@ -186,7 +234,7 @@ impl MemoryDirectory {
             .entries
             .iter()
             .filter(|((p, _), _)| p == person)
-            .map(|(_, e)| format!("{e:?}"))
+            .map(|(_, (e, _))| format!("{e:?}"))
             .collect();
         format!(
             "{entries:?} {:?} {:?}",
@@ -212,17 +260,37 @@ impl OwnKeyDirectory for MemoryDirectory {
         provider: OwnProvider,
     ) -> Result<Option<DirEntry>, StoreError> {
         self.check()?;
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self
             .inner
             .lock()
             .await
             .entries
             .get(&(person.to_owned(), provider))
-            .cloned())
+            .map(|(e, _)| e.clone()))
+    }
+
+    async fn get_stamped(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+    ) -> Result<(Option<DirEntry>, Stamp), StoreError> {
+        self.check()?;
+        let inner = self.inner.lock().await;
+        let epoch = inner.epochs.get(person).copied().unwrap_or(0);
+        let held = inner.entries.get(&(person.to_owned(), provider));
+        Ok((
+            held.map(|(e, _)| e.clone()),
+            Stamp {
+                epoch,
+                generation: held.map_or(0, |(_, g)| *g),
+            },
+        ))
     }
 
     async fn all(&self, person: &str) -> Result<Vec<(OwnProvider, DirEntry)>, StoreError> {
         self.check()?;
+        self.reads.fetch_add(7, std::sync::atomic::Ordering::SeqCst);
         let inner = self.inner.lock().await;
         Ok(OwnProvider::ALL
             .into_iter()
@@ -230,24 +298,30 @@ impl OwnKeyDirectory for MemoryDirectory {
                 inner
                     .entries
                     .get(&(person.to_owned(), p))
-                    .map(|e| (p, e.clone()))
+                    .map(|(e, _)| (p, e.clone()))
             })
             .collect())
     }
 
-    async fn put(
+    async fn put_checked(
         &self,
         person: &str,
         provider: OwnProvider,
+        stamp: Stamp,
         entry: &DirEntry,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         self.check()?;
-        self.inner
-            .lock()
-            .await
-            .entries
-            .insert((person.to_owned(), provider), entry.clone());
-        Ok(())
+        let mut inner = self.inner.lock().await;
+        let epoch = inner.epochs.get(person).copied().unwrap_or(0);
+        let slot = (person.to_owned(), provider);
+        let held = inner.entries.get(&slot);
+        if epoch != stamp.epoch || held.map_or(0, |(_, g)| *g) != stamp.generation {
+            return Ok(false);
+        }
+        let mut next = entry.clone();
+        next.last_used_at = held.and_then(|(e, _)| e.last_used_at);
+        inner.entries.insert(slot, (next, stamp.generation + 1));
+        Ok(true)
     }
 
     async fn set_cap(
@@ -261,7 +335,10 @@ impl OwnKeyDirectory for MemoryDirectory {
         Ok(inner
             .entries
             .get_mut(&(person.to_owned(), provider))
-            .map(|e| e.cap = cap)
+            .map(|(e, g)| {
+                e.cap = cap;
+                *g += 1;
+            })
             .is_some())
     }
 
@@ -276,13 +353,16 @@ impl OwnKeyDirectory for MemoryDirectory {
         Ok(inner
             .entries
             .get_mut(&(person.to_owned(), provider))
-            .map(|e| e.state = state)
+            .map(|(e, g)| {
+                e.state = state;
+                *g += 1;
+            })
             .is_some())
     }
 
     async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError> {
         self.check()?;
-        if let Some(e) = self
+        if let Some((e, _)) = self
             .inner
             .lock()
             .await
@@ -294,24 +374,21 @@ impl OwnKeyDirectory for MemoryDirectory {
         Ok(())
     }
 
-    async fn remove(
-        &self,
-        person: &str,
-        provider: OwnProvider,
-        day: &str,
-    ) -> Result<(), StoreError> {
+    async fn remove(&self, person: &str, provider: OwnProvider) -> Result<(), StoreError> {
         self.check()?;
         let mut inner = self.inner.lock().await;
+        *inner.epochs.entry(person.to_owned()).or_default() += 1;
         inner.entries.remove(&(person.to_owned(), provider));
         inner
             .day
-            .remove(&(person.to_owned(), provider, day.to_owned()));
+            .retain(|(p, q, _), _| !(p == person && *q == provider));
         Ok(())
     }
 
-    async fn remove_person(&self, person: &str, _day: &str) -> Result<(), StoreError> {
+    async fn remove_person(&self, person: &str) -> Result<(), StoreError> {
         self.check()?;
         let mut inner = self.inner.lock().await;
+        *inner.epochs.entry(person.to_owned()).or_default() += 1;
         inner.entries.retain(|(p, _), _| p != person);
         inner.day.retain(|(p, _, _), _| p != person);
         inner.month.retain(|(p, _), _| p != person);
@@ -329,6 +406,9 @@ impl OwnKeyDirectory for MemoryDirectory {
     ) -> Result<(), StoreError> {
         self.check()?;
         let mut inner = self.inner.lock().await;
+        if !inner.entries.contains_key(&(person.to_owned(), provider)) {
+            return Ok(());
+        }
         *inner
             .day
             .entry((person.to_owned(), provider, day.to_owned()))
@@ -371,16 +451,85 @@ impl OwnKeyDirectory for MemoryDirectory {
     }
 }
 
+/// How long the epoch of a person is kept after a forget: far longer than a check may last, so a check that read the epoch before
+/// the forget always meets a changed one.
+const EPOCH_TTL_SECS: u64 = 86_400;
+
+/// Store a checked entry if the person's epoch and the entry's generation are what the check read, keeping the stored last use.
+/// Keys: the epoch, the entry. Arguments: epoch, generation, vault id, version, models, state, cap (empty: none).
+const PUT_CHECKED: &str = r"
+local epoch = tonumber(redis.call('GET', KEYS[1]) or '0')
+if epoch ~= tonumber(ARGV[1]) then return 0 end
+local gen = tonumber(redis.call('HGET', KEYS[2], 'gen') or '0')
+if gen ~= tonumber(ARGV[2]) then return 0 end
+redis.call('HSET', KEYS[2], 'vault_id', ARGV[3], 'version', ARGV[4], 'models', ARGV[5], 'state', ARGV[6], 'cap', ARGV[7], 'gen', gen + 1)
+return 1
+";
+
+/// Set one field of an entry that exists, and move its generation, so a check that read the entry before refuses to write over the
+/// change. Keys: the entry. Arguments: the field, the value.
+const SET_FIELD: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+redis.call('HINCRBY', KEYS[1], 'gen', 1)
+return 1
+";
+
+/// Move the last use forward on an entry that exists. Keys: the entry. Arguments: the time.
+const TOUCH: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local last = tonumber(redis.call('HGET', KEYS[1], 'last') or '')
+if last == nil or last < tonumber(ARGV[1]) then redis.call('HSET', KEYS[1], 'last', ARGV[1]) end
+return 1
+";
+
+/// Forget one provider: the epoch moves, so a check in flight stores nothing. Keys: the epoch, the entry, the counters.
+const REMOVE: &str = r"
+redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+redis.call('DEL', KEYS[2], KEYS[3])
+return 1
+";
+
+/// Forget a person: the epoch moves and every entry, counter and monthly meter goes, in one step. Keys: the epoch, the set of
+/// months. Arguments: the epoch's time to live, the base of the person's keys, then the provider ids.
+const REMOVE_PERSON: &str = r"
+redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+for i = 3, #ARGV do
+  redis.call('DEL', ARGV[2] .. ':k:' .. ARGV[i], ARGV[2] .. ':c:' .. ARGV[i])
+end
+local months = redis.call('SMEMBERS', KEYS[2])
+for _, month in ipairs(months) do
+  redis.call('DEL', ARGV[2] .. ':m:' .. month)
+end
+redis.call('DEL', KEYS[2])
+return 1
+";
+
+/// Add tokens while the entry exists. The month is recorded with its meter in the same step, so `forget all` finds both. Keys:
+/// the entry, the day's counters, the set of months, the month's meter. Arguments: the day, the tokens, the month, the name, the
+/// counters' time to live.
+const ADD_TOKENS: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('SADD', KEYS[3], ARGV[3])
+redis.call('HINCRBY', KEYS[4], ARGV[4], ARGV[2])
+redis.call('HINCRBY', KEYS[2], ARGV[1], ARGV[2])
+redis.call('EXPIRE', KEYS[2], ARGV[5])
+return 1
+";
+
 /// The directory in the gateway's Redis. No key is ever written: only the entry, the counters and the meter.
 ///
 /// | Key | Value |
 /// |---|---|
-/// | `<p>own:{<person>}:k:<provider>` | the entry as JSON, no expiry |
-/// | `<p>own:{<person>}:d:<provider>:<YYYYMMDD>` | `INCRBY`, expires after two days |
+/// | `<p>own:{<person>}:e` | the person's epoch, moved by every forget, kept a day after it |
+/// | `<p>own:{<person>}:k:<provider>` | a hash: `vault_id`, `version`, `models` (JSON), `state`, `cap` (empty: none), `last` (empty: never), `gen` |
+/// | `<p>own:{<person>}:c:<provider>` | a hash, day (`YYYYMMDD`) to tokens, expires after two days |
 /// | `<p>own:{<person>}:m:<YYYY-MM>` | a hash, chat name to tokens, no expiry |
 /// | `<p>own:{<person>}:ms` | a set of the months that have a meter, so `forget all` finds them |
 ///
-/// The braces are hash tags: everything of a person is in one slot on a cluster.
+/// The braces are hash tags: everything of a person is in one slot on a cluster. Every change is one script, so it is atomic.
 pub struct RedisDirectory {
     store: std::sync::Arc<crate::redis_store::RedisStore>,
     prefix: String,
@@ -396,51 +545,116 @@ impl RedisDirectory {
         }
     }
 
-    fn entry_key(&self, person: &str, provider: OwnProvider) -> String {
-        format!("{}own:{{{person}}}:k:{}", self.prefix, provider.id())
+    fn base(&self, person: &str) -> String {
+        format!("{}own:{{{person}}}", self.prefix)
     }
 
-    fn day_key(&self, person: &str, provider: OwnProvider, day: &str) -> String {
-        format!("{}own:{{{person}}}:d:{}:{day}", self.prefix, provider.id())
+    fn epoch_key(&self, person: &str) -> String {
+        format!("{}:e", self.base(person))
+    }
+
+    fn entry_key(&self, person: &str, provider: OwnProvider) -> String {
+        format!("{}:k:{}", self.base(person), provider.id())
+    }
+
+    fn day_key(&self, person: &str, provider: OwnProvider) -> String {
+        format!("{}:c:{}", self.base(person), provider.id())
     }
 
     fn months_key(&self, person: &str) -> String {
-        format!("{}own:{{{person}}}:ms", self.prefix)
+        format!("{}:ms", self.base(person))
     }
 
     fn month_key(&self, person: &str, month: &str) -> String {
-        format!("{}own:{{{person}}}:m:{month}", self.prefix)
+        format!("{}:m:{month}", self.base(person))
     }
 
+    async fn run<T: redis::FromRedisValue>(
+        &self,
+        script: &str,
+        keys: &[String],
+        args: &[String],
+    ) -> Result<T, StoreError> {
+        let mut eval = redis::cmd("EVAL");
+        eval.arg(script).arg(keys.len());
+        for key in keys {
+            eval.arg(key);
+        }
+        for arg in args {
+            eval.arg(arg);
+        }
+        self.store.command(&eval).await.map_err(|_| StoreError)
+    }
+
+    async fn epoch(&self, person: &str) -> Result<u64, StoreError> {
+        let mut get = redis::cmd("GET");
+        get.arg(self.epoch_key(person));
+        let value: Option<u64> = self.store.command(&get).await.map_err(|_| StoreError)?;
+        Ok(value.unwrap_or(0))
+    }
+
+    /// The hash of an entry, read whole; an entry that does not parse is a store that cannot be read, never "no key".
     async fn read(
         &self,
         person: &str,
         provider: OwnProvider,
-    ) -> Result<Option<DirEntry>, StoreError> {
-        let bytes = self
-            .store
-            .get_bytes(&self.entry_key(person, provider))
-            .await
-            .map_err(|_| StoreError)?;
-        match bytes {
-            None => Ok(None),
-            // An entry that does not parse is a store that cannot be read, never "no key".
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|_| StoreError),
+    ) -> Result<Option<(DirEntry, u64)>, StoreError> {
+        let mut all = redis::cmd("HGETALL");
+        all.arg(self.entry_key(person, provider));
+        let rows: Vec<(String, String)> = self.store.command(&all).await.map_err(|_| StoreError)?;
+        if rows.is_empty() {
+            return Ok(None);
         }
+        let field = |name: &str| {
+            rows.iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let parse = || -> Option<(DirEntry, u64)> {
+            let models: Vec<ModelRow> = serde_json::from_str(field("models")?).ok()?;
+            let cap = match field("cap")? {
+                "" => None,
+                n => Some(n.parse().ok()?),
+            };
+            let last_used_at = match field("last").unwrap_or("") {
+                "" => None,
+                n => Some(n.parse().ok()?),
+            };
+            let state = match field("state")? {
+                "ready" => KeyState::Ready,
+                "refused" => KeyState::Refused,
+                _ => return None,
+            };
+            Some((
+                DirEntry {
+                    vault_id: field("vault_id")?.to_owned(),
+                    version: field("version")?.parse().ok()?,
+                    models: models.into_iter().map(Into::into).collect(),
+                    state,
+                    cap,
+                    last_used_at,
+                },
+                field("gen")?.parse().ok()?,
+            ))
+        };
+        parse().map(Some).ok_or(StoreError)
     }
+}
 
-    async fn write(
-        &self,
-        person: &str,
-        provider: OwnProvider,
-        entry: &DirEntry,
-    ) -> Result<(), StoreError> {
-        let bytes = serde_json::to_vec(entry).map_err(|_| StoreError)?;
-        let mut set = redis::cmd("SET");
-        set.arg(self.entry_key(person, provider)).arg(bytes);
-        self.store.command::<()>(&set).await.map_err(|_| StoreError)
+#[derive(Serialize, Deserialize)]
+struct ModelRow {
+    name: String,
+    id: String,
+    label: String,
+}
+
+impl From<ModelRow> for OwnModel {
+    fn from(row: ModelRow) -> Self {
+        Self {
+            name: row.name,
+            id: row.id,
+            label: row.label,
+        }
     }
 }
 
@@ -451,26 +665,74 @@ impl OwnKeyDirectory for RedisDirectory {
         person: &str,
         provider: OwnProvider,
     ) -> Result<Option<DirEntry>, StoreError> {
-        self.read(person, provider).await
+        Ok(self.read(person, provider).await?.map(|(e, _)| e))
+    }
+
+    async fn get_stamped(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+    ) -> Result<(Option<DirEntry>, Stamp), StoreError> {
+        // The epoch first: a forget after it changes the epoch, a change after the entry changes the generation, and either one
+        // makes the write refuse.
+        let epoch = self.epoch(person).await?;
+        let held = self.read(person, provider).await?;
+        Ok((
+            held.as_ref().map(|(e, _)| e.clone()),
+            Stamp {
+                epoch,
+                generation: held.map_or(0, |(_, g)| g),
+            },
+        ))
     }
 
     async fn all(&self, person: &str) -> Result<Vec<(OwnProvider, DirEntry)>, StoreError> {
         let mut out = Vec::new();
         for provider in OwnProvider::ALL {
-            if let Some(entry) = self.read(person, provider).await? {
+            if let Some((entry, _)) = self.read(person, provider).await? {
                 out.push((provider, entry));
             }
         }
         Ok(out)
     }
 
-    async fn put(
+    async fn put_checked(
         &self,
         person: &str,
         provider: OwnProvider,
+        stamp: Stamp,
         entry: &DirEntry,
-    ) -> Result<(), StoreError> {
-        self.write(person, provider, entry).await
+    ) -> Result<bool, StoreError> {
+        let models: Vec<ModelRow> = entry
+            .models
+            .iter()
+            .map(|m| ModelRow {
+                name: m.name.clone(),
+                id: m.id.clone(),
+                label: m.label.clone(),
+            })
+            .collect();
+        let models = serde_json::to_string(&models).map_err(|_| StoreError)?;
+        let state = match entry.state {
+            KeyState::Ready => "ready",
+            KeyState::Refused => "refused",
+        };
+        let written: u64 = self
+            .run(
+                PUT_CHECKED,
+                &[self.epoch_key(person), self.entry_key(person, provider)],
+                &[
+                    stamp.epoch.to_string(),
+                    stamp.generation.to_string(),
+                    entry.vault_id.clone(),
+                    entry.version.to_string(),
+                    models,
+                    state.to_owned(),
+                    entry.cap.map_or_else(String::new, |c| c.to_string()),
+                ],
+            )
+            .await?;
+        Ok(written == 1)
     }
 
     async fn set_cap(
@@ -479,12 +741,17 @@ impl OwnKeyDirectory for RedisDirectory {
         provider: OwnProvider,
         cap: Option<u64>,
     ) -> Result<bool, StoreError> {
-        let Some(mut entry) = self.read(person, provider).await? else {
-            return Ok(false);
-        };
-        entry.cap = cap;
-        self.write(person, provider, &entry).await?;
-        Ok(true)
+        let set: u64 = self
+            .run(
+                SET_FIELD,
+                &[self.entry_key(person, provider)],
+                &[
+                    "cap".to_owned(),
+                    cap.map_or_else(String::new, |c| c.to_string()),
+                ],
+            )
+            .await?;
+        Ok(set == 1)
     }
 
     async fn set_state(
@@ -493,57 +760,56 @@ impl OwnKeyDirectory for RedisDirectory {
         provider: OwnProvider,
         state: KeyState,
     ) -> Result<bool, StoreError> {
-        let Some(mut entry) = self.read(person, provider).await? else {
-            return Ok(false);
+        let word = match state {
+            KeyState::Ready => "ready",
+            KeyState::Refused => "refused",
         };
-        entry.state = state;
-        self.write(person, provider, &entry).await?;
-        Ok(true)
+        let set: u64 = self
+            .run(
+                SET_FIELD,
+                &[self.entry_key(person, provider)],
+                &["state".to_owned(), word.to_owned()],
+            )
+            .await?;
+        Ok(set == 1)
     }
 
     async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError> {
-        let Some(mut entry) = self.read(person, provider).await? else {
-            return Ok(());
-        };
-        if entry.last_used_at.is_none_or(|old| at > old) {
-            entry.last_used_at = Some(at);
-            self.write(person, provider, &entry).await?;
-        }
+        let _: u64 = self
+            .run(
+                TOUCH,
+                &[self.entry_key(person, provider)],
+                &[at.to_string()],
+            )
+            .await?;
         Ok(())
     }
 
-    async fn remove(
-        &self,
-        person: &str,
-        provider: OwnProvider,
-        day: &str,
-    ) -> Result<(), StoreError> {
-        for key in [
-            self.entry_key(person, provider),
-            self.day_key(person, provider, day),
-        ] {
-            self.store.delete(&key).await.map_err(|_| StoreError)?;
-        }
+    async fn remove(&self, person: &str, provider: OwnProvider) -> Result<(), StoreError> {
+        let _: u64 = self
+            .run(
+                REMOVE,
+                &[
+                    self.epoch_key(person),
+                    self.entry_key(person, provider),
+                    self.day_key(person, provider),
+                ],
+                &[EPOCH_TTL_SECS.to_string()],
+            )
+            .await?;
         Ok(())
     }
 
-    async fn remove_person(&self, person: &str, day: &str) -> Result<(), StoreError> {
-        for provider in OwnProvider::ALL {
-            self.remove(person, provider, day).await?;
-        }
-        let mut members = redis::cmd("SMEMBERS");
-        members.arg(self.months_key(person));
-        let months: Vec<String> = self.store.command(&members).await.map_err(|_| StoreError)?;
-        for month in months {
-            self.store
-                .delete(&self.month_key(person, &month))
-                .await
-                .map_err(|_| StoreError)?;
-        }
-        self.store
-            .delete(&self.months_key(person))
-            .await
-            .map_err(|_| StoreError)?;
+    async fn remove_person(&self, person: &str) -> Result<(), StoreError> {
+        let mut args = vec![EPOCH_TTL_SECS.to_string(), self.base(person)];
+        args.extend(OwnProvider::ALL.iter().map(|p| p.id().to_owned()));
+        let _: u64 = self
+            .run(
+                REMOVE_PERSON,
+                &[self.epoch_key(person), self.months_key(person)],
+                &args,
+            )
+            .await?;
         Ok(())
     }
 
@@ -556,34 +822,24 @@ impl OwnKeyDirectory for RedisDirectory {
         month: &str,
         tokens: u64,
     ) -> Result<(), StoreError> {
-        let key = self.day_key(person, provider, day);
-        let mut incr = redis::cmd("INCRBY");
-        incr.arg(&key).arg(tokens);
-        self.store
-            .command::<u64>(&incr)
-            .await
-            .map_err(|_| StoreError)?;
-        let mut expire = redis::cmd("EXPIRE");
-        expire.arg(&key).arg(2 * 86_400);
-        self.store
-            .command::<u64>(&expire)
-            .await
-            .map_err(|_| StoreError)?;
-        let mut hincr = redis::cmd("HINCRBY");
-        hincr
-            .arg(self.month_key(person, month))
-            .arg(name)
-            .arg(tokens);
-        self.store
-            .command::<u64>(&hincr)
-            .await
-            .map_err(|_| StoreError)?;
-        let mut sadd = redis::cmd("SADD");
-        sadd.arg(self.months_key(person)).arg(month);
-        self.store
-            .command::<u64>(&sadd)
-            .await
-            .map_err(|_| StoreError)?;
+        let _: u64 = self
+            .run(
+                ADD_TOKENS,
+                &[
+                    self.entry_key(person, provider),
+                    self.day_key(person, provider),
+                    self.months_key(person),
+                    self.month_key(person, month),
+                ],
+                &[
+                    day.to_owned(),
+                    tokens.to_string(),
+                    month.to_owned(),
+                    name.to_owned(),
+                    (2 * 86_400).to_string(),
+                ],
+            )
+            .await?;
         Ok(())
     }
 
@@ -593,8 +849,8 @@ impl OwnKeyDirectory for RedisDirectory {
         provider: OwnProvider,
         day: &str,
     ) -> Result<u64, StoreError> {
-        let mut get = redis::cmd("GET");
-        get.arg(self.day_key(person, provider, day));
+        let mut get = redis::cmd("HGET");
+        get.arg(self.day_key(person, provider)).arg(day);
         let value: Option<u64> = self.store.command(&get).await.map_err(|_| StoreError)?;
         Ok(value.unwrap_or(0))
     }

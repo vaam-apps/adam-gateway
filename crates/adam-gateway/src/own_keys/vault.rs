@@ -330,6 +330,7 @@ pub struct MemoryVault {
     keys: Mutex<std::collections::HashMap<(String, OwnProvider, u64), String>>,
     down: std::sync::atomic::AtomicBool,
     reads: std::sync::atomic::AtomicU64,
+    delay_ms: std::sync::atomic::AtomicU64,
 }
 
 impl MemoryVault {
@@ -352,6 +353,14 @@ impl MemoryVault {
         self.down.store(down, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Make every read take this long, as a slow vault does.
+    pub fn set_delay(&self, delay: Duration) {
+        self.delay_ms.store(
+            u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
     /// How many reads were made.
     #[must_use]
     pub fn reads(&self) -> u64 {
@@ -368,6 +377,10 @@ impl OwnKeyVault for MemoryVault {
         version: u64,
     ) -> Result<OwnKey, VaultError> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let delay = self.delay_ms.load(std::sync::atomic::Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(VaultError::Unavailable);
         }

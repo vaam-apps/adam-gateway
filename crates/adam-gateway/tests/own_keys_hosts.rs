@@ -47,7 +47,7 @@ async fn a_name_that_is_not_a_provider_reaches_no_host() {
                 &w.router,
                 method,
                 &path,
-                Some(&json!({"vaultId": VID, "version": 1, "baseUrl": "https://evil.example", "host": "evil.example"})),
+                Some(&json!({"vaultId": VID, "version": 1, "dailyTokens": null, "baseUrl": "https://evil.example", "host": "evil.example"})),
                 None,
             )
             .await;
@@ -67,7 +67,7 @@ async fn a_name_that_is_not_a_provider_reaches_no_host() {
         &w.router,
         "PUT",
         "/internal/own-keys/p/openai",
-        Some(&json!({"vaultId": VID, "version": 1, "baseUrl": "https://evil.example"})),
+        Some(&json!({"vaultId": VID, "version": 1, "dailyTokens": null, "baseUrl": "https://evil.example"})),
         None,
     )
     .await;
@@ -114,6 +114,13 @@ async fn forget_drops_the_cached_key_at_once_and_the_next_call_asks_the_vault() 
     let w = world().await;
     w.vault.put(VID, OwnProvider::Openai, 1, "k1").await;
     let held = entry(1);
+    for (person, provider) in [
+        ("p", OwnProvider::Openai),
+        ("p", OwnProvider::Mistral),
+        ("q", OwnProvider::Openai),
+    ] {
+        w.dir.put(person, provider, &held).await.unwrap();
+    }
     w.keys
         .key_for("p", OwnProvider::Openai, &held)
         .await
@@ -135,11 +142,20 @@ async fn forget_drops_the_cached_key_at_once_and_the_next_call_asks_the_vault() 
     .await;
     assert_eq!(answer.status, 204);
     assert_eq!(w.keys.cache().len().await, 0, "gone at once");
+    // The entry went with it: a call after a forget finds no key.
+    assert!(
+        w.keys
+            .key_for("p", OwnProvider::Openai, &held)
+            .await
+            .is_err()
+    );
+    w.dir.put("p", OwnProvider::Openai, &held).await.unwrap();
     w.keys
         .key_for("p", OwnProvider::Openai, &held)
         .await
         .unwrap();
-    assert_eq!(w.vault.reads(), 2, "read again from the vault");
+    // 1 first read, 1 for the call that found the entry gone (its key is read, then not kept), 1 now.
+    assert_eq!(w.vault.reads(), 3, "read again from the vault");
 
     // `forget all` drops every provider's key of that person and no other person's.
     w.vault.put(VID, OwnProvider::Mistral, 1, "k2").await;
@@ -160,6 +176,10 @@ async fn forget_drops_the_cached_key_at_once_and_the_next_call_asks_the_vault() 
 async fn forget_drops_the_cache_even_when_the_store_does_not_answer() {
     let w = world().await;
     w.vault.put(VID, OwnProvider::Openai, 1, "k1").await;
+    w.dir
+        .put("p", OwnProvider::Openai, &entry(1))
+        .await
+        .unwrap();
     w.keys
         .key_for("p", OwnProvider::Openai, &entry(1))
         .await
@@ -182,6 +202,7 @@ async fn a_key_is_never_held_past_a_minute_whatever_the_setting() {
     let w = world_with(Duration::from_secs(5), Duration::from_secs(3600)).await;
     w.vault.put(VID, OwnProvider::Openai, 1, "k1").await;
     let held = entry(1);
+    w.dir.put("p", OwnProvider::Openai, &held).await.unwrap();
     w.keys
         .key_for("p", OwnProvider::Openai, &held)
         .await
@@ -209,6 +230,10 @@ async fn a_new_version_that_passes_replaces_the_cached_one() {
     let w = world().await;
     w.vault.put(VID, OwnProvider::Openai, 1, "k1").await;
     w.vault.put(VID, OwnProvider::Openai, 2, "k2").await;
+    w.dir
+        .put("p", OwnProvider::Openai, &entry(1))
+        .await
+        .unwrap();
     let first = w
         .keys
         .key_for("p", OwnProvider::Openai, &entry(1))
@@ -220,7 +245,7 @@ async fn a_new_version_that_passes_replaces_the_cached_one() {
         &w.router,
         "PUT",
         "/internal/own-keys/p/openai",
-        Some(&json!({"vaultId": VID, "version": 2})),
+        Some(&json!({"vaultId": VID, "version": 2, "dailyTokens": null})),
         None,
     )
     .await;

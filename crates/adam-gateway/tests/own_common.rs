@@ -66,6 +66,8 @@ pub struct Seen {
 pub struct ProviderStub {
     pub base: String,
     pub script: Arc<Mutex<Script>>,
+    /// Answers given first, one each, before `script` takes over: the pages of a list.
+    pub queue: Arc<Mutex<std::collections::VecDeque<Script>>>,
     pub seen: Arc<Mutex<Vec<Seen>>>,
     pub hits: Arc<AtomicUsize>,
 }
@@ -73,6 +75,7 @@ pub struct ProviderStub {
 #[derive(Clone)]
 struct StubState {
     script: Arc<Mutex<Script>>,
+    queue: Arc<Mutex<std::collections::VecDeque<Script>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
     hits: Arc<AtomicUsize>,
 }
@@ -81,7 +84,11 @@ async fn stub_handler(State(state): State<StubState>, request: Request<Body>) ->
     state.hits.fetch_add(1, Ordering::SeqCst);
     let headers = request.headers();
     state.seen.lock().await.push(Seen {
-        path: request.uri().path().to_owned(),
+        path: request
+            .uri()
+            .path_and_query()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
         authorization: headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
@@ -91,7 +98,11 @@ async fn stub_handler(State(state): State<StubState>, request: Request<Body>) ->
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned),
     });
-    let script = state.script.lock().await.clone();
+    let queued = state.queue.lock().await.pop_front();
+    let script = match queued {
+        Some(script) => script,
+        None => state.script.lock().await.clone(),
+    };
     if !script.delay.is_zero() {
         tokio::time::sleep(script.delay).await;
     }
@@ -112,6 +123,7 @@ impl ProviderStub {
     pub async fn start(script: Script) -> Self {
         let state = StubState {
             script: Arc::new(Mutex::new(script)),
+            queue: Arc::default(),
             seen: Arc::default(),
             hits: Arc::default(),
         };
@@ -124,6 +136,7 @@ impl ProviderStub {
         Self {
             base,
             script: state.script,
+            queue: state.queue,
             seen: state.seen,
             hits: state.hits,
         }
@@ -158,6 +171,9 @@ impl Authenticator for FakeAuth {
             "orchestrator" => {}
             "other" => return Err(Refusal::Forbidden),
             "down" => return Err(Refusal::Unavailable),
+            "limited" => return Err(Refusal::RateLimited),
+            "large" => return Err(Refusal::TooLarge),
+            "media" => return Err(Refusal::UnsupportedMediaType),
             _ => return Err(Refusal::Unauthenticated),
         }
         let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();

@@ -1,0 +1,16 @@
+{
+  "route": "every route",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "note": "The content type is not the signed wire's.",
+  "response": {
+    "status": 415,
+    "headers": {},
+    "body": {
+      "class": "unsupported_media_type",
+      "message": "The media type is not the signed wire's."
+    }
+  }
+}
