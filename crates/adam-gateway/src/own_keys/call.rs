@@ -22,9 +22,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
-use super::directory::{KeyState, MemoryDirectory, OwnKeyDirectory, StoreError};
+use super::directory::{KeyState, OwnKeyDirectory, StoreError};
 use super::provider::OwnProvider;
 use super::secret::OwnKey;
 use super::service::OwnKeys;
@@ -69,14 +68,14 @@ pub trait OwnMeter: Send + Sync {
     ) -> Result<u64, StoreError>;
 
     /// Add `tokens` to the day's counter and to the month's meter of the model `name`, and move "last used" forward to `at`
-    /// (unix seconds), all or nothing, and only when the person still holds a key for the provider. `false` when not: nothing
-    /// was written, so a call that ends after a `forget` brings no counter back.
+    /// (unix seconds), only while the person holds a key for the provider: a call that ends after a `forget` brings no counter
+    /// back.
     async fn record_use(
         &self,
         person: &str,
         provider: OwnProvider,
         use_of: &Use<'_>,
-    ) -> Result<bool, StoreError>;
+    ) -> Result<(), StoreError>;
 
     /// Mark the key refused, only when the version that serves is still `version`: a 401 to an old version never refuses a
     /// newer one. `true` when it did.
@@ -103,26 +102,27 @@ pub struct Use<'a> {
     pub at: i64,
 }
 
-/// The meter over a directory that is in memory: for the tests and for a one-replica development deployment. One lock makes
-/// each write one step against the other writes of this meter.
-pub struct MemoryMeter {
-    dir: Arc<MemoryDirectory>,
-    lock: Mutex<()>,
+/// The meter over the directory's own atomic writes. Each of its writes is one step of the directory ([`OwnKeyDirectory::add_tokens`]
+/// and [`OwnKeyDirectory::touch`] do nothing while the person holds no key, so a call that ends after a `forget` brings nothing
+/// back, and neither rewrites the cap or the state).
+///
+/// The refusal is the one write that is two steps: the directory has no "refuse if the version is still N", so a check that
+/// installs a newer version between the read and the write can be refused with it. That is the safe way to be wrong: the person
+/// adds the key again.
+pub struct DirectoryMeter {
+    dir: Arc<dyn OwnKeyDirectory>,
 }
 
-impl MemoryMeter {
+impl DirectoryMeter {
     /// The meter of `dir`.
     #[must_use]
-    pub fn new(dir: Arc<MemoryDirectory>) -> Self {
-        Self {
-            dir,
-            lock: Mutex::new(()),
-        }
+    pub fn new(dir: Arc<dyn OwnKeyDirectory>) -> Self {
+        Self { dir }
     }
 }
 
 #[async_trait]
-impl OwnMeter for MemoryMeter {
+impl OwnMeter for DirectoryMeter {
     async fn day_tokens(
         &self,
         person: &str,
@@ -137,16 +137,11 @@ impl OwnMeter for MemoryMeter {
         person: &str,
         provider: OwnProvider,
         u: &Use<'_>,
-    ) -> Result<bool, StoreError> {
-        let _step = self.lock.lock().await;
-        if self.dir.get(person, provider).await?.is_none() {
-            return Ok(false);
-        }
+    ) -> Result<(), StoreError> {
         self.dir
             .add_tokens(person, provider, u.name, u.day, u.month, u.tokens)
             .await?;
-        self.dir.touch(person, provider, u.at).await?;
-        Ok(true)
+        self.dir.touch(person, provider, u.at).await
     }
 
     async fn refuse(
@@ -155,7 +150,6 @@ impl OwnMeter for MemoryMeter {
         provider: OwnProvider,
         version: u64,
     ) -> Result<bool, StoreError> {
-        let _step = self.lock.lock().await;
         match self.dir.get(person, provider).await? {
             Some(entry) if entry.version == version => {
                 self.dir
@@ -164,116 +158,6 @@ impl OwnMeter for MemoryMeter {
             }
             _ => Ok(false),
         }
-    }
-}
-
-/// The meter in the gateway's Redis, over the keys of [`super::directory::RedisDirectory`] (same prefix). Each write is one
-/// script, so Redis runs it whole: it cannot interleave with a `forget`, a check or a cap change.
-pub struct RedisMeter {
-    store: Arc<crate::redis_store::RedisStore>,
-    prefix: String,
-    record: redis::Script,
-    refuse: redis::Script,
-}
-
-/// KEYS: the entry, the day's counter, the month's hash, the set of months. ARGV: tokens, name, month, at.
-///
-/// "Last used" is patched in the entry's JSON text, not decoded and encoded again: the entry's other members (the models, the cap,
-/// the state) are never rewritten, so this cannot change them.
-const RECORD: &str = r#"
-local entry = redis.call('GET', KEYS[1])
-if not entry then return 0 end
-redis.call('INCRBY', KEYS[2], ARGV[1])
-redis.call('EXPIRE', KEYS[2], 172800)
-redis.call('HINCRBY', KEYS[3], ARGV[2], ARGV[1])
-redis.call('SADD', KEYS[4], ARGV[3])
-local at = tonumber(ARGV[4])
-local old = string.match(entry, '"last_used_at":(%d+)')
-if (not old) or tonumber(old) < at then
-  local patched, n = string.gsub(entry, '"last_used_at":null', '"last_used_at":' .. ARGV[4], 1)
-  if n == 0 then
-    patched, n = string.gsub(entry, '"last_used_at":%d+', '"last_used_at":' .. ARGV[4], 1)
-  end
-  if n == 1 then redis.call('SET', KEYS[1], patched) end
-end
-return 1
-"#;
-
-/// KEYS: the entry. ARGV: version.
-const REFUSE: &str = r#"
-local entry = redis.call('GET', KEYS[1])
-if not entry then return 0 end
-local version = string.match(entry, '"version":(%d+)')
-if version ~= ARGV[1] then return 0 end
-local patched, n = string.gsub(entry, '"state":"ready"', '"state":"refused"', 1)
-if n == 1 then redis.call('SET', KEYS[1], patched) end
-return 1
-"#;
-
-impl RedisMeter {
-    /// The meter over `store`, its keys under `prefix` (the prefix of the directory).
-    #[must_use]
-    pub fn new(store: Arc<crate::redis_store::RedisStore>, prefix: &str) -> Self {
-        Self {
-            store,
-            prefix: prefix.to_owned(),
-            record: redis::Script::new(RECORD),
-            refuse: redis::Script::new(REFUSE),
-        }
-    }
-
-    fn entry_key(&self, person: &str, provider: OwnProvider) -> String {
-        format!("{}own:{{{person}}}:k:{}", self.prefix, provider.id())
-    }
-
-    fn day_key(&self, person: &str, provider: OwnProvider, day: &str) -> String {
-        format!("{}own:{{{person}}}:d:{}:{day}", self.prefix, provider.id())
-    }
-}
-
-#[async_trait]
-impl OwnMeter for RedisMeter {
-    async fn day_tokens(
-        &self,
-        person: &str,
-        provider: OwnProvider,
-        day: &str,
-    ) -> Result<u64, StoreError> {
-        let mut get = redis::cmd("GET");
-        get.arg(self.day_key(person, provider, day));
-        let value: Option<u64> = self.store.command(&get).await.map_err(|_| StoreError)?;
-        Ok(value.unwrap_or(0))
-    }
-
-    async fn record_use(
-        &self,
-        person: &str,
-        provider: OwnProvider,
-        u: &Use<'_>,
-    ) -> Result<bool, StoreError> {
-        let mut call = self.record.prepare_invoke();
-        call.key(self.entry_key(person, provider))
-            .key(self.day_key(person, provider, u.day))
-            .key(format!("{}own:{{{person}}}:m:{}", self.prefix, u.month))
-            .key(format!("{}own:{{{person}}}:ms", self.prefix))
-            .arg(u.tokens)
-            .arg(u.name)
-            .arg(u.month)
-            .arg(u.at);
-        let done: i64 = self.store.run_script(&call).await.map_err(|_| StoreError)?;
-        Ok(done == 1)
-    }
-
-    async fn refuse(
-        &self,
-        person: &str,
-        provider: OwnProvider,
-        version: u64,
-    ) -> Result<bool, StoreError> {
-        let mut call = self.refuse.prepare_invoke();
-        call.key(self.entry_key(person, provider)).arg(version);
-        let done: i64 = self.store.run_script(&call).await.map_err(|_| StoreError)?;
-        Ok(done == 1)
     }
 }
 
@@ -295,12 +179,17 @@ impl std::fmt::Debug for OwnCalls {
     }
 }
 
-/// The path under a provider's host where its API lives: the list path without its `/models`.
-fn api_prefix(provider: OwnProvider) -> &'static str {
-    provider
-        .list_path()
-        .strip_suffix("/models")
-        .unwrap_or_default()
+/// The path under a provider's host where its API lives, for the calls (the model list has its own path).
+const fn api_prefix(provider: OwnProvider) -> &'static str {
+    match provider {
+        OwnProvider::Openai
+        | OwnProvider::Anthropic
+        | OwnProvider::Together
+        | OwnProvider::Mistral => "/v1",
+        OwnProvider::Deepinfra => "/v1/openai",
+        OwnProvider::Openrouter => "/api/v1",
+        OwnProvider::Fireworks => "/inference/v1",
+    }
 }
 
 impl OwnCalls {

@@ -1,0 +1,20 @@
+{
+  "route": "check",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/openai",
+    "body": {
+      "vaultId": "0123456789abcdef0123456789abcdef",
+      "version": 1
+    }
+  },
+  "note": "dailyTokens is always present: a check without it is refused.",
+  "response": {
+    "status": 400,
+    "headers": {},
+    "body": {
+      "class": "bad_request",
+      "message": "The request is not what the route reads."
+    }
+  }
+}

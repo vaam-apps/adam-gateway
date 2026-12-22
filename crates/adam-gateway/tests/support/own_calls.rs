@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use adam_billing::FakeBilling;
 use adam_gateway::debit::{DebitQueue, DebitSettings, DebitingSink};
-use adam_gateway::own_keys::call::{MemoryMeter, OwnCalls, OwnMeter, Use};
+use adam_gateway::own_keys::call::{DirectoryMeter, OwnCalls, OwnMeter, Use};
 use adam_gateway::own_keys::checker::Checker;
 use adam_gateway::own_keys::directory::{
     DirEntry, KeyState, MemoryDirectory, OwnKeyDirectory, StoreError,
@@ -355,7 +355,7 @@ impl Fake {
 
 /// The meter of the tests: the in-memory one, with a switch that makes the day's counter unreadable.
 pub struct ToggleMeter {
-    inner: MemoryMeter,
+    inner: DirectoryMeter,
     pub day_down: std::sync::atomic::AtomicBool,
 }
 
@@ -377,7 +377,7 @@ impl OwnMeter for ToggleMeter {
         person: &str,
         provider: OwnProvider,
         u: &Use<'_>,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<(), StoreError> {
         self.inner.record_use(person, provider, u).await
     }
     async fn refuse(
@@ -425,7 +425,15 @@ pub struct Rig {
     pub queue: DebitQueue,
     pub log: Arc<MemoryUsageSink>,
     pub meter: Arc<ToggleMeter>,
-    pub clock: Arc<std::sync::Mutex<chrono::DateTime<chrono::Utc>>>,
+    /// The test's clock, in unix seconds.
+    pub clock: Arc<std::sync::atomic::AtomicI64>,
+}
+
+/// Unix seconds of an RFC 3339 time.
+pub fn unix(time: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(time)
+        .unwrap()
+        .timestamp()
 }
 
 pub const ALICE: &str = "alice";
@@ -450,19 +458,19 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
         Checker::for_stub_servers_only(bases.clone(), Duration::from_secs(2)).unwrap(),
         Duration::from_secs(60),
     ));
-    let clock = Arc::new(std::sync::Mutex::new(
-        chrono::DateTime::parse_from_rfc3339("2026-12-22T10:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc),
-    ));
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(unix(
+        "2026-12-22T10:00:00Z",
+    )));
     let at = Arc::clone(&clock);
     let meter = Arc::new(ToggleMeter {
-        inner: MemoryMeter::new(dir.clone()),
+        inner: DirectoryMeter::new(dir.clone()),
         day_down: std::sync::atomic::AtomicBool::new(false),
     });
     let calls = Arc::new(
         OwnCalls::for_stub_servers_only(keys.clone(), meter.clone(), bases, read_timeout)
-            .with_clock(Arc::new(move || *at.lock().unwrap())),
+            .with_clock(Arc::new(move || {
+                chrono::DateTime::from_timestamp(at.load(Ordering::SeqCst), 0).unwrap()
+            })),
     );
     let pipelines = Pipelines::with_exporters(
         "test",

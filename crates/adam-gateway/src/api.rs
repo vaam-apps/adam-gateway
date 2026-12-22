@@ -254,22 +254,45 @@ async fn ready(State(gateway): State<Arc<Gateway>>) -> StatusCode {
     }
 }
 
-/// The caller of a model list, when there is one: the public list is open to everybody, and a caller who is known sees their own
-/// models in it too (the person's own keys). A request that proves nobody is the public list, never an error.
-pub(crate) async fn list_caller(
+/// The caller of a model list, when there is one: the public list is open to everybody. A person's own models are listed only to
+/// a call that the signed path decided: the person is the `sub` of the prompt record the gateway verified itself. A request on the
+/// edge path, with whatever stamp, is the public list: a public route trusts no identity header with a person's keys.
+pub(crate) fn list_caller(signed: Option<SignedCall>) -> Option<Caller> {
+    signed.and_then(|SignedCall(outcome)| outcome.ok())
+}
+
+/// A call or a read of a model named `own.…` while the store of the person's keys does not answer is never answered as "no such
+/// model": it is `503 own_key_unavailable`. Only a caller who may have own models (the person, spending their own account) is
+/// asked, so the answer says nothing about anybody else.
+pub(crate) async fn own_gate(
     gateway: &Gateway,
-    headers: &HeaderMap,
-    signed: Option<SignedCall>,
-) -> Option<Caller> {
-    caller_of(gateway, headers, signed).await.ok()
+    caller: Option<&Caller>,
+    name: &str,
+) -> Result<(), GatewayError> {
+    if !name.starts_with("own.") {
+        return Ok(());
+    }
+    let (Some(keys), Some(caller)) = (&gateway.own_keys, caller) else {
+        return Ok(());
+    };
+    let Some(person) = caller
+        .person_id
+        .as_deref()
+        .filter(|p| *p == caller.account_id)
+    else {
+        return Ok(());
+    };
+    keys.resolve(person, name)
+        .await
+        .map(|_| ())
+        .map_err(|_| GatewayError::OwnKeyUnavailable)
 }
 
 async fn list_models(
     State(gateway): State<Arc<Gateway>>,
     signed: Option<Extension<SignedCall>>,
-    headers: HeaderMap,
 ) -> Json<Value> {
-    let caller = list_caller(&gateway, &headers, signed.map(|Extension(call)| call)).await;
+    let caller = list_caller(signed.map(|Extension(call)| call));
     let data: Vec<Value> = gateway
         .catalogue
         .models(caller.as_ref())
@@ -284,9 +307,11 @@ async fn get_model(
     State(gateway): State<Arc<Gateway>>,
     Path(id): Path<String>,
     signed: Option<Extension<SignedCall>>,
-    headers: HeaderMap,
 ) -> Response {
-    let caller = list_caller(&gateway, &headers, signed.map(|Extension(call)| call)).await;
+    let caller = list_caller(signed.map(|Extension(call)| call));
+    if let Err(error) = own_gate(&gateway, caller.as_ref(), &id).await {
+        return error.into_response();
+    }
     match gateway.catalogue.model(caller.as_ref(), &id).await {
         Some(model) => Json(model.to_json()).into_response(),
         None => GatewayError::ModelNotFound(id).into_response(),
@@ -991,10 +1016,8 @@ async fn proxy(
     })
     .await?;
     // A background response runs after the request has ended, where nobody is left to be told a cap or a refused key.
-    if admitted.is_own() {
-        if background {
-            return Err(GatewayError::OwnModelUnsupported);
-        }
+    if background && admitted.is_own() {
+        return Err(GatewayError::OwnModelUnsupported);
     }
     if let Some(permit) = permit {
         let response = crate::background::start(gateway, headers, admitted, permit, obs).await?;

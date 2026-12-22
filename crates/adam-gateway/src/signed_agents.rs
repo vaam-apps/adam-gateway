@@ -316,6 +316,9 @@ impl SignedAgents {
                 tracing::info!(reason = reason.as_str(), "an internal call was refused");
                 return Err(match refused(reason) {
                     SignedRefusal::Unavailable => Refusal::Unavailable,
+                    SignedRefusal::RateLimited => Refusal::RateLimited,
+                    SignedRefusal::TooLarge => Refusal::TooLarge,
+                    SignedRefusal::UnsupportedMediaType => Refusal::UnsupportedMediaType,
                     _ => Refusal::Unauthenticated,
                 });
             }

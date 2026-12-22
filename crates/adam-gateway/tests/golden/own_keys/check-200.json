@@ -5,7 +5,8 @@
     "path": "/internal/own-keys/p-7f3a/fireworks",
     "body": {
       "vaultId": "0123456789abcdef0123456789abcdef",
-      "version": 3
+      "version": 3,
+      "dailyTokens": 200000
     }
   },
   "response": {

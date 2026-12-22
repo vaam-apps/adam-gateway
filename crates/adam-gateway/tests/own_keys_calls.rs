@@ -7,7 +7,7 @@
 
 #[path = "common.rs"]
 mod common;
-#[path = "own_calls_common.rs"]
+#[path = "support/own_calls.rs"]
 mod own_calls_common;
 
 use std::sync::atomic::Ordering;
@@ -547,13 +547,11 @@ async fn the_daily_cap_refuses_before_the_provider_and_resets_at_midnight_utc() 
         .await
         .unwrap();
     assert_eq!(r.responses(&model, false).await.status, 429);
-    *r.clock.lock().unwrap() = chrono::DateTime::parse_from_rfc3339("2026-12-22T23:59:59Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    r.clock
+        .store(unix("2026-12-22T23:59:59Z"), Ordering::SeqCst);
     assert_eq!(r.responses(&model, false).await.status, 429);
-    *r.clock.lock().unwrap() = chrono::DateTime::parse_from_rfc3339("2026-12-23T00:00:00Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    r.clock
+        .store(unix("2026-12-23T00:00:00Z"), Ordering::SeqCst);
     assert_eq!(r.responses(&model, false).await.status, 200);
     // Another key of the same person has its own counter; no cap is no cap.
     r.dir

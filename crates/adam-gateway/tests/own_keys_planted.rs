@@ -23,7 +23,7 @@ fn echoing(status: u16) -> Script {
     Script::status(
         status,
         &format!(
-            r#"{{"error":{{"message":"Incorrect API key provided: {PLANTED}. insufficient_quota","code":"x"}}}}"#
+            r#"{{"error":{{"message":"Incorrect API key provided: {PLANTED}.","code":"insufficient_quota"}}}}"#
         ),
     )
 }
@@ -52,7 +52,7 @@ async fn the_key_is_in_nothing_a_caller_a_log_or_a_span_can_see() {
                 &router,
                 "PUT",
                 &path,
-                Some(&json!({"vaultId": VID, "version": 1})),
+                Some(&json!({"vaultId": VID, "version": 1, "dailyTokens": null})),
                 None,
             )
             .await
@@ -144,6 +144,10 @@ async fn each_failure_class_is_told_as_a_class_and_nothing_else() {
         (echoing(429), CheckFailure::Quota),
         (echoing(500), CheckFailure::Unreachable),
         (echoing(404), CheckFailure::Unreachable),
+        (
+            Script::status(429, &format!("insufficient_quota {PLANTED}")),
+            CheckFailure::Unreachable,
+        ),
         (Script::status(200, "not json"), CheckFailure::Unreachable),
     ] {
         w.stub.say(script).await;
@@ -151,4 +155,155 @@ async fn each_failure_class_is_told_as_a_class_and_nothing_else() {
         assert_eq!(failure, class);
         assert_clean("failure", &format!("{failure:?} {}", failure.class()));
     }
+}
+
+/// The same, through the real vault adapter and the real Redis directory: the key crosses an HTTP vault, a provider that echoes it
+/// and a store, and is in none of what is logged, answered or stored.
+#[tokio::test]
+async fn the_key_is_nowhere_through_the_real_vault_and_redis_adapters() {
+    use adam_gateway::own_keys::OwnKeys;
+    use adam_gateway::own_keys::checker::Checker;
+    use adam_gateway::own_keys::directory::RedisDirectory;
+    use adam_gateway::own_keys::vault::{BaoAuth, OpenBaoReader, OpenBaoSettings};
+    use adam_gateway::redis_store::RedisStore;
+
+    let telemetry = capture_telemetry().await;
+    let url = std::env::var("ANOTHER_TEST_REDIS_URL")
+        .unwrap_or_else(|_| "redis://127.0.0.1:6379/".into());
+    let prefix = format!("gwtest-planted-{}:", std::process::id());
+    let Ok(store) =
+        RedisStore::connect(&url, &prefix, Duration::from_millis(500), None, false).await
+    else {
+        assert!(
+            std::env::var("ANOTHER_TEST_REQUIRE_REDIS").is_err(),
+            "no Redis at {url}"
+        );
+        eprintln!("skipped: no Redis at {url}");
+        return;
+    };
+    let store = std::sync::Arc::new(store);
+
+    // A vault over HTTP that holds the planted key, and answers a broken version with the key echoed.
+    let vault = axum::Router::new().fallback(
+        |request: axum::http::Request<axum::body::Body>| async move {
+            let uri = request.uri().to_string();
+            if request.method() == "POST" {
+                return (
+                    axum::http::StatusCode::OK,
+                    r#"{"auth":{"client_token":"s.t"}}"#.to_owned(),
+                );
+            }
+            if uri.ends_with("?version=1") {
+                return (
+                    axum::http::StatusCode::OK,
+                    format!(r#"{{"data":{{"data":{{"key":"{PLANTED}"}}}}}}"#),
+                );
+            }
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("broken, and it says {PLANTED}"),
+            )
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, vault).await.unwrap() });
+    let dir_path = tempfile::tempdir().unwrap();
+    let jwt = dir_path.path().join("jwt");
+    std::fs::write(&jwt, "the-jwt").unwrap();
+    let reader = OpenBaoReader::new(OpenBaoSettings {
+        address,
+        mount: "secret".into(),
+        path_prefix: "people".into(),
+        auth: BaoAuth::Kubernetes {
+            role: "model-gateway".into(),
+            mount: "kubernetes".into(),
+            token_file: jwt,
+        },
+        ca_pem: None,
+        timeout: Duration::from_secs(2),
+        allow_insecure: true,
+    })
+    .unwrap();
+
+    let provider = ProviderStub::start(Script::ok(json!([]))).await;
+    let keys = std::sync::Arc::new(OwnKeys::new(
+        OwnProvider::ALL,
+        std::sync::Arc::new(RedisDirectory::new(store.clone(), &prefix)),
+        std::sync::Arc::new(reader),
+        Checker::for_stub_servers_only(
+            OwnProvider::ALL
+                .into_iter()
+                .map(|p| (p, provider.base.clone()))
+                .collect(),
+            Duration::from_millis(400),
+        )
+        .unwrap(),
+        Duration::from_secs(60),
+    ));
+    let router =
+        adam_gateway::own_keys::internal::router(keys.clone(), std::sync::Arc::new(FakeAuth));
+    let check = |version: u64| {
+        let router = router.clone();
+        async move {
+            call(
+                &router,
+                "PUT",
+                "/internal/own-keys/real-person/openai",
+                Some(&json!({"vaultId": VID, "version": version, "dailyTokens": 7})),
+                None,
+            )
+            .await
+        }
+    };
+    // A 200 list that echoes the key in a model id and in a name; a wrong key; a provider error; a vault that is broken.
+    provider
+        .say(Script::ok(json!([
+            {"id": "gpt-4.1", "name": format!("GPT {PLANTED}")},
+            {"id": format!("echo-{PLANTED}")}
+        ])))
+        .await;
+    let mut seen = vec![("200 list echoing the key", check(1).await)];
+    provider.say(echoing(401)).await;
+    seen.push(("wrong key", check(1).await));
+    provider.say(echoing(500)).await;
+    seen.push(("provider error", check(1).await));
+    seen.push(("broken vault", check(2).await));
+    assert_eq!(
+        seen.iter().map(|(_, a)| a.status).collect::<Vec<_>>(),
+        [200, 422, 422, 503]
+    );
+    for (what, answer) in &seen {
+        assert_clean(what, &String::from_utf8_lossy(&answer.raw));
+    }
+    // Everything the store holds for the person, of every type.
+    let mut stored = String::new();
+    for key in store.scan_keys(&format!("{prefix}*")).await.unwrap() {
+        let mut kind = redis::cmd("TYPE");
+        kind.arg(&key);
+        let kind: String = store.command(&kind).await.unwrap();
+        let command = match kind.as_str() {
+            "hash" => "HGETALL",
+            "set" => "SMEMBERS",
+            _ => "GET",
+        };
+        let mut read = redis::cmd(command);
+        read.arg(&key);
+        let value: redis::Value = store.command(&read).await.unwrap();
+        stored.push_str(&format!("{key} {value:?}\n"));
+    }
+    assert!(
+        stored.contains("real-person"),
+        "the entry is in the store: {stored}"
+    );
+    assert_clean("the Redis directory", &stored);
+    assert_clean("Debug", &format!("{keys:?}"));
+    for key in store.scan_keys(&format!("{prefix}*")).await.unwrap() {
+        let mut del = redis::cmd("DEL");
+        del.arg(key);
+        let _: u64 = store.command(&del).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    telemetry.assert_never_recorded(&[PLANTED, "PLANTED"]).await;
+    telemetry.assert_fields_allowed().await;
 }

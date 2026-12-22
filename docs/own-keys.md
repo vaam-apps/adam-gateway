@@ -59,6 +59,42 @@ otherwise each other character becomes `-`, then `-` and the first 8 hex digits 
 readable part cut first. The gateway keeps the name and the exact id; nobody parses a name back. A platform model id that starts with
 `own.`, or a provider id that starts with `own:`, refuses the start.
 
+## A call on an own model
+
+A run calls the public door with the chat name as the model, on the signed path (the identity headers of a public route never
+unlock a key). The Responses door, the Chat Completions door, the Messages door and the compact route serve it. Background
+responses, the input token count and the speech doors refuse it with `400 own_model_unsupported`.
+
+Served only when the call's person id is the key's owner, the call is spent on that person's own account, the provider is on, the
+key is `ready` and the name is in the person's list. Anything else is `404 model_not_found`, the body an unknown name gets.
+The signed record names no account kind, so the gateway cannot tell an organisation's run from a person's own; the
+orchestrator refuses an own model for an organisation run before it calls the gateway.
+
+In this order: the rate limit and the calls in flight (under one word, before any directory or vault work), the person's entry,
+the daily cap, the key (cache, else the vault by id and version), an adapter for this call at the provider's fixed host. No
+redirect is followed; no header of the caller and no trace id goes to the provider.
+
+| Answer | When |
+|---|---|
+| `403 own_key_refused` | The provider said 401. The key is `refused` at that version only. |
+| `429 provider_limited` | The provider said 429. Its `Retry-After` passes when it is a whole number of seconds. |
+| `502 provider_unavailable` | Any other failure of the provider, a timeout, a redirect. The provider's words never leave. |
+| `429 own_key_cap_reached` | The day's tokens are at or over the cap. The provider is not asked. `provider`, `resetsAt`, `Retry-After`. |
+| `503 own_key_unavailable` | The vault is down and the cache is cold, or the directory, the cap or the counters cannot be read. |
+
+No answer leads to a platform key or a platform model. The golden files are the `call-*` files.
+
+**The cap** counts the provider's reported total of each call, per person, provider and UTC day, and resets at 00:00:00 UTC. A
+call that began under the cap finishes, so a run may pass it by the calls in flight. A call that ends without a count is counted
+by the partial usage the provider reported so far, else by the estimate: the request's text in bytes divided by 4, rounded up (a
+person's own model names no tokenizer, so the contract's second step does not apply). The served meter takes the same figure. A
+call with no reported count writes no usage event. A stream is counted when it ends, so the next call of a run that does not
+wait for the end of the answer may not see it yet.
+
+**No charge.** `ModelEntry.billing` has no default: the file's models say `Priced`, the own-key catalogue says `NoCharge`. A usage
+event carries it (`"billing": "none"`, written only then); `Batch::for_call` makes no batch for such a call, for the live debit and
+for the reconciler, and no balance is asked.
+
 ## Settings
 
 See `ownKeys` in `config.example.yaml`. It is off when absent.

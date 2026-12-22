@@ -69,6 +69,8 @@ impl Checker {
             .timeout(TIMEOUT)
             .connect_timeout(TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
+            // The key goes to the provider's host and to no proxy that a process setting names.
+            .no_proxy()
             .https_only(true)
             .build()?;
         let bases = OwnProvider::ALL
@@ -109,6 +111,42 @@ impl Checker {
     pub async fn list(&self, provider: OwnProvider, key: &OwnKey) -> Result<Listed, CheckFailure> {
         let base = self.bases.get(&provider).ok_or(CheckFailure::Unreachable)?;
         let url = format!("{}{}", base.trim_end_matches('/'), provider.list_path());
+        match provider.wire() {
+            ListWire::Bearer => {
+                let body = self.fetch(provider, key, &url).await?;
+                parse(&body).map(|page| page.models)
+            }
+            ListWire::Anthropic => {
+                // A page of at most 1000, and the next while it says there is more: a key that can use more than a page of models
+                // is not cut short, and the number of pages is bounded.
+                let mut models = Vec::new();
+                let mut after: Option<String> = None;
+                for _ in 0..MAX_PAGES {
+                    let mut page_url = format!("{url}?limit=1000");
+                    if let Some(after) = &after {
+                        page_url.push_str("&after_id=");
+                        page_url.push_str(&url_safe(after));
+                    }
+                    let page = parse(&self.fetch(provider, key, &page_url).await?)?;
+                    models.extend(page.models);
+                    match (page.has_more, page.last_id) {
+                        (true, Some(last)) => after = Some(last),
+                        _ => return Ok(models),
+                    }
+                }
+                Ok(models)
+            }
+        }
+    }
+
+    /// One `GET` of `url` with the key as the provider reads it. The body of a pass; a class otherwise. The body of a failure is
+    /// read only to tell a missing credit from anything else, and dropped.
+    async fn fetch(
+        &self,
+        provider: OwnProvider,
+        key: &OwnKey,
+        url: &str,
+    ) -> Result<Vec<u8>, CheckFailure> {
         let request = self.http.get(url);
         let request = match provider.wire() {
             ListWire::Bearer => request.bearer_auth(key.expose()),
@@ -133,36 +171,80 @@ impl Checker {
             body.extend_from_slice(&chunk);
         }
         match status {
-            200 => parse(&body),
+            200 => Ok(body),
             401 | 403 => Err(CheckFailure::Auth),
-            402 => Err(CheckFailure::Quota),
-            429 if says_no_credit(&body) => Err(CheckFailure::Quota),
+            402 | 429 if says_no_credit(status, &body) => Err(CheckFailure::Quota),
+            // A 3xx (never followed), a 404, a 429 with no code of the provider's that says so, a 5xx.
             _ => Err(CheckFailure::Unreachable),
         }
     }
 }
 
-/// Whether a 429 body says the key has no credit (rather than too many calls).
-fn says_no_credit(body: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
-    [
-        "insufficient_quota",
-        "insufficient",
-        "credit",
-        "billing",
-        "quota",
-    ]
-    .iter()
-    .any(|word| text.contains(word))
+/// The most pages of Anthropic's list that are read.
+const MAX_PAGES: usize = 5;
+
+/// A cursor as a query value: only what an id is made of goes through.
+fn url_safe(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
-fn parse(body: &[u8]) -> Result<Listed, CheckFailure> {
+/// The provider's own codes that say a key has no credit.
+const QUOTA_CODES: [&str; 5] = [
+    "insufficient_quota",
+    "billing_not_active",
+    "billing_hard_limit_reached",
+    "insufficient_credits",
+    "payment_required",
+];
+
+/// Whether a 402 or a 429 carries the provider's own code for "no credit": `error.code` or `error.type` (or the same at the top)
+/// is one of [`QUOTA_CODES`], or a 402 names itself with the number 402. A word in a sentence is nothing: a 429 without such a
+/// code is a rate limit, which is not the key's fault.
+fn says_no_credit(status: u16, body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let object = value
+        .get("error")
+        .filter(|e| e.is_object())
+        .unwrap_or(&value);
+    ["code", "type"]
+        .iter()
+        .filter_map(|name| object.get(*name))
+        .any(|field| match field {
+            Value::String(text) => QUOTA_CODES.contains(&text.as_str()),
+            Value::Number(n) => status == 402 && n.as_u64() == Some(402),
+            _ => false,
+        })
+}
+
+/// One page of a model list.
+struct Page {
+    models: Listed,
+    has_more: bool,
+    last_id: Option<String>,
+}
+
+/// A page is `{data: [..]}` (`has_more` and `last_id` on Anthropic's) or, as Together answers, the array itself.
+fn parse(body: &[u8]) -> Result<Page, CheckFailure> {
     let value: Value = serde_json::from_slice(body).map_err(|_| CheckFailure::Unreachable)?;
-    let data = value
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or(CheckFailure::Unreachable)?;
-    Ok(data
+    let data = match &value {
+        Value::Array(items) => items,
+        other => other
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or(CheckFailure::Unreachable)?,
+    };
+    let models = data
         .iter()
         .filter_map(|model| {
             let id = model.get("id")?.as_str()?.to_owned();
@@ -172,7 +254,18 @@ fn parse(body: &[u8]) -> Result<Listed, CheckFailure> {
                 .map(str::to_owned);
             Some((id, label))
         })
-        .collect())
+        .collect();
+    Ok(Page {
+        models,
+        has_more: value
+            .get("has_more")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        last_id: value
+            .get("last_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
 }
 
 #[cfg(test)]
@@ -180,26 +273,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_list_is_read_and_a_bad_one_is_unreachable() {
+    fn a_list_is_read_in_both_shapes_and_a_bad_one_is_unreachable() {
         let ok = br#"{"data":[{"id":"a","display_name":"A"},{"id":"b","name":"B"},{"id":"c"},{"nope":1}]}"#;
-        assert_eq!(
-            parse(ok).unwrap(),
-            vec![
-                ("a".to_owned(), Some("A".to_owned())),
-                ("b".to_owned(), Some("B".to_owned())),
-                ("c".to_owned(), None)
-            ]
-        );
-        for bad in [&b"[]"[..], b"{}", b"not json", b"{\"data\":3}"] {
-            assert_eq!(parse(bad), Err(CheckFailure::Unreachable));
+        let want = vec![
+            ("a".to_owned(), Some("A".to_owned())),
+            ("b".to_owned(), Some("B".to_owned())),
+            ("c".to_owned(), None),
+        ];
+        assert_eq!(parse(ok).unwrap().models, want);
+        // Together answers the array itself.
+        let bare =
+            br#"[{"id":"a","display_name":"A"},{"id":"b","name":"B"},{"id":"c"},{"nope":1}]"#;
+        assert_eq!(parse(bare).unwrap().models, want);
+        for bad in [&b"{}"[..], b"not json", b"{\"data\":3}", b"3"] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        let page = parse(br#"{"data":[],"has_more":true,"last_id":"z"}"#).unwrap();
+        assert!(page.has_more);
+        assert_eq!(page.last_id.as_deref(), Some("z"));
+    }
+
+    #[test]
+    fn quota_needs_the_providers_own_code_not_a_word_in_a_sentence() {
+        for (status, body) in [
+            (429, r#"{"error":{"code":"insufficient_quota"}}"#),
+            (429, r#"{"error":{"type":"insufficient_quota"}}"#),
+            (402, r#"{"error":{"code":402,"message":"x"}}"#),
+            (402, r#"{"error":{"code":"insufficient_credits"}}"#),
+        ] {
+            assert!(says_no_credit(status, body.as_bytes()), "{body}");
+        }
+        for (status, body) in [
+            (
+                429,
+                r#"{"error":{"message":"You exceeded your current quota, insufficient_quota"}}"#,
+            ),
+            (
+                429,
+                r#"{"error":{"message":"Slow down","code":"rate_limit_exceeded"}}"#,
+            ),
+            (429, "insufficient_quota"),
+            (429, r#"{"error":{"code":402}}"#),
+            (402, "no credit"),
+        ] {
+            assert!(!says_no_credit(status, body.as_bytes()), "{body}");
         }
     }
 
     #[test]
-    fn a_429_is_a_quota_only_when_it_says_so() {
-        assert!(says_no_credit(
-            br#"{"error":{"code":"insufficient_quota"}}"#
-        ));
-        assert!(!says_no_credit(br#"{"error":{"message":"Slow down"}}"#));
+    fn a_cursor_is_escaped() {
+        assert_eq!(url_safe("model_1.x-2"), "model_1.x-2");
+        assert_eq!(url_safe("a&b=c d"), "a%26b%3Dc%20d");
     }
 }

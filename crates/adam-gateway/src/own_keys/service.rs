@@ -43,6 +43,9 @@ pub enum OwnKeyError {
     NoKey,
     /// The cap is not a whole number from 1 to [`MAX_CAP`].
     BadCap,
+    /// The person's entry changed while the check ran (a forget, a cap, another check): nothing was stored, and the caller
+    /// repeats the check.
+    Changed,
 }
 
 impl From<StoreError> for OwnKeyError {
@@ -51,7 +54,14 @@ impl From<StoreError> for OwnKeyError {
     }
 }
 
-/// A model of a person's own, found by its chat name for a call.
+/// The most time all the vault work of a check or a call may take.
+pub const VAULT_DEADLINE: Duration = Duration::from_secs(3);
+
+/// The most time a whole check may take: the vault, the provider and the write.
+pub const CHECK_DEADLINE: Duration = Duration::from_secs(20);
+
+/// A model of a person's own, found by its chat name for a call. The entry is shared by every model of one provider: a lookup
+/// never copies the person's whole list.
 #[derive(Clone, Debug)]
 pub struct Resolved {
     /// The provider.
@@ -59,7 +69,7 @@ pub struct Resolved {
     /// The model.
     pub model: OwnModel,
     /// The entry of the key.
-    pub entry: DirEntry,
+    pub entry: Arc<DirEntry>,
 }
 
 /// The own keys of a deployment.
@@ -68,17 +78,13 @@ pub struct OwnKeys {
     directory: Arc<dyn OwnKeyDirectory>,
     vault: Arc<dyn OwnKeyVault>,
     checker: Checker,
-    cache: KeyCache,
+    cache: Arc<KeyCache>,
 }
 
 impl std::fmt::Debug for OwnKeys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("OwnKeys")
     }
-}
-
-fn today() -> String {
-    Utc::now().format("%Y%m%d").to_string()
 }
 
 fn rfc3339(secs: i64) -> Option<String> {
@@ -111,7 +117,7 @@ impl OwnKeys {
             directory,
             vault,
             checker,
-            cache: KeyCache::new(cache_ttl),
+            cache: Arc::new(KeyCache::new(cache_ttl)),
         }
     }
 
@@ -121,13 +127,28 @@ impl OwnKeys {
         &self.cache
     }
 
+    /// Start the sweeper that drops the keys that ended. Call it once, from the root, inside the runtime.
+    pub fn spawn_sweeper(&self) {
+        super::cache::spawn_sweeper(&self.cache);
+    }
+
+    /// Whether the deployment serves `provider`.
+    #[must_use]
+    pub fn serves(&self, provider: OwnProvider) -> bool {
+        self.on.contains(&provider)
+    }
+
     fn provider(&self, id: &str) -> Result<OwnProvider, OwnKeyError> {
         OwnProvider::parse(id)
             .filter(|p| self.on.contains(p))
             .ok_or(OwnKeyError::UnknownProvider)
     }
 
-    /// Check a new version of a person's key and, on a pass, serve it from then on.
+    /// Check a new version of a person's key and, on a pass, serve it from then on, with `cap` as its daily cap (the caller is the
+    /// source of truth for it, so a repeated check can never bring a capped key back uncapped).
+    ///
+    /// The whole check is bound by [`CHECK_DEADLINE`], and the vault work by [`VAULT_DEADLINE`]. A check whose caller has gone is
+    /// dropped where it stands and stores nothing; the write is one step that happens only if the entry is as the check read it.
     ///
     /// # Errors
     /// [`OwnKeyError`]. A failed check changes nothing.
@@ -137,36 +158,69 @@ impl OwnKeys {
         provider: &str,
         vault_id: &str,
         version: u64,
+        cap: Option<u64>,
+    ) -> Result<Vec<OwnModel>, OwnKeyError> {
+        tokio::time::timeout(
+            CHECK_DEADLINE,
+            self.check_within(person, provider, vault_id, version, cap),
+        )
+        .await
+        .unwrap_or(Err(OwnKeyError::Provider(CheckFailure::Unreachable)))
+    }
+
+    async fn check_within(
+        &self,
+        person: &str,
+        provider: &str,
+        vault_id: &str,
+        version: u64,
+        cap: Option<u64>,
     ) -> Result<Vec<OwnModel>, OwnKeyError> {
         let provider = self.provider(provider)?;
         if !is_vault_id(vault_id) || version == 0 {
             return Err(OwnKeyError::BadRequest);
         }
-        let old = self.directory.get(person, provider).await?;
+        if cap.is_some_and(|c| c == 0 || c > MAX_CAP) {
+            return Err(OwnKeyError::BadCap);
+        }
+        let (old, stamp) = self.directory.get_stamped(person, provider).await?;
         if old.as_ref().is_some_and(|e| version < e.version) {
             return Err(OwnKeyError::StaleVersion);
         }
         // Held here only: wiped when this function ends.
-        let key = self
-            .vault
-            .read(vault_id, provider, version)
-            .await
-            .map_err(|_: VaultError| OwnKeyError::Vault)?;
+        let key =
+            tokio::time::timeout(VAULT_DEADLINE, self.vault.read(vault_id, provider, version))
+                .await
+                .map_err(|_| OwnKeyError::Vault)?
+                .map_err(|_: VaultError| OwnKeyError::Vault)?;
         let listed = self
             .checker
             .list(provider, &key)
             .await
             .map_err(OwnKeyError::Provider)?;
+        // A provider that echoes the key in a model's id or name must not make the directory, or the answer, hold it.
+        let text = key.expose();
+        let listed = listed
+            .into_iter()
+            .filter(|(id, _)| !id.contains(text))
+            .map(|(id, label)| (id, label.filter(|l| !l.contains(text))))
+            .collect();
         let models = name::entries(provider, listed);
         let entry = DirEntry {
             vault_id: vault_id.to_owned(),
             version,
             models: models.clone(),
             state: KeyState::Ready,
-            cap: old.as_ref().and_then(|e| e.cap),
-            last_used_at: old.as_ref().and_then(|e| e.last_used_at),
+            cap,
+            last_used_at: None,
         };
-        self.directory.put(person, provider, &entry).await?;
+        if !self
+            .directory
+            .put_checked(person, provider, stamp, &entry)
+            .await?
+        {
+            return Err(OwnKeyError::Changed);
+        }
         // The next call reads the new version.
         self.cache.forget(person, provider).await;
         Ok(models)
@@ -179,7 +233,7 @@ impl OwnKeys {
     pub async fn forget(&self, person: &str, provider: &str) -> Result<(), OwnKeyError> {
         let provider = OwnProvider::parse(provider).ok_or(OwnKeyError::UnknownProvider)?;
         self.cache.forget(person, provider).await;
-        self.directory.remove(person, provider, &today()).await?;
+        self.directory.remove(person, provider).await?;
         Ok(())
     }
 
@@ -189,7 +243,7 @@ impl OwnKeys {
     /// [`OwnKeyError::Store`].
     pub async fn forget_all(&self, person: &str) -> Result<(), OwnKeyError> {
         self.cache.forget_person(person).await;
-        self.directory.remove_person(person, &today()).await?;
+        self.directory.remove_person(person).await?;
         Ok(())
     }
 
@@ -226,9 +280,10 @@ impl OwnKeys {
             .into_iter()
             .map(|(provider, entry)| StatusLine {
                 provider: provider.id(),
+                // A provider the deployment switched off is not ready, whatever was stored.
                 state: match entry.state {
-                    KeyState::Ready => "ready",
-                    KeyState::Refused => "refused",
+                    KeyState::Ready if self.on.contains(&provider) => "ready",
+                    _ => "refused",
                 },
                 last_used_at: entry.last_used_at.and_then(rfc3339),
             })
@@ -261,22 +316,23 @@ impl OwnKeys {
         Ok(self.directory.served(person, month).await?)
     }
 
-    /// The models of the person's keys that are `ready`, sorted by name. A store that does not answer is an error: the caller
-    /// decides what a list shows then.
+    /// The models of the person's keys that are `ready` and whose provider is on, sorted by name. A store that does not answer is
+    /// an error: the caller decides what a list shows then.
     ///
     /// # Errors
     /// [`StoreError`].
     pub async fn models_of(&self, person: &str) -> Result<Vec<Resolved>, StoreError> {
         let mut out = Vec::new();
         for (provider, entry) in self.directory.all(person).await? {
-            if entry.state != KeyState::Ready {
+            if entry.state != KeyState::Ready || !self.on.contains(&provider) {
                 continue;
             }
+            let entry = Arc::new(entry);
             for model in &entry.models {
                 out.push(Resolved {
                     provider,
                     model: model.clone(),
-                    entry: entry.clone(),
+                    entry: Arc::clone(&entry),
                 });
             }
         }
@@ -284,43 +340,89 @@ impl OwnKeys {
         Ok(out)
     }
 
-    /// The model `name` of this person, when it is in the person's list and its key is `ready`. Another person's name, an
-    /// unknown name and a refused key all give `None`, the same answer.
+    /// The model `name` of this person, when it is in the person's list, its key is `ready` and its provider is on. Another
+    /// person's name, an unknown name, a refused key and a provider that is off all give `None`, the same answer. Only the
+    /// provider the name carries is read.
     ///
     /// # Errors
     /// [`StoreError`].
     pub async fn resolve(&self, person: &str, name: &str) -> Result<Option<Resolved>, StoreError> {
-        if !name.starts_with("own.") {
+        let Some(provider) = name
+            .strip_prefix("own.")
+            .and_then(|rest| rest.split_once('.'))
+            .and_then(|(provider, _)| OwnProvider::parse(provider))
+            .filter(|p| self.on.contains(p))
+        else {
+            return Ok(None);
+        };
+        let Some(entry) = self.directory.get(person, provider).await? else {
+            return Ok(None);
+        };
+        if entry.state != KeyState::Ready {
             return Ok(None);
         }
-        Ok(self
-            .models_of(person)
-            .await?
-            .into_iter()
-            .find(|r| r.model.name == name))
+        let entry = Arc::new(entry);
+        Ok(entry
+            .models
+            .iter()
+            .find(|m| m.name == name)
+            .cloned()
+            .map(|model| Resolved {
+                provider,
+                model,
+                entry: Arc::clone(&entry),
+            }))
     }
 
-    /// The key to put on a call to `provider`: from the cache when it holds this version, else read from the vault and held for
-    /// at most 60 s.
+    /// The key to put on a call to `provider`: from the cache when it holds this vault id and version, else read from the vault and
+    /// held for at most 60 s. The key is kept only if the person's entry is still the one it was read for, and no forget came in
+    /// while it was read.
     ///
     /// # Errors
-    /// [`VaultError`].
+    /// [`VaultError`]: `Missing` when the entry changed or went while the key was read.
     pub async fn key_for(
         &self,
         person: &str,
         provider: OwnProvider,
         entry: &DirEntry,
     ) -> Result<Arc<OwnKey>, VaultError> {
-        if let Some(key) = self.cache.get(person, provider, entry.version).await {
+        if !self.on.contains(&provider) {
+            return Err(VaultError::Missing);
+        }
+        if let Some(key) = self
+            .cache
+            .get(person, provider, &entry.vault_id, entry.version)
+            .await
+        {
             return Ok(key);
         }
+        let began = self.cache.begin().await;
         let key = Arc::new(
-            self.vault
-                .read(&entry.vault_id, provider, entry.version)
-                .await?,
+            tokio::time::timeout(
+                VAULT_DEADLINE,
+                self.vault.read(&entry.vault_id, provider, entry.version),
+            )
+            .await
+            .map_err(|_| VaultError::Unavailable)??,
         );
+        // The entry may have been forgotten, replaced or refused while the vault was read.
+        match self.directory.get(person, provider).await {
+            Ok(Some(now))
+                if now.vault_id == entry.vault_id
+                    && now.version == entry.version
+                    && now.state == KeyState::Ready => {}
+            Ok(_) => return Err(VaultError::Missing),
+            Err(_) => return Err(VaultError::Unavailable),
+        }
         self.cache
-            .put(person, provider, entry.version, Arc::clone(&key))
+            .put(
+                person,
+                provider,
+                &entry.vault_id,
+                entry.version,
+                Arc::clone(&key),
+                began,
+            )
             .await;
         Ok(key)
     }

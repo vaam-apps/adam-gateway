@@ -1,0 +1,16 @@
+{
+  "route": "every route",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "note": "The body is over the signed path's limit.",
+  "response": {
+    "status": 413,
+    "headers": {},
+    "body": {
+      "class": "too_large",
+      "message": "The request body is over the limit."
+    }
+  }
+}

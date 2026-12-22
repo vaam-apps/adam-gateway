@@ -5,7 +5,7 @@
 
 #[path = "common.rs"]
 mod common;
-#[path = "own_calls_common.rs"]
+#[path = "support/own_calls.rs"]
 mod own_calls_common;
 
 use std::time::Duration;
@@ -23,14 +23,19 @@ async fn the_key_is_in_nothing_a_call_writes_or_shows() {
     let elsewhere = Fake::start().await;
     *r.fake.location.lock().await = format!("{}/v1/responses", elsewhere.base);
     let mut seen = Vec::new();
-    for id in ["ok", "e401", "e429", "e500", "e402", "e302", "slow", "nocount", "cut"] {
+    for id in [
+        "ok", "e401", "e429", "e500", "e402", "e302", "slow", "nocount", "cut",
+    ] {
         r.dir
             .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)
             .await
             .unwrap();
         for stream in [false, true] {
             let reply = r.responses(&name(OwnProvider::Openai, id), stream).await;
-            seen.push(format!("{id} {} {:?} {}", reply.status, reply.headers, reply.text));
+            seen.push(format!(
+                "{id} {} {:?} {}",
+                reply.status, reply.headers, reply.text
+            ));
         }
     }
     // A vault that does not answer, with a cold cache; and a cap.
@@ -65,6 +70,8 @@ async fn the_key_is_in_nothing_a_call_writes_or_shows() {
     assert!(!r.dir.dump(ALICE).await.contains("PLANTED"));
     assert!(!format!("{:?}", r.keys).contains("PLANTED"));
     tokio::time::sleep(Duration::from_millis(300)).await;
-    telemetry.assert_never_recorded(&["PLANTED", KEY, KEY2]).await;
+    telemetry
+        .assert_never_recorded(&["PLANTED", KEY, KEY2])
+        .await;
     telemetry.assert_fields_allowed().await;
 }

@@ -492,14 +492,22 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let surfaces = config.surfaces.clone();
     let addr = adam_service::config::listen_addr(config.listen)
         .map_err(|error| anyhow!("HOST/PORT are not usable: {error}"))?;
-    if let Some((addr, router)) = internal {
-        tracing::info!("ownKeys is on: the internal API listens on {addr}");
-        tokio::spawn(async move {
-            if let Err(error) = adam_service::serve::serve(router, addr).await {
-                tracing::error!("the internal API of the own keys stopped: {error}");
-            }
-        });
-    }
+    // The internal API's port is bound here, before the start goes on: a port that cannot be bound stops the start, instead of a
+    // gateway that lists own models and can never be told to forget a key.
+    let internal_task = match internal {
+        Some((addr, router)) => {
+            let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| {
+                format!("the internal API of the own keys cannot listen on {addr}")
+            })?;
+            tracing::info!("ownKeys is on: the internal API listens on {addr}");
+            Some(tokio::spawn(adam_service::serve::serve_listener(
+                router,
+                listener,
+                adam_service::serve::shutdown_signal(),
+            )))
+        }
+        None => None,
+    };
     // The catalogue is public, like the probes and the model list: no caller identity (ADR-0070).
     let served = adam_service::serve::serve(
         router_under(&base_path, &surfaces, gateway).merge(catalog.router()),
@@ -507,6 +515,13 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     )
     .await
     .context("serving");
+    if let Some(task) = internal_task {
+        match task.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!("the internal API of the own keys stopped: {error}"),
+            Err(error) => tracing::error!("the internal API of the own keys stopped: {error}"),
+        }
+    }
     // The server has stopped taking calls. Background responses still running end or are stopped first, so their debits
     // are queued; then the debits still queued get a bounded time to reach adam-treasury.
     stopping.background.stop().await;
@@ -523,7 +538,7 @@ async fn own_keys(
     adam_gateway::own_keys::OwnKeys,
     Arc<dyn adam_gateway::own_keys::call::OwnMeter>,
 )> {
-    use adam_gateway::own_keys::call::RedisMeter;
+    use adam_gateway::own_keys::call::DirectoryMeter;
     use adam_gateway::own_keys::checker::Checker;
     use adam_gateway::own_keys::directory::RedisDirectory;
     use adam_gateway::own_keys::vault::OpenBaoReader;
@@ -544,19 +559,19 @@ async fn own_keys(
         "ownKeys is on for {} provider(s): a person's own model keys are checked and listed here, and read from the vault only when a call needs one",
         settings.providers.len()
     );
-    let redis = Arc::new(redis);
+    let directory = Arc::new(RedisDirectory::new(Arc::new(redis), &settings.redis_prefix));
     let meter: Arc<dyn adam_gateway::own_keys::call::OwnMeter> =
-        Arc::new(RedisMeter::new(Arc::clone(&redis), &settings.redis_prefix));
-    Ok((
-        adam_gateway::own_keys::OwnKeys::new(
-            settings.providers.clone(),
-            Arc::new(RedisDirectory::new(redis, &settings.redis_prefix)),
-            Arc::new(vault),
-            checker,
-            settings.cache_ttl,
-        ),
-        meter,
-    ))
+        Arc::new(DirectoryMeter::new(directory.clone()));
+    let keys = adam_gateway::own_keys::OwnKeys::new(
+        settings.providers.clone(),
+        directory,
+        Arc::new(vault),
+        checker,
+        settings.cache_ttl,
+    );
+    // The keys that ended leave memory even when nobody asks for them again.
+    keys.spawn_sweeper();
+    Ok((keys, meter))
 }
 
 /// The gateway's own Redis of `limits`: the rate limits' counters and the calls in flight.

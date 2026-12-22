@@ -5,7 +5,8 @@
     "path": "/internal/own-keys/p-7f3a/openai",
     "body": {
       "vaultId": "not-a-vault-id",
-      "version": 0
+      "version": 0,
+      "dailyTokens": null
     }
   },
   "response": {

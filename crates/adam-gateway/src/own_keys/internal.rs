@@ -37,6 +37,12 @@ pub enum Refusal {
     Forbidden,
     /// The check could not be made (the identity store did not answer).
     Unavailable,
+    /// The caller's key is over its rate limit.
+    RateLimited,
+    /// The body is over the limit.
+    TooLarge,
+    /// The media type is not the signed wire's.
+    UnsupportedMediaType,
 }
 
 /// What the internal API needs to know who calls: the signature's verdict. [`crate::signed_agents::SignedAgents`] is the
@@ -110,6 +116,9 @@ fn message(class: &str) -> &'static str {
         "auth" => "The provider did not accept the key.",
         "quota" => "The provider says the key has no credit.",
         "unreachable" => "The provider did not answer in time or answered with an error.",
+        "rate_limited" => "The caller's key is over its rate limit.",
+        "too_large" => "The request body is over the limit.",
+        "unsupported_media_type" => "The media type is not the signed wire's.",
         _ => "The request failed.",
     }
 }
@@ -153,7 +162,10 @@ fn refused(error: OwnKeyError) -> Response {
         OwnKeyError::StaleVersion => failure(StatusCode::CONFLICT, "stale_version"),
         OwnKeyError::Vault => failure(StatusCode::SERVICE_UNAVAILABLE, "vault_unavailable"),
         OwnKeyError::Provider(f) => failure(StatusCode::UNPROCESSABLE_ENTITY, f.class()),
-        OwnKeyError::Store => failure(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"),
+        // The entry changed while the check ran: nothing was stored, and the caller repeats the check.
+        OwnKeyError::Store | OwnKeyError::Changed => {
+            failure(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
+        }
         OwnKeyError::NoKey => failure(StatusCode::NOT_FOUND, "no_key"),
         OwnKeyError::BadCap => failure(StatusCode::BAD_REQUEST, "bad_cap"),
     }
@@ -172,6 +184,11 @@ async fn admit(State(state): State<State_>, request: Request, next: Next) -> Res
         Err(Refusal::Unauthenticated) => failure(StatusCode::UNAUTHORIZED, "unauthenticated"),
         Err(Refusal::Forbidden) => failure(StatusCode::FORBIDDEN, "forbidden"),
         Err(Refusal::Unavailable) => failure(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"),
+        Err(Refusal::RateLimited) => failure(StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        Err(Refusal::TooLarge) => failure(StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        Err(Refusal::UnsupportedMediaType) => {
+            failure(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type")
+        }
     }
 }
 
@@ -180,21 +197,21 @@ fn person_ok(person: &str) -> bool {
     crate::identity::usable(person)
 }
 
-/// The body as a JSON value: a signed JSON message as JSON, anything else as CBOR.
+/// The body as a value: CBOR only. Our clients never send JSON on this API, and a signed JSON message is refused like any body that
+/// is not what the route reads.
 async fn read(content_type: &Inner, body: Body) -> Option<Value> {
+    if content_type
+        .0
+        .as_deref()
+        .is_some_and(|c| c.contains("json"))
+    {
+        return None;
+    }
     let bytes = axum::body::to_bytes(body, MAX_BODY).await.ok()?;
     if bytes.is_empty() {
         return None;
     }
-    let json = content_type
-        .0
-        .as_deref()
-        .is_some_and(|c| c.contains("json"));
-    if json {
-        serde_json::from_slice(&bytes).ok()
-    } else {
-        ciborium::from_reader::<Value, _>(bytes.as_ref()).ok()
-    }
+    ciborium::from_reader::<Value, _>(bytes.as_ref()).ok()
 }
 
 async fn check(
@@ -220,9 +237,20 @@ async fn check(
     ) else {
         return refused(OwnKeyError::BadRequest);
     };
+    // `dailyTokens` is always there: a whole number, or `null` for no cap. The caller is the source of truth for the cap, so a
+    // check can never bring a capped key back uncapped.
+    let cap = match object.get("dailyTokens") {
+        Some(Value::Null) => None,
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(n) => Some(n),
+            None => return refused(OwnKeyError::BadCap),
+        },
+        Some(_) => return refused(OwnKeyError::BadCap),
+        None => return refused(OwnKeyError::BadRequest),
+    };
     match state
         .keys
-        .check(&person, &provider, vault_id, version)
+        .check(&person, &provider, vault_id, version, cap)
         .await
     {
         Ok(models) => {

@@ -7,12 +7,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adam_gateway::own_keys::OwnProvider;
-use adam_gateway::own_keys::call::{OwnMeter, RedisMeter, Use};
+use adam_gateway::own_keys::call::{DirectoryMeter, OwnMeter, Use};
 use adam_gateway::own_keys::directory::{DirEntry, KeyState, OwnKeyDirectory, RedisDirectory};
+
+/// Store an entry the way a passed check does.
+async fn put(dir: &RedisDirectory, person: &str, entry: &DirEntry) {
+    let (_, stamp) = dir.get_stamped(person, OwnProvider::Openai).await.unwrap();
+    assert!(
+        dir.put_checked(person, OwnProvider::Openai, stamp, entry)
+            .await
+            .unwrap()
+    );
+}
 use adam_gateway::own_keys::name::OwnModel;
 use adam_gateway::redis_store::RedisStore;
 
-async fn connect() -> Option<(RedisDirectory, RedisMeter)> {
+async fn connect() -> Option<(Arc<RedisDirectory>, DirectoryMeter)> {
     let url = std::env::var("ANOTHER_TEST_REDIS_URL")
         .unwrap_or_else(|_| "redis://127.0.0.1:6379/".into());
     let prefix = format!(
@@ -25,11 +35,8 @@ async fn connect() -> Option<(RedisDirectory, RedisMeter)> {
     );
     match RedisStore::connect(&url, &prefix, Duration::from_millis(500), None, false).await {
         Ok(store) => {
-            let store = Arc::new(store);
-            Some((
-                RedisDirectory::new(store.clone(), &prefix),
-                RedisMeter::new(store, &prefix),
-            ))
+            let dir = Arc::new(RedisDirectory::new(Arc::new(store), &prefix));
+            Some((dir.clone(), DirectoryMeter::new(dir)))
         }
         Err(_) => {
             assert!(
@@ -73,21 +80,15 @@ async fn a_use_is_counted_once_in_the_day_and_the_month_and_moves_last_use_forwa
     let Some((dir, meter)) = connect().await else {
         return;
     };
-    dir.put("a", OwnProvider::Openai, &entry(3, Some(500)))
+    put(&dir, "a", &entry(3, Some(500))).await;
+    meter
+        .record_use("a", OwnProvider::Openai, &used(10, 100))
         .await
         .unwrap();
-    assert!(
-        meter
-            .record_use("a", OwnProvider::Openai, &used(10, 100))
-            .await
-            .unwrap()
-    );
-    assert!(
-        meter
-            .record_use("a", OwnProvider::Openai, &used(5, 50))
-            .await
-            .unwrap()
-    );
+    meter
+        .record_use("a", OwnProvider::Openai, &used(5, 50))
+        .await
+        .unwrap();
     assert_eq!(
         meter
             .day_tokens("a", OwnProvider::Openai, "20261222")
@@ -120,18 +121,12 @@ async fn a_use_after_a_forget_writes_nothing_back() {
     let Some((dir, meter)) = connect().await else {
         return;
     };
-    dir.put("a", OwnProvider::Openai, &entry(1, None))
+    put(&dir, "a", &entry(1, None)).await;
+    dir.remove("a", OwnProvider::Openai).await.unwrap();
+    meter
+        .record_use("a", OwnProvider::Openai, &used(10, 100))
         .await
         .unwrap();
-    dir.remove("a", OwnProvider::Openai, "20261222")
-        .await
-        .unwrap();
-    assert!(
-        !meter
-            .record_use("a", OwnProvider::Openai, &used(10, 100))
-            .await
-            .unwrap()
-    );
     assert_eq!(
         dir.day_tokens("a", OwnProvider::Openai, "20261222")
             .await
@@ -141,22 +136,16 @@ async fn a_use_after_a_forget_writes_nothing_back() {
     assert!(dir.served("a", "2026-12").await.unwrap().is_empty());
     assert!(dir.get("a", OwnProvider::Openai).await.unwrap().is_none());
     // And after forget all, the meter of the month is not made again.
-    dir.put("a", OwnProvider::Openai, &entry(1, None))
+    put(&dir, "a", &entry(1, None)).await;
+    meter
+        .record_use("a", OwnProvider::Openai, &used(10, 100))
         .await
         .unwrap();
-    assert!(
-        meter
-            .record_use("a", OwnProvider::Openai, &used(10, 100))
-            .await
-            .unwrap()
-    );
-    dir.remove_person("a", "20261222").await.unwrap();
-    assert!(
-        !meter
-            .record_use("a", OwnProvider::Openai, &used(10, 100))
-            .await
-            .unwrap()
-    );
+    dir.remove_person("a").await.unwrap();
+    meter
+        .record_use("a", OwnProvider::Openai, &used(10, 100))
+        .await
+        .unwrap();
     assert!(dir.served("a", "2026-12").await.unwrap().is_empty());
 }
 
@@ -165,9 +154,7 @@ async fn a_refusal_names_a_version_and_a_use_never_overwrites_a_cap_set_meanwhil
     let Some((dir, meter)) = connect().await else {
         return;
     };
-    dir.put("a", OwnProvider::Openai, &entry(2, None))
-        .await
-        .unwrap();
+    put(&dir, "a", &entry(2, None)).await;
     // A 401 to version 1 does not refuse version 2.
     assert!(!meter.refuse("a", OwnProvider::Openai, 1).await.unwrap());
     assert_eq!(
@@ -187,9 +174,7 @@ async fn a_refusal_names_a_version_and_a_use_never_overwrites_a_cap_set_meanwhil
         "the models are as they were"
     );
     // Many uses racing a cap change: the cap that was set is the cap that is read, and every use is counted.
-    dir.put("b", OwnProvider::Openai, &entry(1, None))
-        .await
-        .unwrap();
+    put(&dir, "b", &entry(1, None)).await;
     let meter = Arc::new(meter);
     let mut tasks = Vec::new();
     for i in 0..40_i64 {
@@ -198,7 +183,8 @@ async fn a_refusal_names_a_version_and_a_use_never_overwrites_a_cap_set_meanwhil
             meter
                 .record_use("b", OwnProvider::Openai, &used(1, 1000 + i))
                 .await
-                .unwrap()
+                .unwrap();
+            true
         }));
     }
     for cap in [10, 20, 30] {

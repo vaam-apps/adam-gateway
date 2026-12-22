@@ -85,7 +85,8 @@ impl OwnProvider {
         match self {
             Self::Openai | Self::Anthropic | Self::Together | Self::Mistral => "/v1/models",
             Self::Deepinfra => "/v1/openai/models",
-            Self::Openrouter => "/api/v1/models",
+            // `/api/v1/models` is public and answers any string: the user's own list needs the key.
+            Self::Openrouter => "/api/v1/models/user",
             Self::Fireworks => "/inference/v1/models",
         }
     }
