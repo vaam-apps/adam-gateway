@@ -591,6 +591,7 @@ macro_rules! document_text_conformance {
 pub fn caller(account_id: &str) -> Caller {
     Caller {
         account_id: account_id.to_owned(),
+        person_id: None,
         azp: None,
         thread_id: None,
         message_id: None,

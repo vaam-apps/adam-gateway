@@ -281,6 +281,8 @@ impl SignedAgents {
         }
         let id = |value: String| crate::identity::usable(&value).then_some(value);
         let caller = Caller {
+            // The `sub` of the person's prompt record, which this path verified: the one person id of the call.
+            person_id: Some(account_id.clone()),
             account_id,
             azp: Some(identity.device),
             thread_id: id(prompt.binding.thread),
@@ -292,6 +294,41 @@ impl SignedAgents {
             "a signed agent call is billed to the person who signed its prompt"
         );
         (Ok(caller), bytes, content_type)
+    }
+
+    /// Admit a call of one workload kind with no person's prompt: the internal API of the own keys. The workload's signature
+    /// is checked as in step 4 and the record's kind must be `kind`; the body is the signer's, opened.
+    ///
+    /// # Errors
+    /// [`crate::own_keys::internal::Refusal`]: a bad or missing signature is `Unauthenticated`, another kind of workload is
+    /// `Forbidden`, and an identity store that does not answer is `Unavailable`.
+    pub async fn admit_workload(
+        &self,
+        parts: &axum::http::request::Parts,
+        body: Body,
+        kind: &str,
+    ) -> Result<(Bytes, Option<String>), crate::own_keys::internal::Refusal> {
+        use crate::own_keys::internal::Refusal;
+        let checked = tokio::time::timeout(self.verify_timeout, self.verify(parts, body)).await;
+        let (identity, bytes, content_type) = match checked {
+            Ok(Ok(verified)) => verified,
+            Ok(Err(reason)) => {
+                tracing::info!(reason = reason.as_str(), "an internal call was refused");
+                return Err(match refused(reason) {
+                    SignedRefusal::Unavailable => Refusal::Unavailable,
+                    _ => Refusal::Unauthenticated,
+                });
+            }
+            Err(_elapsed) => return Err(Refusal::Unavailable),
+        };
+        if identity.kind != kind {
+            tracing::info!(
+                reason = "kind",
+                "an internal call was refused: not the orchestrator's workload"
+            );
+            return Err(Refusal::Forbidden);
+        }
+        Ok((bytes, content_type))
     }
 
     /// Steps 5 and 6: the person's record and the envelope's signature. The account is the record's `sub`.

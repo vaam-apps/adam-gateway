@@ -1091,6 +1091,8 @@ fn not_found(id: &str) -> Response {
 /// `after_id` and `before_id`.
 async fn list_models(
     State(gateway): State<Arc<Gateway>>,
+    signed: Option<Extension<SignedCall>>,
+    headers: HeaderMap,
     page: Result<Query<Page>, QueryRejection>,
 ) -> Response {
     let Ok(Query(page)) = page else {
@@ -1101,7 +1103,9 @@ async fn list_models(
         );
     };
     // "More recently released models are listed first" (Anthropic's reference); ties keep the catalogue's id order.
-    let mut models = gateway.catalogue.models(None).await;
+    let caller =
+        crate::api::list_caller(&gateway, &headers, signed.map(|Extension(call)| call)).await;
+    let mut models = gateway.catalogue.models(caller.as_ref()).await;
     models.sort_by_key(|m| std::cmp::Reverse(m.created));
     let limit = usize::try_from(page.limit.unwrap_or(20).clamp(1, 1000)).unwrap_or(20);
     let position = |id: &str| models.iter().position(|m| m.id == id);
@@ -1130,8 +1134,15 @@ async fn list_models(
 }
 
 /// `GET /anthropic/v1/models/{id}`.
-async fn get_model(State(gateway): State<Arc<Gateway>>, Path(id): Path<String>) -> Response {
-    match gateway.catalogue.model(None, &id).await {
+async fn get_model(
+    State(gateway): State<Arc<Gateway>>,
+    Path(id): Path<String>,
+    signed: Option<Extension<SignedCall>>,
+    headers: HeaderMap,
+) -> Response {
+    let caller =
+        crate::api::list_caller(&gateway, &headers, signed.map(|Extension(call)| call)).await;
+    match gateway.catalogue.model(caller.as_ref(), &id).await {
         Some(model) => Json(model_info(&model)).into_response(),
         None => not_found(&id),
     }

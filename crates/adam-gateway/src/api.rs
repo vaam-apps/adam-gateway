@@ -89,6 +89,8 @@ pub struct Gateway {
     /// What a person's files and images become toward each provider (`providers[].files`, ADR-AG-0009). `None` when no provider
     /// sets `files`: no call is touched.
     pub files: Option<Arc<crate::input_files::Files>>,
+    /// A person's own model keys (`ownKeys`), when the deployment turns them on. Off by default.
+    pub own_keys: Option<Arc<crate::own_keys::OwnKeys>>,
 }
 
 /// Where each provider-compatible surface is served, under the service's base path. Every surface
@@ -250,10 +252,25 @@ async fn ready(State(gateway): State<Arc<Gateway>>) -> StatusCode {
     }
 }
 
-async fn list_models(State(gateway): State<Arc<Gateway>>) -> Json<Value> {
+/// The caller of a model list, when there is one: the public list is open to everybody, and a caller who is known sees their own
+/// models in it too (the person's own keys). A request that proves nobody is the public list, never an error.
+pub(crate) async fn list_caller(
+    gateway: &Gateway,
+    headers: &HeaderMap,
+    signed: Option<SignedCall>,
+) -> Option<Caller> {
+    caller_of(gateway, headers, signed).await.ok()
+}
+
+async fn list_models(
+    State(gateway): State<Arc<Gateway>>,
+    signed: Option<Extension<SignedCall>>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    let caller = list_caller(&gateway, &headers, signed.map(|Extension(call)| call)).await;
     let data: Vec<Value> = gateway
         .catalogue
-        .models(None)
+        .models(caller.as_ref())
         .await
         .iter()
         .map(|model| model.to_json())
@@ -261,8 +278,14 @@ async fn list_models(State(gateway): State<Arc<Gateway>>) -> Json<Value> {
     Json(json!({"object": "list", "data": data}))
 }
 
-async fn get_model(State(gateway): State<Arc<Gateway>>, Path(id): Path<String>) -> Response {
-    match gateway.catalogue.model(None, &id).await {
+async fn get_model(
+    State(gateway): State<Arc<Gateway>>,
+    Path(id): Path<String>,
+    signed: Option<Extension<SignedCall>>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = list_caller(&gateway, &headers, signed.map(|Extension(call)| call)).await;
+    match gateway.catalogue.model(caller.as_ref(), &id).await {
         Some(model) => Json(model.to_json()).into_response(),
         None => GatewayError::ModelNotFound(id).into_response(),
     }
@@ -473,6 +496,17 @@ pub(crate) async fn admit(
         .map(str::to_owned);
     // The stored response the create continues, when it was read to route the call.
     let mut previous = None;
+    // A call to a person's own model, with the store of the keys down, is never made on a guess: not "no key", not "no cap".
+    if asked.starts_with("own.")
+        && let Some(keys) = &gateway.own_keys
+        && let Some(person) = caller
+            .person_id
+            .as_deref()
+            .filter(|p| *p == caller.account_id)
+        && keys.resolve(person, &asked).await.is_err()
+    {
+        return Err(GatewayError::OwnKeyUnavailable);
+    }
     let entry = match gateway.catalogue.shared(Some(&caller), &asked).await {
         None => gateway
             .catalogue

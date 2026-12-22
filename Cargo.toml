@@ -111,6 +111,9 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 # this feature, so it adds no crate. 0.8.21; on crates.io since 2020, kept by DoumanAsh.
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 webpki-roots = "1"
+# A person's own provider key is wiped from memory when it is dropped (crates/adam-gateway/src/own_keys/secret.rs). Already in the
+# lockfile (zeroize 1.x, RustCrypto), so it adds no crate.
+zeroize = "1"
 
 [profile.dev]
 # Link steps hold the whole ~600-crate graph per test binary; line tables keep backtraces readable

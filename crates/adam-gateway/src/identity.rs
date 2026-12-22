@@ -18,12 +18,20 @@ pub const DEFAULT_VERIFIED_VALUE: &str = "1";
 pub const DEFAULT_ACCOUNT: &str = "x-account-id";
 /// The default client header: the kind of client that signed.
 pub const DEFAULT_CLIENT: &str = "x-edge-kind";
+/// The default person header: the verified `sub`, which the edge stamps after it verified the token and which it strips from
+/// every client request (ADR-0068). It is read for [`Caller::person_id`] and for nothing else.
+pub const DEFAULT_PERSON: &str = "x-edge-sub";
 
 /// The caller, as the edge states it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     /// The account the spend is booked to.
     pub account_id: String,
+    /// The person the verified token names (its `sub`), when the path has one. A person's own model key is looked up by it and
+    /// by nothing else: not by the account, which an organisation's spend may use, and never by a header or a body the caller
+    /// wrote. On the signed path it is the `sub` of the person's prompt record, which the gateway verified itself; on the edge
+    /// path it is the `sub` the edge stamped after it verified the token.
+    pub person_id: Option<String>,
     /// The kind of client that signed, when the edge stamped one. It rides on the usage record as `azp`.
     pub azp: Option<String>,
     /// The thread the person's signed prompt names. Only a signed agent's call has one ([`crate::signed_agents`]); it goes
@@ -76,6 +84,7 @@ pub struct EdgeHeaders {
     verified_value: String,
     account: HeaderName,
     client: Option<HeaderName>,
+    person: HeaderName,
 }
 
 impl EdgeHeaders {
@@ -93,7 +102,15 @@ impl EdgeHeaders {
             verified_value,
             account,
             client,
+            person: HeaderName::from_static(DEFAULT_PERSON),
         }
+    }
+
+    /// The header that holds the verified `sub` (default [`DEFAULT_PERSON`]).
+    #[must_use]
+    pub fn with_person_header(mut self, person: HeaderName) -> Self {
+        self.person = person;
+        self
     }
 
     /// The names the edge stamps by default.
@@ -119,8 +136,15 @@ impl CallerIdentity for EdgeHeaders {
         }
         let account_id = read(headers, &self.account).ok_or(IdentityError::Missing)?;
         let azp = self.client.as_ref().and_then(|name| read(headers, name));
+        // Exactly one, and only an id's characters: anything else is no person (the own-key lookup then finds nothing).
+        let mut subs = headers.get_all(&self.person).iter();
+        let person_id = match (subs.next(), subs.next()) {
+            (Some(value), None) => value.to_str().ok().filter(|v| usable(v)).map(str::to_owned),
+            _ => None,
+        };
         Ok(Caller {
             account_id,
+            person_id,
             azp,
             thread_id: None,
             message_id: None,
@@ -152,6 +176,7 @@ impl CallerIdentity for OpenForDevelopment {
     async fn caller(&self, headers: &HeaderMap) -> Result<Caller, IdentityError> {
         Ok(self.inner.caller(headers).await.unwrap_or(Caller {
             account_id: OPEN_ACCOUNT.to_owned(),
+            person_id: None,
             azp: None,
             thread_id: None,
             message_id: None,

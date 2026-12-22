@@ -430,10 +430,31 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         .as_ref()
         .map(|settings| response_store(settings, store_redis.clone()));
     let files = files(&config)?;
+    let own_keys = match &config.own_keys {
+        Some(settings) => Some(Arc::new(own_keys(settings).await?)),
+        None => None,
+    };
+    let configured: Arc<dyn adam_gateway::catalogue::Catalogue> = Arc::new(
+        ConfigCatalogue::new(config.models.clone()).with_upstreams(config.upstreams.clone()),
+    );
+    let catalogue: Arc<dyn adam_gateway::catalogue::Catalogue> = match &own_keys {
+        Some(keys) => Arc::new(adam_gateway::own_keys::catalogue::OwnKeyCatalogue::new(
+            configured,
+            Arc::clone(keys),
+        )),
+        None => configured,
+    };
+    // The internal API of the own keys: a listener of its own, which the edge never reaches.
+    let internal = match (&own_keys, &signed_agents, &config.own_keys) {
+        (Some(keys), Some(signed), Some(settings)) => Some((
+            settings.internal,
+            adam_gateway::own_keys::internal::router(Arc::clone(keys), signed.clone()),
+        )),
+        _ => None,
+    };
     let gateway = Arc::new(Gateway {
-        catalogue: Arc::new(
-            ConfigCatalogue::new(config.models.clone()).with_upstreams(config.upstreams.clone()),
-        ),
+        catalogue,
+        own_keys,
         providers,
         transcribers,
         synthesizers,
@@ -459,6 +480,14 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let surfaces = config.surfaces.clone();
     let addr = adam_service::config::listen_addr(config.listen)
         .map_err(|error| anyhow!("HOST/PORT are not usable: {error}"))?;
+    if let Some((addr, router)) = internal {
+        tracing::info!("ownKeys is on: the internal API listens on {addr}");
+        tokio::spawn(async move {
+            if let Err(error) = adam_service::serve::serve(router, addr).await {
+                tracing::error!("the internal API of the own keys stopped: {error}");
+            }
+        });
+    }
     // The catalogue is public, like the probes and the model list: no caller identity (ADR-0070).
     let served = adam_service::serve::serve(
         router_under(&base_path, &surfaces, gateway).merge(catalog.router()),
@@ -473,6 +502,39 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         queue.flush().await;
     }
     served
+}
+
+/// The own keys (`ownKeys`): the directory in Redis, the read-only vault, the fixed hosts of the providers.
+async fn own_keys(
+    settings: &adam_gateway::own_keys::config::OwnKeysSettings,
+) -> Result<adam_gateway::own_keys::OwnKeys> {
+    use adam_gateway::own_keys::checker::Checker;
+    use adam_gateway::own_keys::directory::RedisDirectory;
+    use adam_gateway::own_keys::vault::OpenBaoReader;
+    let redis = RedisStore::connect(
+        settings.redis_url.expose(),
+        &settings.redis_prefix,
+        settings.redis_timeout,
+        settings.redis_ca.clone(),
+        settings.redis_cluster,
+    )
+    .await
+    .map_err(|_| anyhow!("the Redis of the own keys did not answer at start (ownKeys.redis)"))?;
+    let vault = OpenBaoReader::new(settings.vault.clone())
+        .map_err(|error| anyhow!("ownKeys.vault is not usable: {error}"))?;
+    let checker = Checker::fixed()
+        .map_err(|_| anyhow!("the HTTP client of the own keys could not be built"))?;
+    tracing::info!(
+        "ownKeys is on for {} provider(s): a person's own model keys are checked and listed here, and read from the vault only when a call needs one",
+        settings.providers.len()
+    );
+    Ok(adam_gateway::own_keys::OwnKeys::new(
+        settings.providers.clone(),
+        Arc::new(RedisDirectory::new(Arc::new(redis), &settings.redis_prefix)),
+        Arc::new(vault),
+        checker,
+        settings.cache_ttl,
+    ))
 }
 
 /// The gateway's own Redis of `limits`: the rate limits' counters and the calls in flight.

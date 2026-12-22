@@ -777,6 +777,7 @@ mod tests {
     fn caller(account: &str) -> crate::identity::Caller {
         crate::identity::Caller {
             account_id: account.to_owned(),
+            person_id: None,
             azp: None,
             thread_id: None,
             message_id: None,
