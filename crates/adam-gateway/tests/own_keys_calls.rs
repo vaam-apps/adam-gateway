@@ -939,3 +939,33 @@ async fn the_call_errors_are_the_golden_files() {
     r.dir.set_down(true);
     against_golden(&r, "call-503-own_key_unavailable", ALICE, ALICE).await;
 }
+
+/// SECURITY. With the store down, every call on a name that looks like an own model is a 503 `own_key_unavailable`, on every door,
+/// for the owner, for another person and for a name nobody holds: never a 404, never a platform model, and no provider is asked.
+#[tokio::test]
+async fn with_the_store_down_every_own_call_is_a_503_on_every_door() {
+    let r = rig().await;
+    r.dir.set_down(true);
+    let platform = r.harness.stub.seen.lock().await.len();
+    for door in [RESPONSES, CHAT, MESSAGES] {
+        for (account, model) in [
+            (ALICE, name(OwnProvider::Openai, "ok")),
+            ("bob", name(OwnProvider::Openai, "ok")),
+            (ALICE, name(OwnProvider::Openai, "nothing")),
+        ] {
+            let body = match door {
+                CHAT => json!({"model": model, "messages": [{"role": "user", "content": "hi"}]}),
+                MESSAGES => {
+                    json!({"model": model, "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})
+                }
+                _ => json!({"model": model, "input": "hi"}),
+            };
+            let reply = r.call_at(door, account, account, &body).await;
+            assert_eq!(reply.status, 503, "{door} {account}: {}", reply.text);
+            assert!(reply.text.contains("own_key_unavailable"), "{}", reply.text);
+        }
+    }
+    assert_eq!(r.fake.hits(), 0);
+    assert_eq!(r.vault.reads(), 0);
+    assert_eq!(r.harness.stub.seen.lock().await.len(), platform);
+}
