@@ -1,0 +1,18 @@
+{
+  "route": "cap",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/openai/cap",
+    "body": {
+      "dailyTokens": 0
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {},
+    "body": {
+      "class": "bad_cap",
+      "message": "The cap is not a whole number from 1 to 2^53-1, or null."
+    }
+  }
+}

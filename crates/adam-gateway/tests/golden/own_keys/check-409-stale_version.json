@@ -1,0 +1,19 @@
+{
+  "route": "check",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/openai",
+    "body": {
+      "vaultId": "0123456789abcdef0123456789abcdef",
+      "version": 1
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {},
+    "body": {
+      "class": "stale_version",
+      "message": "The version is lower than the one served."
+    }
+  }
+}

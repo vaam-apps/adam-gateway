@@ -1,0 +1,11 @@
+{
+  "route": "forget all",
+  "request": {
+    "method": "DELETE",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "response": {
+    "status": 204,
+    "headers": {}
+  }
+}

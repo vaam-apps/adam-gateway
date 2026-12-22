@@ -1,0 +1,14 @@
+{
+  "route": "status",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "response": {
+    "status": 200,
+    "headers": {},
+    "body": {
+      "providers": []
+    }
+  }
+}

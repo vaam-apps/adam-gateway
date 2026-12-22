@@ -1,0 +1,16 @@
+{
+  "route": "every route",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "note": "The signature is missing or bad.",
+  "response": {
+    "status": 401,
+    "headers": {},
+    "body": {
+      "class": "unauthenticated",
+      "message": "The request signature is missing or not valid."
+    }
+  }
+}

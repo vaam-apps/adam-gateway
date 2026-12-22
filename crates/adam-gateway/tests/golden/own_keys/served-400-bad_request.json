@@ -1,0 +1,15 @@
+{
+  "route": "served",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a/served?month=december"
+  },
+  "response": {
+    "status": 400,
+    "headers": {},
+    "body": {
+      "class": "bad_request",
+      "message": "The request is not what the route reads."
+    }
+  }
+}

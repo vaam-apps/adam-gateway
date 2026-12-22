@@ -1,0 +1,19 @@
+{
+  "route": "check",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/openai",
+    "body": {
+      "vaultId": "0123456789abcdef0123456789abcdef",
+      "version": 1
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {},
+    "body": {
+      "class": "unreachable",
+      "message": "The provider did not answer in time or answered with an error."
+    }
+  }
+}

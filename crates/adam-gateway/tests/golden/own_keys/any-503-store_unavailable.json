@@ -1,0 +1,18 @@
+{
+  "route": "every route that reads or writes the directory",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "note": "The store of the directory, cap and counters is down. An unreadable cap never means no cap.",
+  "response": {
+    "status": 503,
+    "headers": {
+      "retry-after": "5"
+    },
+    "body": {
+      "class": "store_unavailable",
+      "message": "The gateway's store did not answer."
+    }
+  }
+}

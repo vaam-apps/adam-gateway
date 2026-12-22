@@ -1,0 +1,25 @@
+{
+  "route": "status",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "response": {
+    "status": 200,
+    "headers": {},
+    "body": {
+      "providers": [
+        {
+          "provider": "anthropic",
+          "state": "refused",
+          "lastUsedAt": "2026-12-21T09:30:00Z"
+        },
+        {
+          "provider": "openai",
+          "state": "ready",
+          "lastUsedAt": null
+        }
+      ]
+    }
+  }
+}

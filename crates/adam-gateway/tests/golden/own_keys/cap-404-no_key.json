@@ -1,0 +1,18 @@
+{
+  "route": "cap",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/mistral/cap",
+    "body": {
+      "dailyTokens": 10
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {},
+    "body": {
+      "class": "no_key",
+      "message": "The gateway holds no key for that provider."
+    }
+  }
+}

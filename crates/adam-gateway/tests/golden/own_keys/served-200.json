@@ -1,0 +1,17 @@
+{
+  "route": "served",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a/served?month=2026-12"
+  },
+  "response": {
+    "status": 200,
+    "headers": {},
+    "body": {
+      "models": {
+        "own.openai.gpt-4.1": 120345,
+        "own.openai.gpt-4.1-mini": 900
+      }
+    }
+  }
+}

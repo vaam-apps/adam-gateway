@@ -1,0 +1,11 @@
+{
+  "route": "forget",
+  "request": {
+    "method": "DELETE",
+    "path": "/internal/own-keys/p-7f3a/openai"
+  },
+  "response": {
+    "status": 204,
+    "headers": {}
+  }
+}

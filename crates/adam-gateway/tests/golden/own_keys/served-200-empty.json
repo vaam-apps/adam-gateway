@@ -1,0 +1,14 @@
+{
+  "route": "served",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a/served?month=2026-11"
+  },
+  "response": {
+    "status": 200,
+    "headers": {},
+    "body": {
+      "models": {}
+    }
+  }
+}

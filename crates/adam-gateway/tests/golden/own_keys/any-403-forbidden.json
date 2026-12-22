@@ -1,0 +1,16 @@
+{
+  "route": "every route",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "note": "A valid signature of a kind other than orchestrator.",
+  "response": {
+    "status": 403,
+    "headers": {},
+    "body": {
+      "class": "forbidden",
+      "message": "The caller is not allowed on this route."
+    }
+  }
+}
