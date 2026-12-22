@@ -17,6 +17,8 @@ use futures_util::StreamExt as _;
 use own_calls_support::*;
 use serde_json::json;
 
+const NOT_DONE: &str = "the settlement was cancelled with the caller";
+
 const RESPONSES: &str = "/openai/v1/responses";
 
 fn cid_of(booked: Reserve) -> String {
@@ -43,6 +45,34 @@ async fn an_unstreamed_answer_is_counted_before_it_is_returned() {
         second.text
     );
     assert_eq!(r.fake.hits(), 1, "the provider was not asked again");
+}
+
+/// A caller who leaves while the counter is written does not cancel the write: the correction and `served` are made all the same.
+#[tokio::test]
+async fn a_caller_who_leaves_during_the_counter_write_still_counts() {
+    let r = rig().await;
+    let p = OwnProvider::Openai;
+    r.meter.adjust_delay_ms.store(500, Ordering::SeqCst);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(250))
+        .build()
+        .unwrap();
+    let gone = client
+        .post(format!("{}{RESPONSES}", r.harness.base))
+        .header("x-edge-verified", "1")
+        .header("x-account-id", ALICE)
+        .header("x-edge-sub", ALICE)
+        .json(&json!({"model": name(p, "ok"), "input": "hello there"}))
+        .send()
+        .await;
+    assert!(gone.is_err(), "the caller left during the write");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(r.day_tokens(p).await, 150, "{NOT_DONE}");
+    assert_eq!(
+        r.dir.served(ALICE, "2026-12").await.unwrap()[&name(p, "ok")],
+        150,
+        "{NOT_DONE}"
+    );
 }
 
 /// (2) The read ends with the answer: a provider that breaks the connection after its last event does not turn a complete answer into a 502.
@@ -102,25 +132,7 @@ async fn seventy_mebibytes_of_deltas_do_not_fail_the_call_or_book_the_deltas() {
     assert_eq!(r.day_tokens(p).await, 150, "the deltas were counted");
 }
 
-/// (4) A provider that refuses to stream is asked once more, unstreamed, on the same booking.
-#[tokio::test]
-async fn a_provider_that_refuses_to_stream_is_asked_once_more_unstreamed() {
-    let r = rig().await;
-    let p = OwnProvider::Openai;
-    let reply = r.responses(&name(p, "nostream"), false).await;
-    assert_eq!(reply.status, 200, "{}", reply.text);
-    assert_eq!(reply.json()["status"], "completed");
-    let seen = r.fake.seen.lock().await.clone();
-    assert_eq!(seen.len(), 2);
-    assert_eq!(seen[0].body["stream"], true);
-    assert_eq!(seen[1].body["stream"], false);
-    assert_eq!(r.wait_day_tokens(p, 150).await, 150);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(r.day_tokens(p).await, 150, "counted once");
-    assert!(!reply.text.contains("Streaming is not supported"));
-}
-
-/// (4) Any other 400 is not asked again.
+/// A provider that refuses to stream is not asked again: a 400 stays a 400.
 #[tokio::test]
 async fn another_400_is_not_asked_again() {
     let r = rig().await;
@@ -129,7 +141,7 @@ async fn another_400_is_not_asked_again() {
     assert_eq!(r.fake.hits(), 1);
 }
 
-/// (4) A caller who has a streamed call is not asked again either: the provider's refusal is what it is.
+/// A caller who has a streamed call is not asked again either: the provider's refusal is what it is.
 #[tokio::test]
 async fn a_streaming_caller_is_not_asked_again() {
     let r = rig().await;
@@ -138,28 +150,6 @@ async fn a_streaming_caller_is_not_asked_again() {
         .await;
     assert_eq!(reply.status, 400);
     assert_eq!(r.fake.hits(), 1);
-}
-
-/// (4) A caller who leaves during the second request is still counted: the booking stays.
-#[tokio::test]
-async fn a_caller_who_leaves_during_the_retry_is_still_counted() {
-    let r = rig().await;
-    let p = OwnProvider::Openai;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(600))
-        .build()
-        .unwrap();
-    let gone = client
-        .post(format!("{}{RESPONSES}", r.harness.base))
-        .header("x-edge-verified", "1")
-        .header("x-account-id", ALICE)
-        .header("x-edge-sub", ALICE)
-        .json(&json!({"model": name(p, "nostreamgate"), "input": "hello there"}))
-        .send()
-        .await;
-    assert!(gone.is_err());
-    assert_eq!(r.fake.hits(), 2, "the retry was made");
-    assert!(r.wait_day_tokens(p, 1).await >= 1, "the booking stayed");
 }
 
 /// (5) A correction names the counter its booking was on: book 5,000, forget all, add the key again, book 900.
@@ -315,4 +305,32 @@ async fn an_unstreamed_failed_answer_is_assembled_without_the_providers_words() 
     assert_eq!(reply.json()["status"], "failed");
     assert!(!reply.text.contains("Incorrect API key"), "{}", reply.text);
     assert!(!reply.text.contains(KEY), "{}", reply.text);
+}
+
+/// One event of an assembled call is at most 16 MiB: above it the caller gets the error of an unreachable provider, and what arrived
+/// is counted (the booking stays).
+#[tokio::test]
+async fn an_event_over_the_limit_is_refused_and_counted() {
+    let r = rig().await;
+    let p = OwnProvider::Openai;
+    let reply = r.responses(&name(p, "toohuge"), false).await;
+    assert_eq!(
+        reply.status,
+        502,
+        "{}",
+        &reply.text[..reply.text.len().min(200)]
+    );
+    assert_eq!(reply.json()["error"]["code"], "provider_unavailable");
+    assert!(r.wait_day_tokens(p, 1).await >= 1);
+}
+
+/// Only `data:image/<type>;base64,` and base64 characters is one flat image; any other text that starts with `data:image` counts by
+/// its length.
+#[tokio::test]
+async fn text_that_only_starts_like_a_data_url_counts_by_its_length() {
+    let r = rig().await;
+    let p = OwnProvider::Openai;
+    leave_after_provider_done(&r, &name(p, "item-fakeimage")).await;
+    let counted = r.wait_day_tokens(p, 100_000).await;
+    assert!(counted >= 100_000, "counted {counted}");
 }

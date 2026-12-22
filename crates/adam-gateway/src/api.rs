@@ -918,43 +918,16 @@ pub(crate) async fn dispatch(
         ));
     }
 
-    let upstream_body = Bytes::from(upstream_body);
-    let mut sent = provider
+    let sent = provider
         .send(
             wire,
             UpstreamRequest {
-                body: upstream_body,
-                headers: forwarded.clone(),
+                body: Bytes::from(upstream_body),
+                headers: forwarded,
                 endpoint,
             },
         )
         .await;
-    // A provider that refuses to stream says so in a 400 whose error names `stream` as its `param`: the call is sent once more,
-    // unstreamed, on the same booking. Only before any answer has come, only for that error, and only for a caller that wants the whole
-    // answer. Any other 400 stays what it is.
-    if assemble
-        && let Ok(first) = &sent
-        && first.status == 400
-        && let UpstreamBody::Full(body) = &first.body
-        && crate::own_keys::watch::refuses_streaming(body)
-    {
-        let mut again = request.clone();
-        if let Some(object) = again.as_object_mut() {
-            object.insert("stream".to_owned(), Value::Bool(false));
-        }
-        if let Ok(body) = serde_json::to_vec(&again) {
-            sent = provider
-                .send(
-                    wire,
-                    UpstreamRequest {
-                        body: Bytes::from(body),
-                        headers: forwarded,
-                        endpoint,
-                    },
-                )
-                .await;
-        }
-    }
     drop(files_held);
     let upstream = match (sent, own.as_ref()) {
         (Ok(upstream), _) => upstream,

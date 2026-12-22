@@ -284,6 +284,15 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
         );
         return cut(vec![created.clone(), done]);
     }
+    if model == "item-fakeimage" {
+        let item = json!({"type": "message", "id": "m", "role": "assistant",
+            "content": [{"type": "output_text", "text": format!("data:image/png;base64,{}", "!".repeat(400_000))}]});
+        let done = event(
+            "response.output_item.done",
+            &json!({"type": "response.output_item.done", "item": item}),
+        );
+        return cut(vec![created.clone(), done]);
+    }
     if model == "item-dataimage" {
         let item = json!({"type": "message", "id": "m", "role": "assistant",
             "content": [{"type": "output_text", "text": format!("data:image/png;base64,{}", "x".repeat(400_000))}]});
@@ -371,6 +380,16 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
     if model == "huge" {
         let mut big = done.clone();
         big["output"][0]["content"][0]["text"] = json!("x".repeat(9 << 20));
+        let last = event(
+            "response.completed",
+            &json!({"type": "response.completed", "response": big}),
+        );
+        return sse(vec![created.clone(), last]);
+    }
+    // A final answer of 17 MiB in one event: over the limit of an assembled call.
+    if model == "toohuge" {
+        let mut big = done.clone();
+        big["output"][0]["content"][0]["text"] = json!("x".repeat(17 << 20));
         let last = event(
             "response.completed",
             &json!({"type": "response.completed", "response": big}),
@@ -910,6 +929,8 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
                 "nostreamgate",
                 "item-logprobs",
                 "item-dataimage",
+                "item-fakeimage",
+                "toohuge",
                 "objectdelta",
                 "argsdelta",
                 "refusal",

@@ -118,7 +118,7 @@ It gives the booking back only when the provider refused it (401, 429) or the co
   hold (the same bytes seen as deltas and as a finished item count once). A `delta` that is an object counts every string in it. A
   finished item counts every string in it but its ids, types and role words: an interpreter's code and outputs, a tool's output, a
   patch's diff, a shell's commands, encrypted reasoning, refusal parts. An image (a partial image, or an image generation call) counts
-  a flat 1,000 tokens, whatever the size of its picture; so does a string that starts with `data:image` (a picture given as a data URL). Log
+  a flat 1,000 tokens, whatever the size of its picture; so does a string that is `data:image/<type>;base64,` followed by base64 characters only (a picture given as a data URL); any other text that starts with `data:image` counts by its length. Log
   probabilities (`logprobs`) are not content and do not count. `own_keys/watch.rs` lists the kinds in one place. A cut, a failure, a caller who left and a provider that
   never counts are all this: a provider that does not count must not make the cap meaningless.
 
@@ -153,12 +153,18 @@ the providers that only stream. The read stops at that event: a connection that 
 nothing for the caller. The answer is counted before it is returned, so the next call of the same run sees it. The call stops with its
 caller, and what had arrived is counted. A platform model is called as before.
 
-*Limits of an assembled call.* Deltas are counted as they come and are not stored; only the last terminal event is kept. One event may
-be up to 64 MiB (the final answer holds the whole text); a streamed call passes events of up to 8 MiB. There is no limit on the total.
+*Limits of an assembled call.* Deltas are counted as they come and are not stored; only the last terminal event is kept, and it is
+moved, not copied. One event may be up to 16 MiB (the final answer holds the whole text); above it the caller gets the same error as
+for an unreachable provider and what arrived is counted. A streamed call passes events of up to 8 MiB. There is no limit on the total.
+The search for an event's end resumes where the last piece stopped, so the work grows with the size of the event and not with its
+square. **Before `ownKeys` is switched on:** there is no limit on the memory of the assembled answers per replica (an answer of 16 MiB
+is held about three times while it is read); add one first.
 
-*A provider that refuses to stream.* When the first answer is a `400` whose error names `stream` as its `param`, the call is sent once
-more, unstreamed, on the same booking. This happens only before any answer has come, only for that error, and only for a caller who did
-not ask for a stream. Any other `400` stays `provider_rejected_request`.
+*A model that refuses streaming* cannot be used on a person's own key: the call to the provider is always streamed for an unstreamed
+caller, and a `400` stays a `400` with its fixed class (`provider_rejected_request`). It is not sent again.
+
+*What ends the read.* The `error` event, like `response.completed`, `.incomplete` and `.failed`, ends the read: a `response.failed` that
+the provider sends after an `error` event is not seen.
 
 **`served`** (the month's meter) holds only tokens the provider counted. What is estimated goes to the day's counter alone. A call with
 no count that can be read writes no usage event.

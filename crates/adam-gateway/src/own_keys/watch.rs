@@ -32,7 +32,7 @@ const MAX_TOKENS: u64 = 10_000_000;
 const MAX_EVENT: usize = 8 << 20;
 /// The most of one event that is held when the stream is assembled into one answer (an unstreamed call's): the final event holds the
 /// whole answer.
-pub const MAX_ASSEMBLED_EVENT: usize = 64 << 20;
+pub const MAX_ASSEMBLED_EVENT: usize = 16 << 20;
 
 /// What a `usage` object says, read strictly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,12 +192,30 @@ const NOT_CONTENT: [&str; 11] = [
     "phase",
 ];
 
+/// Whether a text is a picture given as a data URL: `data:image/<type>;base64,` and then base64 characters only. Any other text that
+/// starts with `data:image` is text, and counts by its length.
+fn is_image_data_url(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("data:image/") else {
+        return false;
+    };
+    let Some((kind, data)) = rest.split_once(";base64,") else {
+        return false;
+    };
+    !kind.is_empty()
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+        && data
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
 /// The bytes of every string in a JSON value, except what is an id or a type; an image counts a flat amount, whatever its size (the
 /// same [`IMAGE_TOKENS`] as an image in the input), and its picture is not counted as text.
 fn string_bytes(value: &Value) -> u64 {
     match value {
         // A picture given as a data URL is one image, whatever the length of its text.
-        Value::String(text) if text.starts_with("data:image") => IMAGE_TOKENS * 4,
+        Value::String(text) if is_image_data_url(text) => IMAGE_TOKENS * 4,
         Value::String(text) => text.len() as u64,
         Value::Array(items) => items.iter().map(string_bytes).sum(),
         Value::Object(map) => {
@@ -328,6 +346,10 @@ pub struct SseScrub {
     /// Whether the stream is being assembled into one answer: nothing is passed on, and only the last terminal event is kept.
     assembling: bool,
     terminal: Option<Value>,
+    /// Where the search for the end of the event held resumes: what was looked at is not looked at again.
+    resume: usize,
+    /// Bytes looked at by the search for an event's end, all in all (the work, for a test).
+    looked: u64,
 }
 
 impl Default for SseScrub {
@@ -337,19 +359,25 @@ impl Default for SseScrub {
             max_event: MAX_EVENT,
             assembling: false,
             terminal: None,
+            resume: 0,
+            looked: 0,
         }
     }
 }
 
-fn find_end(buf: &[u8]) -> Option<(usize, usize)> {
+/// The end of the first event in `buf[from..]`: where its text ends and how long its blank line is.
+fn find_end(buf: &[u8], from: usize) -> Option<(usize, usize)> {
+    let buf_all = buf;
+    let buf = &buf[from.min(buf.len())..];
+    let shift = |(at, len): (usize, usize)| (at + (buf_all.len() - buf.len()), len);
     let lf = buf.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2));
     let crlf = buf
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|i| (i, 4));
     match (lf, crlf) {
-        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-        (a, b) => a.or(b),
+        (Some(a), Some(b)) => Some(shift(if a.0 <= b.0 { a } else { b })),
+        (a, b) => a.or(b).map(shift),
     }
 }
 
@@ -363,6 +391,12 @@ impl SseScrub {
             assembling: true,
             ..Self::default()
         }
+    }
+
+    /// Bytes looked at while searching for the ends of events, all in all.
+    #[must_use]
+    pub fn looked(&self) -> u64 {
+        self.looked
     }
 
     /// Whether this scrub assembles the stream into one answer.
@@ -385,15 +419,25 @@ impl SseScrub {
     pub fn push(&mut self, raw: &[u8], seen: &mut Observed) -> Bytes {
         self.held.extend_from_slice(raw);
         let mut out = Vec::new();
-        while let Some((at, len)) = find_end(&self.held) {
-            let block: Vec<u8> = self.held.drain(..at + len).collect();
-            let cleaned = clean_block(&block[..at], seen, &mut self.terminal);
+        loop {
+            let from = self.resume;
+            let found = find_end(&self.held, from);
+            self.looked += (self.held.len() - from.min(self.held.len())) as u64;
+            let Some((at, len)) = found else {
+                // A blank line may be split across pieces: its first bytes are looked at again, and nothing else.
+                self.resume = self.held.len().saturating_sub(3);
+                break;
+            };
+            let cleaned = clean_block(&self.held[..at], seen, &mut self.terminal, self.assembling);
+            self.held.drain(..at + len);
+            self.resume = 0;
             if !self.assembling {
                 out.extend_from_slice(&cleaned);
             }
         }
         if self.held.len() > self.max_event {
             self.held.clear();
+            self.resume = 0;
         }
         Bytes::from(out)
     }
@@ -404,7 +448,7 @@ impl SseScrub {
         if rest.iter().all(u8::is_ascii_whitespace) {
             return Bytes::new();
         }
-        let cleaned = clean_block(&rest, seen, &mut self.terminal);
+        let cleaned = clean_block(&rest, seen, &mut self.terminal, self.assembling);
         if self.assembling {
             Bytes::new()
         } else {
@@ -413,7 +457,12 @@ impl SseScrub {
     }
 }
 
-fn clean_block(block: &[u8], seen: &mut Observed, terminal: &mut Option<Value>) -> Vec<u8> {
+fn clean_block(
+    block: &[u8],
+    seen: &mut Observed,
+    terminal: &mut Option<Value>,
+    assembling: bool,
+) -> Vec<u8> {
     let text = String::from_utf8_lossy(block);
     let data: Vec<&str> = text
         .lines()
@@ -423,17 +472,27 @@ fn clean_block(block: &[u8], seen: &mut Observed, terminal: &mut Option<Value>) 
     if data.is_empty() {
         return Vec::new();
     }
-    let Ok(mut value) = serde_json::from_str::<Value>(&data.join("\n")) else {
+    // One line of data is parsed where it is; only an event of several lines is joined (a copy).
+    let parsed = if let [one] = data.as_slice() {
+        serde_json::from_str::<Value>(one)
+    } else {
+        serde_json::from_str::<Value>(&data.join("\n"))
+    };
+    let Ok(mut value) = parsed else {
         return Vec::new();
     };
     observe(&value, seen);
     let kind = value.get("type").and_then(Value::as_str).map(str::to_owned);
     let changed = scrub_value(&mut value);
-    if matches!(
-        value.get("type").and_then(Value::as_str),
-        Some("response.completed" | "response.incomplete" | "response.failed")
-    ) {
-        *terminal = Some(value.clone());
+    // An assembled call passes nothing on: the terminal event is moved to where it is kept, not copied, and the other events end here.
+    if assembling {
+        if matches!(
+            value.get("type").and_then(Value::as_str),
+            Some("response.completed" | "response.incomplete" | "response.failed")
+        ) {
+            *terminal = Some(value);
+        }
+        return Vec::new();
     }
     if !changed {
         let mut original = block.to_vec();
@@ -474,22 +533,6 @@ pub fn scrub_body(body: &[u8], seen: &mut Observed) -> Option<Bytes> {
     } else {
         Some(Bytes::copy_from_slice(body))
     }
-}
-
-/// Whether a provider's `400` says it does not stream: its error names `stream` as its `param` (the shape of OpenAI's errors, which the
-/// providers of the closed list share).
-#[must_use]
-pub fn refuses_streaming(body: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(|e| e.get("param"))
-                .and_then(Value::as_str)
-                .map(|param| param == "stream")
-        })
-        .unwrap_or(false)
 }
 
 /// A streamed answer of a call on a person's own key.
@@ -541,7 +584,9 @@ impl Watched {
     /// Settle the call now and wait for it: an answer that is returned has been counted.
     pub async fn settle_now(&mut self) {
         if let Some(call) = self.call.take() {
-            call.settle(self.seen.outcome()).await;
+            // The settlement runs as a task of its own, so a caller who leaves while it is written cannot cancel it; the answer still
+            // waits for it.
+            let _ = tokio::spawn(call.settle(self.seen.outcome())).await;
         }
     }
 
@@ -621,6 +666,76 @@ impl Drop for Watched {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stream_of(count: usize) -> Vec<u8> {
+        let mut text = Vec::new();
+        for n in 0..count {
+            text.extend_from_slice(
+                format!("event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"piece {n}\"}}\n\n").as_bytes(),
+            );
+        }
+        text
+    }
+
+    #[test]
+    fn an_event_end_split_at_every_position_is_found() {
+        let text = stream_of(3);
+        let mut whole = SseScrub::default();
+        let want = whole.push(&text, &mut Observed::default());
+        assert!(!want.is_empty());
+        for at in 0..=text.len() {
+            let mut scrub = SseScrub::default();
+            let mut seen = Observed::default();
+            let mut got = scrub.push(&text[..at], &mut seen).to_vec();
+            got.extend_from_slice(&scrub.push(&text[at..], &mut seen));
+            assert_eq!(got, want.to_vec(), "split at {at}");
+        }
+        // The blank line of CRLF, split in each of its places, and a byte at a time.
+        let crlf = b"data: {\"type\":\"x.delta\",\"delta\":\"a\"}\r\n\r\ndata: {\"type\":\"x.delta\",\"delta\":\"b\"}\r\n\r\n";
+        let mut one = SseScrub::default();
+        let want = one.push(crlf, &mut Observed::default());
+        let mut slow = SseScrub::default();
+        let mut seen = Observed::default();
+        let mut got = Vec::new();
+        for byte in crlf {
+            got.extend_from_slice(&slow.push(&[*byte], &mut seen));
+        }
+        assert_eq!(got, want.to_vec());
+    }
+
+    #[test]
+    fn the_search_for_an_events_end_does_not_look_at_the_same_bytes_again() {
+        // One event of 1 MiB that comes in pieces of 1 KiB: the work is about its size, not the square of it.
+        let mut text = b"data: {\"type\":\"x.delta\",\"delta\":\"".to_vec();
+        text.extend(std::iter::repeat_n(b'a', 1 << 20));
+        text.extend_from_slice(b"\"}\n\n");
+        let mut scrub = SseScrub::assembling();
+        let mut seen = Observed::default();
+        for piece in text.chunks(1024) {
+            scrub.push(piece, &mut seen);
+        }
+        let size = text.len() as u64;
+        assert!(
+            scrub.looked() < size * 2,
+            "looked at {} bytes for an event of {size}",
+            scrub.looked()
+        );
+        assert!(
+            seen.deltas >= 1 << 20,
+            "the event was read: {}",
+            seen.deltas
+        );
+    }
+
+    #[test]
+    fn only_a_base64_data_url_is_an_image() {
+        assert!(is_image_data_url("data:image/png;base64,iVBOR+/=="));
+        assert!(!is_image_data_url("data:image/png;base64,not base64!"));
+        assert!(!is_image_data_url("data:image"));
+        assert!(!is_image_data_url("data:image/;base64,AAAA"));
+        assert!(!is_image_data_url("data:image/png,AAAA"));
+        assert!(!is_image_data_url("data:imagexxxxxxxx"));
+    }
 
     #[test]
     fn a_usage_is_read_strictly() {
