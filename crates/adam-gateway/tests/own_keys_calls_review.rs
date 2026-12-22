@@ -257,7 +257,7 @@ async fn an_error_the_provider_sends_in_a_success_is_never_passed_on() {
         (OwnProvider::Openai, "efailed", true),
         (OwnProvider::Openai, "eerror", true),
         (OwnProvider::Anthropic, "err", true),
-        (OwnProvider::Deepinfra, "err", true),
+        (OwnProvider::Openrouter, "err", true),
     ] {
         r.vault.put(VID, provider, 1, KEY).await;
         r.dir
@@ -294,7 +294,7 @@ async fn a_metric_holds_no_own_name_no_provider_and_no_response_model() {
     let r = rig().await;
     for id in ["ok", "nocount", "e500", "e401"] {
         r.dir
-            .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)
+            .set_state(ALICE, OwnProvider::Openai, 1, KeyState::Ready)
             .await
             .unwrap();
         for stream in [false, true] {
@@ -622,7 +622,7 @@ async fn a_bad_usage_on_a_translated_wire_is_no_count_and_no_event() {
         ),
         (OwnProvider::Anthropic, None),
         (
-            OwnProvider::Deepinfra,
+            OwnProvider::Openrouter,
             Some(json!({"prompt_tokens": -5, "completion_tokens": 7, "total_tokens": 2})),
         ),
         (

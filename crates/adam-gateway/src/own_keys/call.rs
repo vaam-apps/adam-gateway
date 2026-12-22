@@ -179,15 +179,10 @@ impl OwnMeter for DirectoryMeter {
         provider: OwnProvider,
         version: u64,
     ) -> Result<bool, StoreError> {
-        // Until the directory's `set_state` names the version, the version is read first.
-        match self.dir.get(person, provider).await? {
-            Some(entry) if entry.version == version => {
-                self.dir
-                    .set_state(person, provider, KeyState::Refused)
-                    .await
-            }
-            _ => Ok(false),
-        }
+        // The directory changes the state only if the entry is still at this version: one step, no read before it.
+        self.dir
+            .set_state(person, provider, version, KeyState::Refused)
+            .await
     }
 }
 

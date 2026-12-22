@@ -180,7 +180,6 @@ async fn each_provider_gets_the_key_in_its_own_form_on_its_own_path() {
     let cases = [
         (OwnProvider::Openai, "/v1/responses", false),
         (OwnProvider::Anthropic, "/v1/messages", true),
-        (OwnProvider::Deepinfra, "/v1/openai/chat/completions", false),
         (OwnProvider::Openrouter, "/api/v1/chat/completions", false),
         (
             OwnProvider::Fireworks,
@@ -219,6 +218,22 @@ async fn each_provider_gets_the_key_in_its_own_form_on_its_own_path() {
             provider.id()
         );
     }
+    // DeepInfra is off until its check has been tried with a real key: not callable, though a person's directory holds it.
+    r.vault.put(VID, OwnProvider::Deepinfra, 1, KEY).await;
+    r.dir
+        .put(
+            ALICE,
+            OwnProvider::Deepinfra,
+            &entry(OwnProvider::Deepinfra, &["ok"], 1, None),
+        )
+        .await
+        .unwrap();
+    let hits = r.fake.hits();
+    let off = r
+        .responses(&name(OwnProvider::Deepinfra, "ok"), false)
+        .await;
+    assert_eq!(off.status, 404);
+    assert_eq!(r.fake.hits(), hits);
     assert_eq!(r.debited().await, 0);
 }
 
@@ -444,7 +459,7 @@ async fn no_failure_falls_back_to_a_platform_key_or_model() {
     let elsewhere = Fake::start().await;
     *r.fake.location.lock().await = format!("{}/v1/responses", elsewhere.base);
     r.dir
-        .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)
+        .set_state(ALICE, OwnProvider::Openai, 1, KeyState::Ready)
         .await
         .unwrap();
     let redirected = ask("e302").await;
@@ -453,7 +468,7 @@ async fn no_failure_falls_back_to_a_platform_key_or_model() {
 
     // The vault and the store that do not answer: 503, never a 404 and never a platform model.
     r.dir
-        .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)
+        .set_state(ALICE, OwnProvider::Openai, 1, KeyState::Ready)
         .await
         .unwrap();
     r.keys.cache().forget(ALICE, OwnProvider::Openai).await;
@@ -840,7 +855,7 @@ async fn the_key_is_in_no_answer_and_no_debug_output() {
     let mut texts = Vec::new();
     for id in ["ok", "e401", "e429", "e500", "e402", "nocount", "cut"] {
         r.dir
-            .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)
+            .set_state(ALICE, OwnProvider::Openai, 1, KeyState::Ready)
             .await
             .unwrap();
         for stream in [false, true] {
@@ -932,7 +947,7 @@ async fn the_call_errors_are_the_golden_files() {
     against_golden(&r, "call-403-own_key_refused", ALICE, ALICE).await;
     // The refused key is served again after a check passes.
     r.dir
-        .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)
+        .set_state(ALICE, OwnProvider::Openai, 1, KeyState::Ready)
         .await
         .unwrap();
     r.dir

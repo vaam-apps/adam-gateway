@@ -694,3 +694,31 @@ async fn a_forget_deletes_the_entry_also_on_a_full_redis() {
     dir.remove_person("b").await.unwrap();
     forwarder.stop().await;
 }
+
+/// The call path on a Redis that can be read and not written (at its memory limit): a booking is refused, so a call is never made on a
+/// counter that cannot hold it, and what was booked before stays.
+#[tokio::test]
+async fn a_booking_on_a_full_redis_is_refused_and_a_read_still_answers() {
+    use adam_gateway::own_keys::call::{DirectoryMeter, OwnMeter};
+    let Some(_) = connect().await else {
+        return;
+    };
+    let forwarder = Forwarder::start().await;
+    let (dir, _store) = through(&forwarder, &prefix()).await;
+    let p = OwnProvider::Openai;
+    assert!(check(&dir, "a", p, &entry(1)).await);
+    let meter = DirectoryMeter::new(Arc::new(dir));
+    assert_eq!(
+        meter.reserve("a", p, "20261222", 4, None).await.unwrap(),
+        adam_gateway::own_keys::directory::Reserve::Booked
+    );
+    forwarder.fill_up(true);
+    assert!(meter.reserve("a", p, "20261222", 4, None).await.is_err());
+    assert_eq!(
+        meter.day_tokens("a", p, "20261222").await.unwrap(),
+        4,
+        "a read still answers"
+    );
+    forwarder.fill_up(false);
+    forwarder.stop().await;
+}

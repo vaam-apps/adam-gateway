@@ -28,7 +28,7 @@ async fn the_key_is_in_nothing_a_call_writes_or_shows() {
         "ejson200", "efailed", "eerror",
     ] {
         r.dir
-            .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)
+            .set_state(ALICE, OwnProvider::Openai, 1, KeyState::Ready)
             .await
             .unwrap();
         for stream in [false, true] {
@@ -41,7 +41,7 @@ async fn the_key_is_in_nothing_a_call_writes_or_shows() {
     }
     // A vault that does not answer, with a cold cache; and a cap.
     r.dir
-        .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)
+        .set_state(ALICE, OwnProvider::Openai, 1, KeyState::Ready)
         .await
         .unwrap();
     r.keys.cache().forget(ALICE, OwnProvider::Openai).await;

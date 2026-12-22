@@ -16,7 +16,7 @@ use adam_gateway::own_keys::directory::{
 async fn put(dir: &RedisDirectory, person: &str, entry: &DirEntry) {
     let (_, stamp) = dir.get_stamped(person, OwnProvider::Openai).await.unwrap();
     assert!(
-        dir.put_checked(person, OwnProvider::Openai, stamp, entry)
+        dir.put_checked(person, OwnProvider::Openai, &stamp, entry)
             .await
             .unwrap()
     );
@@ -24,17 +24,24 @@ async fn put(dir: &RedisDirectory, person: &str, entry: &DirEntry) {
 use adam_gateway::own_keys::name::OwnModel;
 use adam_gateway::redis_store::RedisStore;
 
-async fn connect() -> Option<(Arc<RedisDirectory>, DirectoryMeter)> {
-    let url = std::env::var("ANOTHER_TEST_REDIS_URL")
-        .unwrap_or_else(|_| "redis://127.0.0.1:6379/".into());
-    let prefix = format!(
-        "gwtest-owncalls-{}-{}:",
+/// A prefix no other test of any process shares: the process, a count that no two tests of this process share, and the time.
+fn prefix() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "gwtest-owncalls-{}-{}-{}:",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    );
+    )
+}
+
+async fn connect() -> Option<(Arc<RedisDirectory>, DirectoryMeter)> {
+    let url = std::env::var("ANOTHER_TEST_REDIS_URL")
+        .unwrap_or_else(|_| "redis://127.0.0.1:6379/".into());
+    let prefix = prefix();
     match RedisStore::connect(&url, &prefix, Duration::from_millis(500), None, false).await {
         Ok(store) => {
             let dir = Arc::new(RedisDirectory::new(Arc::new(store), &prefix));
@@ -204,4 +211,99 @@ async fn a_refusal_of_an_old_version_leaves_a_newer_key_ready() {
     let held = dir.get("a", OwnProvider::Openai).await.unwrap().unwrap();
     assert_eq!(held.state, KeyState::Refused);
     assert_eq!(held.models, entry(2, None).models);
+}
+
+/// A check that lands between the read of a refusal and its write: the old order of two steps, made to happen on purpose. The late
+/// refusal names the version it is about, so it changes nothing.
+#[tokio::test]
+async fn a_check_that_lands_between_the_read_and_the_write_is_not_refused() {
+    let Some((dir, meter)) = connect().await else {
+        return;
+    };
+    put(&dir, "a", &entry(1, None)).await;
+    // The call read version 1 and got its 401 ...
+    let read = dir.get("a", OwnProvider::Openai).await.unwrap().unwrap();
+    assert_eq!(read.version, 1);
+    // ... and a check lands: version 2 serves ...
+    put(&dir, "a", &entry(2, None)).await;
+    // ... and only then the late refusal is written.
+    assert!(
+        !meter
+            .refuse("a", OwnProvider::Openai, read.version)
+            .await
+            .unwrap()
+    );
+    let held = dir.get("a", OwnProvider::Openai).await.unwrap().unwrap();
+    assert_eq!((held.version, held.state), (2, KeyState::Ready));
+}
+
+/// The same, a few hundred times and at once: whatever the order of a refusal of version 1 and a check that installs version 2, the
+/// key that ends at version 2 is ready.
+#[tokio::test]
+async fn a_refusal_and_a_check_in_any_order_never_leave_a_newer_key_refused() {
+    let Some((dir, meter)) = connect().await else {
+        return;
+    };
+    let meter = Arc::new(meter);
+    for round in 0..200 {
+        let person = format!("p{round}");
+        put(&dir, &person, &entry(1, None)).await;
+        let refusing = {
+            let (meter, person) = (Arc::clone(&meter), person.clone());
+            tokio::spawn(
+                async move { meter.refuse(&person, OwnProvider::Openai, 1).await.unwrap() },
+            )
+        };
+        let checking = {
+            let (dir, person) = (Arc::clone(&dir), person.clone());
+            tokio::spawn(async move {
+                let (_, stamp) = dir.get_stamped(&person, OwnProvider::Openai).await.unwrap();
+                dir.put_checked(&person, OwnProvider::Openai, &stamp, &entry(2, None))
+                    .await
+                    .unwrap()
+            })
+        };
+        let (_, installed) = (refusing.await.unwrap(), checking.await.unwrap());
+        let held = dir
+            .get(&person, OwnProvider::Openai)
+            .await
+            .unwrap()
+            .unwrap();
+        if installed {
+            assert_eq!(held.version, 2);
+            assert_eq!(
+                held.state,
+                KeyState::Ready,
+                "round {round}: a late refusal of version 1 refused version 2"
+            );
+        }
+    }
+}
+
+/// A forget leaves nothing of the call path behind: no booking, no counter, no meter, no use.
+#[tokio::test]
+async fn a_forget_leaves_nothing_of_the_call_path() {
+    let Some((dir, meter)) = connect().await else {
+        return;
+    };
+    for provider in [OwnProvider::Openai] {
+        put(&dir, "a", &entry(1, Some(100))).await;
+        meter
+            .reserve("a", provider, DAY, 7, Some(100))
+            .await
+            .unwrap();
+        meter.adjust("a", provider, DAY, -2).await.unwrap();
+        meter
+            .served("a", provider, "own.openai.gpt-4.1", "2026-12", 5)
+            .await
+            .unwrap();
+        meter.touch("a", provider, 100).await.unwrap();
+    }
+    dir.remove_person("a").await.unwrap();
+    assert!(dir.get("a", OwnProvider::Openai).await.unwrap().is_none());
+    assert_eq!(
+        dir.day_tokens("a", OwnProvider::Openai, DAY).await.unwrap(),
+        0
+    );
+    assert!(dir.served("a", "2026-12").await.unwrap().is_empty());
 }

@@ -122,6 +122,16 @@ marks the key refused. Metrics, warnings and spans name an own model `own`.
 event carries it (`"billing": "none"`, written only then); `Batch::for_call` makes no batch for such a call, for the live debit and
 for the reconciler, and no balance is asked.
 
+## Known limits
+
+- **Header copies in reqwest.** The adapter of a call keeps the key in a wiped buffer and drops it with the call. The request headers
+  that carry it are built by the HTTP client, which keeps its own copy until the request ends; the gateway cannot wipe it.
+- **No resolved-address check of the provider host.** The host is fixed in the code and a redirect is never followed, but the
+  address the name resolves to is not checked (a rebinding of a provider's name is not caught here). The network policy limits what
+  the pod may reach.
+- **A count that is read from a translated wire** is the adapter's reading: an adapter says when a count it was given could not be
+  read, and a wire whose adapter does not say so is counted by the numbers it gave.
+
 ## Settings
 
 See `ownKeys` in `config.example.yaml`. It is off when absent.
