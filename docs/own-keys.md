@@ -23,26 +23,29 @@ first real key, never as a call to another host.
 
 ## Who the person is
 
-`person_id` of the caller is the `sub` of the verified token: on the signed path the `sub` of the person's prompt record, which
-the gateway verifies itself; on the edge path the `x-edge-sub` the edge stamps after it verified the token. Never another header,
-never a body. The own models of a person are used only when the call is spent on that person's own account
+`person_id` of the caller is the `sub` of the person's prompt record, which the gateway verifies itself on the signed path. The edge
+path has none, whatever headers it carries: a public route trusts no identity header with a person's keys. A person's own models are
+therefore listed and called only on the signed path, and only when the call is spent on that person's own account
 (`account_id == person_id`): an organisation's account never unlocks a key.
 
 ## The model list
 
-A caller's own models are in their `GET /models` and `GET /models/{id}` (OpenAI and Anthropic doors), and nowhere else. Any other
-person who asks for the name gets the answer an unknown name gets (`404 model_not_found`). A key that is `refused` is not listed.
-A call with the store down answers `503 own_key_unavailable` with `Retry-After: 5`; a list never fails because of it.
+A caller's own models are in their `GET /models` and `GET /models/{id}` (OpenAI and Anthropic doors), and nowhere else, on the signed
+path. Any other person who asks for the name gets the answer an unknown name gets (`404 model_not_found`). A key that is `refused`,
+and a key of a provider that the deployment switched off, is not listed and cannot be called. A call or a read of an `own.` name with
+the store down answers `503 own_key_unavailable` with `Retry-After: 5`; a list never fails because of it.
 
 ## The internal API
 
 Served on its own port (`ownKeys.internal.port`, default 3011). It admits the orchestrator's workload signature, kind `orchestrator`,
-and no other kind (`403 forbidden`); a bad or missing signature is `401 unauthenticated`. It reads no `x-edge-*` header. Answers are
-CBOR; a failure is `{class, message}` with a fixed class and message.
+and no other kind (`403 forbidden`); a bad or missing signature is `401 unauthenticated`. It reads no `x-edge-*` header. Requests and
+answers are CBOR (a JSON payload is refused with `400 bad_request`); a failure is `{class, message}` with a fixed class and message.
+A rate limit of the caller's key is `429 rate_limited`, an oversize body `413 too_large`, a wrong media type
+`415 unsupported_media_type`.
 
 | Route | Answers |
 | --- | --- |
-| `PUT /internal/own-keys/{person}/{provider}` | `200 {models}`, `422 {class: auth, quota, unreachable}`, `409 stale_version`, `503 vault_unavailable` |
+| `PUT /internal/own-keys/{person}/{provider}` | body `{vaultId, version, dailyTokens}`; `200 {models}`, `422 {class: auth, quota, unreachable}`, `409 stale_version`, `400 bad_cap`, `503 vault_unavailable`, `503 store_unavailable` (the entry changed while the check ran: nothing was stored, repeat it) |
 | `DELETE /internal/own-keys/{person}/{provider}` | `204` |
 | `DELETE /internal/own-keys/{person}` | `204` |
 | `PUT /internal/own-keys/{person}/{provider}/cap` | `204`, `404 no_key`, `400 bad_cap` |
@@ -62,3 +65,13 @@ readable part cut first. The gateway keeps the name and the exact id; nobody par
 ## Settings
 
 See `ownKeys` in `config.example.yaml`. It is off when absent.
+
+## What a change can and cannot undo
+
+Every change to the directory is atomic. A check stores its entry only if the person's epoch and the entry's generation are what the
+check read, so a `forget`, a `forget all`, a cap, a refusal or another check that came in between wins and the check stores nothing
+(`503 store_unavailable`, to be repeated). `check` carries the cap (`dailyTokens`, a whole number or `null`): the caller is the source of
+truth, so a repeated check never brings a capped key back uncapped. A check is bound by 20 seconds, its vault work by 3 seconds, and a
+check whose caller has gone stores nothing. A key is kept in memory only for the entry it was read for; a forget while the vault is
+read leaves nothing cached, and a sweeper drops what has ended even when nobody asks for it again. A provider's 402 or 429 is `quota`
+only when it carries the provider's own code; a 3xx, a 404 and any other 429 are `unreachable`.
