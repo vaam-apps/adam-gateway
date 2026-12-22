@@ -30,6 +30,9 @@ pub const PROVIDER_ERROR: &str = "The model provider reported an error.";
 const MAX_TOKENS: u64 = 10_000_000;
 /// The most of an event that is held while its end is waited for. Past it the event is dropped: it is not the provider's to send.
 const MAX_EVENT: usize = 8 << 20;
+/// The most of one event that is held when the stream is assembled into one answer (an unstreamed call's): the final event holds the
+/// whole answer.
+pub const MAX_ASSEMBLED_EVENT: usize = 64 << 20;
 
 /// What a `usage` object says, read strictly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +196,8 @@ const NOT_CONTENT: [&str; 11] = [
 /// same [`IMAGE_TOKENS`] as an image in the input), and its picture is not counted as text.
 fn string_bytes(value: &Value) -> u64 {
     match value {
+        // A picture given as a data URL is one image, whatever the length of its text.
+        Value::String(text) if text.starts_with("data:image") => IMAGE_TOKENS * 4,
         Value::String(text) => text.len() as u64,
         Value::Array(items) => items.iter().map(string_bytes).sum(),
         Value::Object(map) => {
@@ -200,7 +205,9 @@ fn string_bytes(value: &Value) -> u64 {
                 return IMAGE_TOKENS * 4;
             }
             map.iter()
-                .filter(|(key, _)| !NOT_CONTENT.contains(&key.as_str()))
+                .filter(|(key, _)| {
+                    !NOT_CONTENT.contains(&key.as_str()) && key.as_str() != "logprobs"
+                })
                 .map(|(_, member)| string_bytes(member))
                 .sum()
         }
@@ -314,9 +321,24 @@ fn observe(value: &Value, seen: &mut Observed) {
 
 /// Reads an SSE stream a whole event at a time, and writes it again without what is the provider's own. An event that is no JSON,
 /// a comment and a field of no event are dropped: a provider's words could be in them.
-#[derive(Default)]
 pub struct SseScrub {
     held: Vec<u8>,
+    /// The most of one event that is held while its end is waited for.
+    max_event: usize,
+    /// Whether the stream is being assembled into one answer: nothing is passed on, and only the last terminal event is kept.
+    assembling: bool,
+    terminal: Option<Value>,
+}
+
+impl Default for SseScrub {
+    fn default() -> Self {
+        Self {
+            held: Vec::new(),
+            max_event: MAX_EVENT,
+            assembling: false,
+            terminal: None,
+        }
+    }
 }
 
 fn find_end(buf: &[u8]) -> Option<(usize, usize)> {
@@ -332,15 +354,45 @@ fn find_end(buf: &[u8]) -> Option<(usize, usize)> {
 }
 
 impl SseScrub {
+    /// A scrub that assembles the stream into one answer: it passes nothing on and keeps only the last terminal event, which may be as
+    /// large as [`MAX_ASSEMBLED_EVENT`]. The deltas are counted as they come and not stored.
+    #[must_use]
+    pub fn assembling() -> Self {
+        Self {
+            max_event: MAX_ASSEMBLED_EVENT,
+            assembling: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this scrub assembles the stream into one answer.
+    #[must_use]
+    pub fn is_assembling(&self) -> bool {
+        self.assembling
+    }
+
+    /// The `response` of the last terminal event seen (`response.completed`, `.incomplete` or `.failed`), as the JSON an unstreamed call
+    /// returns.
+    #[must_use]
+    pub fn whole(&self) -> Option<Bytes> {
+        self.terminal
+            .as_ref()
+            .and_then(|event| event.get("response"))
+            .map(|response| Bytes::from(response.to_string()))
+    }
+
     /// Take bytes of the stream; give back the whole events they complete, cleaned.
     pub fn push(&mut self, raw: &[u8], seen: &mut Observed) -> Bytes {
         self.held.extend_from_slice(raw);
         let mut out = Vec::new();
         while let Some((at, len)) = find_end(&self.held) {
             let block: Vec<u8> = self.held.drain(..at + len).collect();
-            out.extend_from_slice(&clean_block(&block[..at], seen));
+            let cleaned = clean_block(&block[..at], seen, &mut self.terminal);
+            if !self.assembling {
+                out.extend_from_slice(&cleaned);
+            }
         }
-        if self.held.len() > MAX_EVENT {
+        if self.held.len() > self.max_event {
             self.held.clear();
         }
         Bytes::from(out)
@@ -352,11 +404,16 @@ impl SseScrub {
         if rest.iter().all(u8::is_ascii_whitespace) {
             return Bytes::new();
         }
-        Bytes::from(clean_block(&rest, seen))
+        let cleaned = clean_block(&rest, seen, &mut self.terminal);
+        if self.assembling {
+            Bytes::new()
+        } else {
+            Bytes::from(cleaned)
+        }
     }
 }
 
-fn clean_block(block: &[u8], seen: &mut Observed) -> Vec<u8> {
+fn clean_block(block: &[u8], seen: &mut Observed, terminal: &mut Option<Value>) -> Vec<u8> {
     let text = String::from_utf8_lossy(block);
     let data: Vec<&str> = text
         .lines()
@@ -371,7 +428,14 @@ fn clean_block(block: &[u8], seen: &mut Observed) -> Vec<u8> {
     };
     observe(&value, seen);
     let kind = value.get("type").and_then(Value::as_str).map(str::to_owned);
-    if !scrub_value(&mut value) {
+    let changed = scrub_value(&mut value);
+    if matches!(
+        value.get("type").and_then(Value::as_str),
+        Some("response.completed" | "response.incomplete" | "response.failed")
+    ) {
+        *terminal = Some(value.clone());
+    }
+    if !changed {
         let mut original = block.to_vec();
         original.extend_from_slice(b"\n\n");
         return original;
@@ -412,33 +476,20 @@ pub fn scrub_body(body: &[u8], seen: &mut Observed) -> Option<Bytes> {
     }
 }
 
-/// The most that is assembled into one whole answer (an unstreamed call's): past it the call is refused.
-pub const MAX_WHOLE: usize = 64 << 20;
-
-/// The whole answer of a streamed one: the `response` of its last terminal event (`response.completed`, `.incomplete` or `.failed`), as
-/// the JSON an unstreamed call returns. `None` when the stream never ended with one.
+/// Whether a provider's `400` says it does not stream: its error names `stream` as its `param` (the shape of OpenAI's errors, which the
+/// providers of the closed list share).
 #[must_use]
-pub fn whole_answer(raw: &[u8]) -> Option<Bytes> {
-    let text = String::from_utf8_lossy(raw);
-    let mut whole = None;
-    for block in text.split("\n\n") {
-        let data: Vec<&str> = block
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
-            .collect();
-        let Ok(value) = serde_json::from_str::<Value>(&data.join("\n")) else {
-            continue;
-        };
-        if matches!(
-            value.get("type").and_then(Value::as_str),
-            Some("response.completed" | "response.incomplete" | "response.failed")
-        ) && let Some(response) = value.get("response")
-        {
-            whole = Some(Bytes::from(response.to_string()));
-        }
-    }
-    whole
+pub fn refuses_streaming(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|e| e.get("param"))
+                .and_then(Value::as_str)
+                .map(|param| param == "stream")
+        })
+        .unwrap_or(false)
 }
 
 /// A streamed answer of a call on a person's own key.
@@ -461,10 +512,51 @@ impl Watched {
         }
     }
 
+    /// `inner`, assembled into one answer: nothing is passed on, and [`Self::whole`] gives the answer once the stream has ended.
+    #[must_use]
+    pub fn assembling(
+        inner: BoxStream<'static, Result<Chunk, ProviderError>>,
+        call: OwnCall,
+    ) -> Self {
+        Self {
+            inner,
+            scrub: SseScrub::assembling(),
+            seen: Observed::default(),
+            call: Some(call),
+        }
+    }
+
+    /// Whether the answer's last event (clean or not) has been seen.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.seen.ended
+    }
+
+    /// The assembled answer: the `response` of the last terminal event.
+    #[must_use]
+    pub fn whole(&self) -> Option<Bytes> {
+        self.scrub.whole()
+    }
+
+    /// Settle the call now and wait for it: an answer that is returned has been counted.
+    pub async fn settle_now(&mut self) {
+        if let Some(call) = self.call.take() {
+            call.settle(self.seen.outcome()).await;
+        }
+    }
+
     /// What the provider counted and the answer ended cleanly with, as far as it has been seen.
     #[must_use]
     pub fn reported(&self) -> Option<u64> {
         self.seen.reported()
+    }
+
+    /// Settle at the end of the stream, from a task of its own. An assembled answer is not settled here: its reader settles it and
+    /// waits for it ([`Self::settle_now`]) before the answer is returned.
+    fn settle_streamed(&mut self) {
+        if !self.scrub.is_assembling() {
+            self.settle();
+        }
     }
 
     /// Settle the call now, from a task of its own, with what has been seen.
@@ -491,7 +583,7 @@ impl Stream for Watched {
                     this.scrub.push(&chunk.raw, &mut this.seen)
                 };
                 if this.seen.ended {
-                    this.settle();
+                    this.settle_streamed();
                 }
                 Poll::Ready(Some(Ok(Chunk {
                     raw,
@@ -499,12 +591,12 @@ impl Stream for Watched {
                 })))
             }
             Poll::Ready(Some(Err(error))) => {
-                this.settle();
+                this.settle_streamed();
                 Poll::Ready(Some(Err(error)))
             }
             Poll::Ready(None) => {
                 let rest = this.scrub.finish(&mut this.seen);
-                this.settle();
+                this.settle_streamed();
                 if rest.is_empty() {
                     Poll::Ready(None)
                 } else {

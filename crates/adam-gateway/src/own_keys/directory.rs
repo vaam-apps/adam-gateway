@@ -107,10 +107,12 @@ pub struct Stamp {
 }
 
 /// What [`OwnKeyDirectory::reserve_day`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reserve {
-    /// The tokens are on the counter.
-    Booked,
+    /// The tokens are on the counter. The string is the id of that counter: a random id written when the counter is created, kept by a
+    /// forget of one provider and deleted with the counter by forget-all. A call's correction names it, so a call that began on a
+    /// counter that has been erased since never changes the counter that came after it.
+    Booked(String),
     /// The counter is at or over the cap: nothing was booked.
     CapReached,
     /// The person holds no key for the provider (a forget came first): nothing was booked.
@@ -196,6 +198,7 @@ pub trait OwnKeyDirectory: Send + Sync {
         provider: OwnProvider,
         day: &str,
         delta: i64,
+        cid: &str,
     ) -> Result<(), StoreError>;
     /// Add tokens the provider counted to the month's meter of the model `name`, while the provider's counter exists (a forget of the
     /// provider keeps it, forget-all deletes it). The day's counter is not touched.
@@ -206,6 +209,7 @@ pub trait OwnKeyDirectory: Send + Sync {
         name: &str,
         month: &str,
         tokens: u64,
+        cid: &str,
     ) -> Result<(), StoreError>;
     /// Set the state of this very entry (`eid`) at this vault `version`. `false`, and nothing changed, when the person holds another
     /// entry, none, or the same entry at another version (a check replaced the key since).
@@ -239,6 +243,8 @@ pub struct MemoryDirectory {
 
 #[derive(Default)]
 struct MemoryInner {
+    /// The id of each provider's counters, made with them.
+    cids: BTreeMap<(String, OwnProvider), String>,
     epochs: BTreeMap<String, String>,
     entries: BTreeMap<(String, OwnProvider), (DirEntry, u64)>,
     day: BTreeMap<(String, OwnProvider, String), u64>,
@@ -488,6 +494,7 @@ impl OwnKeyDirectory for MemoryDirectory {
         inner.epochs.insert(person.to_owned(), fresh_epoch());
         inner.entries.retain(|(p, _), _| p != person);
         inner.day.retain(|(p, _, _), _| p != person);
+        inner.cids.retain(|(p, _), _| p != person);
         inner.month.retain(|(p, _), _| p != person);
         Ok(())
     }
@@ -506,6 +513,10 @@ impl OwnKeyDirectory for MemoryDirectory {
         if !inner.entries.contains_key(&(person.to_owned(), provider)) {
             return Ok(());
         }
+        inner
+            .cids
+            .entry((person.to_owned(), provider))
+            .or_insert_with(fresh_epoch);
         *inner
             .day
             .entry((person.to_owned(), provider, day.to_owned()))
@@ -536,6 +547,11 @@ impl OwnKeyDirectory for MemoryDirectory {
             return Ok(Reserve::Replaced);
         }
         let cap = held.cap;
+        let cid = inner
+            .cids
+            .entry((person.to_owned(), provider))
+            .or_insert_with(fresh_epoch)
+            .clone();
         let counter = inner
             .day
             .entry((person.to_owned(), provider, day.to_owned()))
@@ -544,7 +560,7 @@ impl OwnKeyDirectory for MemoryDirectory {
             return Ok(Reserve::CapReached);
         }
         *counter = counter.saturating_add(tokens);
-        Ok(Reserve::Booked)
+        Ok(Reserve::Booked(cid))
     }
 
     async fn adjust_day(
@@ -553,13 +569,15 @@ impl OwnKeyDirectory for MemoryDirectory {
         provider: OwnProvider,
         day: &str,
         delta: i64,
+        cid: &str,
     ) -> Result<(), StoreError> {
         self.check()?;
         let mut inner = self.inner.lock().await;
-        if !inner
-            .day
-            .keys()
-            .any(|(p, q, _)| p == person && *q == provider)
+        if inner
+            .cids
+            .get(&(person.to_owned(), provider))
+            .map(String::as_str)
+            != Some(cid)
         {
             return Ok(());
         }
@@ -582,13 +600,15 @@ impl OwnKeyDirectory for MemoryDirectory {
         name: &str,
         month: &str,
         tokens: u64,
+        cid: &str,
     ) -> Result<(), StoreError> {
         self.check()?;
         let mut inner = self.inner.lock().await;
-        if !inner
-            .day
-            .keys()
-            .any(|(p, q, _)| p == person && *q == provider)
+        if inner
+            .cids
+            .get(&(person.to_owned(), provider))
+            .map(String::as_str)
+            != Some(cid)
         {
             return Ok(());
         }
@@ -734,6 +754,7 @@ if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
 redis.call('SADD', KEYS[3], ARGV[3])
 redis.call('HINCRBY', KEYS[4], ARGV[4], ARGV[2])
 redis.call('HINCRBY', KEYS[2], ARGV[1], ARGV[2])
+if not redis.call('HGET', KEYS[2], 'cid') then redis.call('HSET', KEYS[2], 'cid', ARGV[6]) end
 redis.call('EXPIRE', KEYS[2], ARGV[5])
 return 1
 ";
@@ -742,20 +763,26 @@ return 1
 /// the tokens, the counters' time to live, the entry's id. Answers 0 for a person with no key, 1 booked, 2 at or over the cap, 3 for another
 /// entry than the call began with.
 const RESERVE_DAY: &str = r"
-if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-if (redis.call('HGET', KEYS[1], 'eid') or '') ~= ARGV[4] then return 3 end
+if redis.call('EXISTS', KEYS[1]) == 0 then return '0' end
+if (redis.call('HGET', KEYS[1], 'eid') or '') ~= ARGV[4] then return '3' end
 local cap = redis.call('HGET', KEYS[1], 'cap')
 local used = tonumber(redis.call('HGET', KEYS[2], ARGV[1]) or '0')
-if cap and cap ~= '' and used >= tonumber(cap) then return 2 end
+if cap and cap ~= '' and used >= tonumber(cap) then return '2' end
+local cid = redis.call('HGET', KEYS[2], 'cid')
 redis.call('HINCRBY', KEYS[2], ARGV[1], ARGV[2])
+if not cid then
+  cid = ARGV[5]
+  redis.call('HSET', KEYS[2], 'cid', cid)
+end
 redis.call('EXPIRE', KEYS[2], ARGV[3])
-return 1
+return '1:' .. cid
 ";
 
-/// Move the day's counter by a signed amount, never below 0, while the counters exist (a forget of one provider keeps them; forget-all
-/// deletes them). Keys: the entry (declared, not read), the day's counters. Arguments: the day, the delta, the counters' time to live.
+/// Move the day's counter by a signed amount, never below 0, while these very counters exist (a forget of one provider keeps them;
+/// forget-all deletes them, and counters made after it have another id). Keys: the entry (declared, not read), the day's counters.
+/// Arguments: the day, the delta, the counters' time to live, the counters' id.
 const ADJUST_DAY: &str = r"
-if redis.call('EXISTS', KEYS[2]) == 0 then return 0 end
+if redis.call('HGET', KEYS[2], 'cid') ~= ARGV[4] then return 0 end
 local used = tonumber(redis.call('HGET', KEYS[2], ARGV[1]) or '0')
 local now = used + tonumber(ARGV[2])
 if now < 0 then now = 0 end
@@ -764,10 +791,10 @@ redis.call('EXPIRE', KEYS[2], ARGV[3])
 return 1
 ";
 
-/// Add to the month's meter, with the month in the set `forget all` reads, while the provider's counters exist. Keys: the day's counters,
-/// the set of months, the month's meter. Arguments: the month, the name, the tokens.
+/// Add to the month's meter, with the month in the set `forget all` reads, while these very counters exist. Keys: the day's counters,
+/// the set of months, the month's meter. Arguments: the month, the name, the tokens, the counters' id.
 const ADD_SERVED: &str = r"
-if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+if redis.call('HGET', KEYS[1], 'cid') ~= ARGV[4] then return 0 end
 redis.call('SADD', KEYS[2], ARGV[1])
 redis.call('HINCRBY', KEYS[3], ARGV[2], ARGV[3])
 return 1
@@ -1106,6 +1133,7 @@ impl OwnKeyDirectory for RedisDirectory {
                     month.to_owned(),
                     name.to_owned(),
                     (2 * 86_400).to_string(),
+                    fresh_epoch(),
                 ],
             )
             .await?;
@@ -1120,7 +1148,7 @@ impl OwnKeyDirectory for RedisDirectory {
         tokens: u64,
         eid: &str,
     ) -> Result<Reserve, StoreError> {
-        let done: u64 = self
+        let done: String = self
             .run(
                 RESERVE_DAY,
                 &[
@@ -1132,14 +1160,17 @@ impl OwnKeyDirectory for RedisDirectory {
                     tokens.to_string(),
                     (2 * 86_400).to_string(),
                     eid.to_owned(),
+                    fresh_epoch(),
                 ],
             )
             .await?;
-        Ok(match done {
-            1 => Reserve::Booked,
-            2 => Reserve::CapReached,
-            3 => Reserve::Replaced,
-            _ => Reserve::NoKey,
+        Ok(match done.split_once(':') {
+            Some(("1", cid)) => Reserve::Booked(cid.to_owned()),
+            _ => match done.as_str() {
+                "2" => Reserve::CapReached,
+                "3" => Reserve::Replaced,
+                _ => Reserve::NoKey,
+            },
         })
     }
 
@@ -1149,6 +1180,7 @@ impl OwnKeyDirectory for RedisDirectory {
         provider: OwnProvider,
         day: &str,
         delta: i64,
+        cid: &str,
     ) -> Result<(), StoreError> {
         let _: u64 = self
             .run(
@@ -1157,7 +1189,12 @@ impl OwnKeyDirectory for RedisDirectory {
                     self.entry_key(person, provider),
                     self.day_key(person, provider),
                 ],
-                &[day.to_owned(), delta.to_string(), (2 * 86_400).to_string()],
+                &[
+                    day.to_owned(),
+                    delta.to_string(),
+                    (2 * 86_400).to_string(),
+                    cid.to_owned(),
+                ],
             )
             .await?;
         Ok(())
@@ -1170,6 +1207,7 @@ impl OwnKeyDirectory for RedisDirectory {
         name: &str,
         month: &str,
         tokens: u64,
+        cid: &str,
     ) -> Result<(), StoreError> {
         let _: u64 = self
             .run(
@@ -1179,7 +1217,12 @@ impl OwnKeyDirectory for RedisDirectory {
                     self.months_key(person),
                     self.month_key(person, month),
                 ],
-                &[month.to_owned(), name.to_owned(), tokens.to_string()],
+                &[
+                    month.to_owned(),
+                    name.to_owned(),
+                    tokens.to_string(),
+                    cid.to_owned(),
+                ],
             )
             .await?;
         Ok(())

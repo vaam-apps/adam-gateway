@@ -918,16 +918,43 @@ pub(crate) async fn dispatch(
         ));
     }
 
-    let sent = provider
+    let upstream_body = Bytes::from(upstream_body);
+    let mut sent = provider
         .send(
             wire,
             UpstreamRequest {
-                body: Bytes::from(upstream_body),
-                headers: forwarded,
+                body: upstream_body,
+                headers: forwarded.clone(),
                 endpoint,
             },
         )
         .await;
+    // A provider that refuses to stream says so in a 400 whose error names `stream` as its `param`: the call is sent once more,
+    // unstreamed, on the same booking. Only before any answer has come, only for that error, and only for a caller that wants the whole
+    // answer. Any other 400 stays what it is.
+    if assemble
+        && let Ok(first) = &sent
+        && first.status == 400
+        && let UpstreamBody::Full(body) = &first.body
+        && crate::own_keys::watch::refuses_streaming(body)
+    {
+        let mut again = request.clone();
+        if let Some(object) = again.as_object_mut() {
+            object.insert("stream".to_owned(), Value::Bool(false));
+        }
+        if let Ok(body) = serde_json::to_vec(&again) {
+            sent = provider
+                .send(
+                    wire,
+                    UpstreamRequest {
+                        body: Bytes::from(body),
+                        headers: forwarded,
+                        endpoint,
+                    },
+                )
+                .await;
+        }
+    }
     drop(files_held);
     let upstream = match (sent, own.as_ref()) {
         (Ok(upstream), _) => upstream,
@@ -992,20 +1019,21 @@ pub(crate) async fn dispatch(
                 UpstreamBody::Full(clean)
             }
             UpstreamBody::Stream(stream) if assemble => {
-                // The whole answer, from the stream: it stops with the caller (the stream is dropped), and what came is counted.
-                let mut watched = crate::own_keys::watch::Watched::new(stream, call);
-                let mut raw = Vec::new();
+                // The whole answer, from the stream: it stops with the caller (the stream is dropped), and what came is counted. The
+                // read stops at the answer's last event: what a provider does after it is of no concern, and the caller is not made to
+                // wait for it. The answer is counted before it is returned, so the next call of the same run sees it.
+                let mut watched = crate::own_keys::watch::Watched::assembling(stream, call);
                 while let Some(item) = watched.next().await {
-                    let Ok(chunk) = item else {
-                        return Err(GatewayError::OwnProviderUnavailable);
-                    };
-                    raw.extend_from_slice(&chunk.raw);
-                    if raw.len() > crate::own_keys::watch::MAX_WHOLE {
+                    if item.is_err() {
                         return Err(GatewayError::OwnProviderUnavailable);
                     }
+                    if watched.ended() {
+                        break;
+                    }
                 }
+                watched.settle_now().await;
                 own_reported = watched.reported().is_some();
-                let Some(whole) = crate::own_keys::watch::whole_answer(&raw) else {
+                let Some(whole) = watched.whole() else {
                     return Err(GatewayError::OwnProviderUnavailable);
                 };
                 upstream.content_type = Some("application/json".to_owned());

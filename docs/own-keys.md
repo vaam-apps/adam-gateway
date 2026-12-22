@@ -118,7 +118,8 @@ It gives the booking back only when the provider refused it (401, 429) or the co
   hold (the same bytes seen as deltas and as a finished item count once). A `delta` that is an object counts every string in it. A
   finished item counts every string in it but its ids, types and role words: an interpreter's code and outputs, a tool's output, a
   patch's diff, a shell's commands, encrypted reasoning, refusal parts. An image (a partial image, or an image generation call) counts
-  a flat 1,000 tokens, whatever the size of its picture. `own_keys/watch.rs` lists the kinds in one place. A cut, a failure, a caller who left and a provider that
+  a flat 1,000 tokens, whatever the size of its picture; so does a string that starts with `data:image` (a picture given as a data URL). Log
+  probabilities (`logprobs`) are not content and do not count. `own_keys/watch.rs` lists the kinds in one place. A cut, a failure, a caller who left and a provider that
   never counts are all this: a provider that does not count must not make the cap meaningless.
 
 A count is read strictly: negative, too large, not a whole number, or zero is no count. The adapters say so (`Usage::unreadable`, and
@@ -140,9 +141,24 @@ the orchestrator does when it puts an old key back; a call that ends after the f
 served. Only `forget all` (the account erase) deletes the counters and the meter, and after it nothing of a running call is written back.
 (Before this rule a forget deleted the day's counter with the entry.)
 
-**An unstreamed call** to an own model is streamed upstream and its whole answer is assembled here from the last event of the stream, as
-the Chat Completions and Messages doors already do for the providers that only stream. The call stops with its caller, and what had
-arrived is counted. A platform model is called as before.
+**The counter's id.** The day's counter has a random id, written when it is created. A booking gives it back, and the call's later
+correction and its `served` name it; both scripts (Redis and the in-memory twin) do nothing when the counter has another id. A `forget` of
+one provider keeps the counter and its id; `forget all` deletes both. A call that began before a `forget all` therefore never corrects
+the counter that a later key started (book 5,000, forget all, add the key, book 900: the old call's -4,900 and its `served` change
+nothing).
+
+**An unstreamed call** to an own model is streamed upstream and its whole answer is assembled here from the last terminal event of the
+stream (`response.completed`, `response.incomplete` or `response.failed`), as the Chat Completions and Messages doors already do for
+the providers that only stream. The read stops at that event: a connection that breaks after it, or one the provider holds open, changes
+nothing for the caller. The answer is counted before it is returned, so the next call of the same run sees it. The call stops with its
+caller, and what had arrived is counted. A platform model is called as before.
+
+*Limits of an assembled call.* Deltas are counted as they come and are not stored; only the last terminal event is kept. One event may
+be up to 64 MiB (the final answer holds the whole text); a streamed call passes events of up to 8 MiB. There is no limit on the total.
+
+*A provider that refuses to stream.* When the first answer is a `400` whose error names `stream` as its `param`, the call is sent once
+more, unstreamed, on the same booking. This happens only before any answer has come, only for that error, and only for a caller who did
+not ask for a stream. Any other `400` stays `provider_rejected_request`.
 
 **`served`** (the month's meter) holds only tokens the provider counted. What is estimated goes to the day's counter alone. A call with
 no count that can be read writes no usage event.

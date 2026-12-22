@@ -196,6 +196,14 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
             .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
         return response;
     }
+    // A provider that does not stream: it refuses a streamed call with a 400 that names `stream`, and answers an unstreamed one.
+    if (model == "nostream" || model == "nostreamgate") && body["stream"] == json!(true) {
+        return (
+            StatusCode::BAD_REQUEST,
+            json!({"error": {"message": format!("Streaming is not supported: {echoed}"), "type": "invalid_request_error", "param": "stream", "code": null}}).to_string(),
+        )
+            .into_response();
+    }
     if model == "ejson200" {
         return (
             StatusCode::OK,
@@ -207,6 +215,10 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
             .into_response();
     }
     if !streaming {
+        if model == "nostreamgate" {
+            let mut gate = state.gate.clone();
+            let _ = gate.wait_for(|open| *open).await;
+        }
         return (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -262,6 +274,25 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
         "unknown" => Some("response.something_new.delta"),
         _ => None,
     };
+    // A finished item whose log probabilities are 40,000 bytes, and a data URL of 400,000 bytes, and then the stream breaks.
+    if model == "item-logprobs" {
+        let item = json!({"type": "message", "id": "m", "role": "assistant",
+            "content": [{"type": "output_text", "text": "hi", "logprobs": [{"token": "x".repeat(40_000)}]}]});
+        let done = event(
+            "response.output_item.done",
+            &json!({"type": "response.output_item.done", "item": item}),
+        );
+        return cut(vec![created.clone(), done]);
+    }
+    if model == "item-dataimage" {
+        let item = json!({"type": "message", "id": "m", "role": "assistant",
+            "content": [{"type": "output_text", "text": format!("data:image/png;base64,{}", "x".repeat(400_000))}]});
+        let done = event(
+            "response.output_item.done",
+            &json!({"type": "response.output_item.done", "item": item}),
+        );
+        return cut(vec![created.clone(), done]);
+    }
     // A finished item that carries 40,000 bytes of one kind of content, and then the stream breaks.
     if let Some(kind) = model.strip_prefix("item-") {
         let big = "x".repeat(40_000);
@@ -331,6 +362,42 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
         ));
         events.push(completed.clone());
         return sse(events);
+    }
+    // The whole answer comes, and then the connection breaks.
+    if model == "breakafter" {
+        return cut(vec![created.clone(), delta.clone(), completed.clone()]);
+    }
+    // A final answer of 9 MiB in one event.
+    if model == "huge" {
+        let mut big = done.clone();
+        big["output"][0]["content"][0]["text"] = json!("x".repeat(9 << 20));
+        let last = event(
+            "response.completed",
+            &json!({"type": "response.completed", "response": big}),
+        );
+        return sse(vec![created.clone(), last]);
+    }
+    // 70 MiB of deltas, and a small final answer.
+    if model == "manydeltas" {
+        let mut events = vec![created.clone()];
+        let piece = "x".repeat(1 << 20);
+        for _ in 0..70 {
+            events.push(event(
+                "response.output_text.delta",
+                &json!({"type": "response.output_text.delta", "delta": piece}),
+            ));
+        }
+        events.push(completed.clone());
+        return sse(events);
+    }
+    // The stream ends with an incomplete answer.
+    if model == "incomplete" {
+        let ended = event(
+            "response.incomplete",
+            &json!({"type": "response.incomplete", "response": {"id": "resp_1", "object": "response", "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"}, "output": [], "usage": {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}}}),
+        );
+        return sse(vec![created.clone(), delta.clone(), ended]);
     }
     if let Some(kind) = kind_of(model.as_str()) {
         let mut events = vec![created.clone()];
@@ -615,6 +682,8 @@ pub struct ToggleMeter {
     dir: Arc<MemoryDirectory>,
     /// When not 0, the cap of the key is lowered to this just before a booking is made: a cap changed after the call was admitted.
     pub lower_cap_on_reserve: std::sync::atomic::AtomicU64,
+    /// A slow store: every correction waits this many milliseconds before it is written.
+    pub adjust_delay_ms: std::sync::atomic::AtomicU64,
     /// When set, a booking waits here until another one has come: two calls that both passed the early check then book together.
     pub reserve_barrier: tokio::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>,
     pub day_down: std::sync::atomic::AtomicBool,
@@ -662,11 +731,16 @@ impl OwnMeter for ToggleMeter {
         provider: OwnProvider,
         day: &str,
         delta: i64,
+        cid: &str,
     ) -> Result<(), StoreError> {
         if self.write_down.load(Ordering::SeqCst) {
             return Err(StoreError);
         }
-        self.inner.adjust(person, provider, day, delta).await
+        let delay = self.adjust_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        self.inner.adjust(person, provider, day, delta, cid).await
     }
     async fn served(
         &self,
@@ -675,12 +749,13 @@ impl OwnMeter for ToggleMeter {
         name: &str,
         month: &str,
         tokens: u64,
+        cid: &str,
     ) -> Result<(), StoreError> {
         if self.write_down.load(Ordering::SeqCst) {
             return Err(StoreError);
         }
         self.inner
-            .served(person, provider, name, month, tokens)
+            .served(person, provider, name, month, tokens, cid)
             .await
     }
     async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError> {
@@ -776,6 +851,7 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
         inner: DirectoryMeter::new(dir.clone()),
         dir: dir.clone(),
         lower_cap_on_reserve: std::sync::atomic::AtomicU64::new(0),
+        adjust_delay_ms: std::sync::atomic::AtomicU64::new(0),
         reserve_barrier: tokio::sync::Mutex::new(None),
         day_down: std::sync::atomic::AtomicBool::new(false),
         write_down: std::sync::atomic::AtomicBool::new(false),
@@ -826,6 +902,14 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
                 "item-refusal",
                 "item-image",
                 "partialimages",
+                "breakafter",
+                "huge",
+                "manydeltas",
+                "incomplete",
+                "nostream",
+                "nostreamgate",
+                "item-logprobs",
+                "item-dataimage",
                 "objectdelta",
                 "argsdelta",
                 "refusal",

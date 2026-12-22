@@ -721,10 +721,10 @@ async fn a_booking_on_a_full_redis_is_refused_and_a_read_still_answers() {
     assert!(check(&dir, "a", p, &entry(1)).await);
     let eid = dir.get("a", p).await.unwrap().unwrap().eid;
     let meter = DirectoryMeter::new(Arc::new(dir));
-    assert_eq!(
+    assert!(matches!(
         meter.reserve("a", p, "20261222", 4, &eid).await.unwrap(),
-        adam_gateway::own_keys::directory::Reserve::Booked
-    );
+        adam_gateway::own_keys::directory::Reserve::Booked(_)
+    ));
     forwarder.fill_up(true);
     assert!(meter.reserve("a", p, "20261222", 4, &eid).await.is_err());
     assert_eq!(
