@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.15.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.15.0...adam-gateway-v6.15.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **gateway:** a chunk of internal events never reaches a front door or the wire ([#154](https://github.com/vaam-apps/adam-gateway/issues/154)) ([29b3fe1](https://github.com/vaam-apps/adam-gateway/commit/29b3fe17d6b8db5141791fbd61290317350f0644))
+
 ## [6.15.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.14.0...adam-gateway-v6.15.0) (2026-12-22)
 
 
