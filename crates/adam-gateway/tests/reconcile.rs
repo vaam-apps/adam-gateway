@@ -782,6 +782,7 @@ async fn the_batch_rebuilt_from_a_live_record_is_the_one_the_live_debit_sent() {
         );
         let occurred_at = at("2026-12-04T07:30:00.987654321Z");
         sink.record(UsageEvent {
+            billing: adam_gateway::catalogue::Billing::Priced,
             account_id: "acc-1".into(),
             model: "m1".into(),
             azp: None,

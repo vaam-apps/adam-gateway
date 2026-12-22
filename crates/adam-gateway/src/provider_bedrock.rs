@@ -401,6 +401,7 @@ impl ModelProvider for AnthropicBedrock {
                 status,
                 content_type: Some("application/json".to_owned()),
                 transport: UpstreamTransport::Sse,
+                retry_after: None,
                 body: UpstreamBody::Full(Bytes::from(body.to_string())),
             });
         }
@@ -415,6 +416,7 @@ impl ModelProvider for AnthropicBedrock {
                 status,
                 content_type: Some("text/event-stream".to_owned()),
                 transport: UpstreamTransport::Sse,
+                retry_after: None,
                 body: UpstreamBody::Stream(
                     translated_chunks(sse, model, body, MessagesDecoder::new()).boxed(),
                 ),
@@ -425,6 +427,7 @@ impl ModelProvider for AnthropicBedrock {
                 status,
                 content_type: Some("application/json".to_owned()),
                 transport: UpstreamTransport::Sse,
+                retry_after: None,
                 body: UpstreamBody::Full(Bytes::from(whole.to_string())),
             })
         }

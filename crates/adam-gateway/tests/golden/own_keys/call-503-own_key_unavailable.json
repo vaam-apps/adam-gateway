@@ -1,0 +1,26 @@
+{
+  "route": "call: own model, store or vault down",
+  "request": {
+    "method": "POST",
+    "path": "/openai/v1/responses",
+    "body": {
+      "model": "own.openai.ok",
+      "input": "hello there"
+    }
+  },
+  "note": "The vault is down and the cache is cold, or the directory, the cap or the counters cannot be read. Never a sign that the key is bad, never a 404, never a platform model.",
+  "response": {
+    "status": 503,
+    "headers": {
+      "retry-after": "5"
+    },
+    "body": {
+      "error": {
+        "message": "Your own model key could not be used right now. Retry shortly.",
+        "type": "service_unavailable",
+        "param": null,
+        "code": "own_key_unavailable"
+      }
+    }
+  }
+}

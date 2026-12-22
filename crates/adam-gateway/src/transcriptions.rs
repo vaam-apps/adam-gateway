@@ -310,6 +310,9 @@ async fn proxy(
         .model(Some(&caller), &request.model)
         .await
         .ok_or_else(|| GatewayError::ModelNotFound(request.model.clone()))?;
+    if entry.is_own() {
+        return Err(GatewayError::OwnModelUnsupported);
+    }
     let transcriber = (entry.extras.kind == ModelKind::Transcription)
         .then(|| gateway.transcribers.get(&entry.provider).cloned())
         .flatten()
@@ -361,6 +364,7 @@ async fn proxy(
     let billing_id = gateway.usage.debits().then(|| event_id.clone());
     let (duration_ms, _) = obs.timings();
     let event = UsageEvent {
+        billing: crate::catalogue::Billing::Priced,
         account_id: caller.account_id,
         model: entry.id.clone(),
         provider: entry.provider.clone(),

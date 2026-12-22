@@ -1,0 +1,24 @@
+{
+  "route": "call: own model, not the caller's",
+  "request": {
+    "method": "POST",
+    "path": "/openai/v1/responses",
+    "body": {
+      "model": "own.openai.nothing",
+      "input": "hello there"
+    }
+  },
+  "note": "Another person, an organisation's account, the edge's identity headers and an unknown name all get this body. Only the name the caller wrote differs.",
+  "response": {
+    "status": 404,
+    "headers": {},
+    "body": {
+      "error": {
+        "message": "The model `own.openai.nothing` does not exist or you do not have access to it.",
+        "type": "invalid_request_error",
+        "param": "model",
+        "code": "model_not_found"
+      }
+    }
+  }
+}

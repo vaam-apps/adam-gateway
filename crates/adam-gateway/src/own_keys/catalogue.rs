@@ -10,7 +10,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::service::{OwnKeys, Resolved};
-use crate::catalogue::{Catalogue, DisplayPrice, ModelEntry, ModelExtras, ModelKind, SharedModel};
+use crate::catalogue::{
+    Billing, Catalogue, DisplayPrice, ModelEntry, ModelExtras, ModelKind, SharedModel,
+};
 use crate::identity::Caller;
 
 /// What a model's `provider` reads for an own model: `own:<provider>`. A configured provider id never holds a colon the
@@ -36,6 +38,8 @@ fn entry_of(resolved: &Resolved) -> ModelEntry {
             kind: ModelKind::Text,
             ..ModelExtras::default()
         },
+        // The one place that says it: a person's own key pays the provider, and the platform charges nothing.
+        billing: Billing::NoCharge,
     }
 }
 

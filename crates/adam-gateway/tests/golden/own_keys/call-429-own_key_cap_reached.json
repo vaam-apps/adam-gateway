@@ -1,0 +1,28 @@
+{
+  "route": "call: own model, daily cap reached",
+  "request": {
+    "method": "POST",
+    "path": "/openai/v1/responses",
+    "body": {
+      "model": "own.openai.ok",
+      "input": "hello there"
+    }
+  },
+  "note": "The day's tokens on the key are at or over its cap. Refused before the key is read and before the provider is asked. The day resets at 00:00 UTC; retry-after is the seconds to it (the test's clock is 2026-12-22T10:00:00Z).",
+  "response": {
+    "status": 429,
+    "headers": {
+      "retry-after": "50400"
+    },
+    "body": {
+      "error": {
+        "message": "Your daily cap on your OpenAI key is reached. It resets at 00:00 UTC.",
+        "type": "rate_limit_error",
+        "param": null,
+        "code": "own_key_cap_reached",
+        "provider": "openai",
+        "resetsAt": "2026-12-23T00:00:00Z"
+      }
+    }
+  }
+}

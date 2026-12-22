@@ -74,6 +74,9 @@ async fn count(
         .model(Some(&caller), &asked)
         .await
         .ok_or(GatewayError::ModelNotFound(asked))?;
+    if entry.is_own() {
+        return Err(GatewayError::OwnModelUnsupported);
+    }
     let provider = gateway
         .providers
         .get(&entry.provider)

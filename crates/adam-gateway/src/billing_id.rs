@@ -351,6 +351,7 @@ mod tests {
                                 reasoning_tokens: None,
                             };
                             let event = UsageEvent {
+                                billing: crate::catalogue::Billing::Priced,
                                 account_id: "a".into(),
                                 model: "m".into(),
                                 azp: None,

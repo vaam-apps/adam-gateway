@@ -167,6 +167,7 @@ impl World {
 
 fn event(id: &str, account: &str) -> UsageEvent {
     UsageEvent {
+        billing: adam_gateway::catalogue::Billing::Priced,
         account_id: account.into(),
         model: "m-json".into(),
         azp: None,

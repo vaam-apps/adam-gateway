@@ -15,11 +15,13 @@
 //! | The check against the provider | [`checker`] |
 //! | The rules, in one value | [`service`] |
 //! | The internal API | [`internal`] |
+//! | A call on an own model: cap, key, adapter, count | [`call`] |
 //! | The person's models in the catalogue | [`catalogue`] |
 //!
-//! This is the half of the feature that knows keys. A call that spends a key is a later change.
+//! The call path is [`call`]: the same rules, applied to each call, with no fallback to a platform key or model.
 
 pub mod cache;
+pub mod call;
 pub mod catalogue;
 pub mod checker;
 pub mod config;

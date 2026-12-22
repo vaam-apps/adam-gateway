@@ -269,6 +269,7 @@ impl<A: ChatAdapter> ModelProvider for ChatUpstream<A> {
                 .get(axum::http::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
+            let retry_after = crate::provider::retry_after_seconds(response.headers());
             let bytes = response.bytes().await.map_err(classify)?;
             let (content_type, bytes) = match self.adapter.error_body(status, &bytes) {
                 Some(error) => (
@@ -281,6 +282,7 @@ impl<A: ChatAdapter> ModelProvider for ChatUpstream<A> {
                 status,
                 content_type,
                 transport: UpstreamTransport::Sse,
+                retry_after,
                 body: UpstreamBody::Full(bytes),
             });
         }
@@ -294,6 +296,7 @@ impl<A: ChatAdapter> ModelProvider for ChatUpstream<A> {
                 status,
                 content_type: Some("text/event-stream".to_owned()),
                 transport: UpstreamTransport::Sse,
+                retry_after: None,
                 body: UpstreamBody::Stream(translated_chunks(bytes, model, body, decoder).boxed()),
             })
         } else {
@@ -302,6 +305,7 @@ impl<A: ChatAdapter> ModelProvider for ChatUpstream<A> {
                 status,
                 content_type: Some("application/json".to_owned()),
                 transport: UpstreamTransport::Sse,
+                retry_after: None,
                 body: UpstreamBody::Full(Bytes::from(whole.to_string())),
             })
         }

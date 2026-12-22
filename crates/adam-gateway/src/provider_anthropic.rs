@@ -218,12 +218,14 @@ pub(crate) async fn answer(
     let status = response.status().as_u16();
     if !response.status().is_success() {
         // Anthropic's error body is its own shape; the front door speaks OpenAI's.
+        let retry_after = crate::provider::retry_after_seconds(response.headers());
         let bytes = response.bytes().await.map_err(classify)?;
         let body = error_to_openai(&bytes).map_or(bytes, |v| Bytes::from(v.to_string()));
         return Ok(UpstreamResponse {
             status,
             content_type: Some("application/json".to_owned()),
             transport: UpstreamTransport::Sse,
+            retry_after,
             body: UpstreamBody::Full(body),
         });
     }
@@ -236,6 +238,7 @@ pub(crate) async fn answer(
             status,
             content_type: Some("text/event-stream".to_owned()),
             transport: UpstreamTransport::Sse,
+            retry_after: None,
             body: UpstreamBody::Stream(
                 translated_chunks(bytes, model, body, MessagesDecoder::new()).boxed(),
             ),
@@ -246,6 +249,7 @@ pub(crate) async fn answer(
             status,
             content_type: Some("application/json".to_owned()),
             transport: UpstreamTransport::Sse,
+            retry_after: None,
             body: UpstreamBody::Full(Bytes::from(whole.to_string())),
         })
     }

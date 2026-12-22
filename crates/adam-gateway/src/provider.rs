@@ -165,8 +165,25 @@ pub struct UpstreamResponse {
     pub content_type: Option<String>,
     /// The transport that answered.
     pub transport: UpstreamTransport,
+    /// The provider's `Retry-After`, in whole seconds, when it sent a number. Only the adapters that serve a person's own key
+    /// read it: it is the one header of a provider's answer that passes on (`429 provider_limited`).
+    pub retry_after: Option<u64>,
     /// The body.
     pub body: UpstreamBody,
+}
+
+/// The seconds of a `Retry-After` header that holds a whole number of them, at most a day. Anything else is `None`: a date, or
+/// words, are the provider's, and are not passed on.
+#[must_use]
+pub fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|seconds| seconds.min(86_400))
 }
 
 /// A body is whole, or a stream that is forwarded as it arrives.
@@ -441,6 +458,7 @@ impl ModelProvider for OpenAiCompatible {
         }
         let response = call.body(request.body).send().await.map_err(classify)?;
         let status = response.status().as_u16();
+        let retry_after = retry_after_seconds(response.headers());
         let content_type = response
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
@@ -461,6 +479,7 @@ impl ModelProvider for OpenAiCompatible {
             status,
             content_type,
             transport: UpstreamTransport::Sse,
+            retry_after,
             body,
         })
     }

@@ -256,6 +256,9 @@ async fn proxy(
         .model(Some(&caller), &request.model)
         .await
         .ok_or_else(|| GatewayError::ModelNotFound(request.model.clone()))?;
+    if entry.is_own() {
+        return Err(GatewayError::OwnModelUnsupported);
+    }
     let synthesizer = (entry.extras.kind == ModelKind::Speech)
         .then(|| gateway.synthesizers.get(&entry.provider).cloned())
         .flatten()
@@ -326,6 +329,7 @@ async fn proxy(
     let event_id = crate::billing_id::new_billing_id();
     let billing_id = gateway.usage.debits().then(|| event_id.clone());
     let event = UsageEvent {
+        billing: crate::catalogue::Billing::Priced,
         account_id: caller.account_id,
         model: entry.id.clone(),
         provider: entry.provider.clone(),
@@ -385,6 +389,7 @@ async fn proxy(
             }
         }
         let event = UsageEvent {
+            billing: crate::catalogue::Billing::Priced,
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             audio_bytes: Some(total as u64),
             ..event

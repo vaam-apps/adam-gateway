@@ -715,6 +715,7 @@ impl Session {
     fn usage_event(&self, audio_ms: u64, billed: u64) -> UsageEvent {
         let duration_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         UsageEvent {
+            billing: crate::catalogue::Billing::Priced,
             account_id: self.caller.account_id.clone(),
             model: self.entry.id.clone(),
             provider: self.entry.provider.clone(),

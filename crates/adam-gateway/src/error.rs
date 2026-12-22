@@ -52,6 +52,35 @@ pub enum GatewayError {
     /// never made on a guess: an unreadable cap is not "no cap", and an unreadable entry is not "no key".
     #[error("own key unavailable")]
     OwnKeyUnavailable,
+    /// The provider said 401 to a person's own key. The key is marked refused; no call is made until a new key passes its
+    /// check. Never a fallback to a platform key or model.
+    #[error("own key refused")]
+    OwnKeyRefused,
+    /// The provider said 429 to a person's own key. Its `Retry-After`, in whole seconds, passes through.
+    #[error("own provider limited")]
+    OwnProviderLimited {
+        /// Seconds, when the provider gave a number.
+        retry_after: Option<u64>,
+    },
+    /// The provider failed, timed out or answered what the gateway does not pass on, for a person's own key. Its words never
+    /// leave the gateway.
+    #[error("own provider unavailable")]
+    OwnProviderUnavailable,
+    /// The daily token cap of a person's own key is reached. Refused before the provider is asked.
+    #[error("own key cap reached")]
+    OwnKeyCapReached {
+        /// The provider id (`openai`).
+        provider: &'static str,
+        /// The provider's name as a person reads it (`OpenAI`).
+        name: &'static str,
+        /// The next 00:00:00 UTC, RFC 3339.
+        resets_at: String,
+        /// Seconds until then.
+        retry_after: u64,
+    },
+    /// This door does not serve a person's own models.
+    #[error("own models are not served on this endpoint")]
+    OwnModelUnsupported,
     /// The person already has `budget.maxInFlight` metered calls in flight (ADR-AG-0004).
     #[error("too many calls in flight")]
     TooManyInFlight {
@@ -288,6 +317,42 @@ impl GatewayError {
                 None,
                 "Your own model key could not be used right now. Retry shortly.".to_owned(),
             ),
+            Self::OwnKeyRefused => (
+                StatusCode::FORBIDDEN,
+                "permission_error",
+                "own_key_refused",
+                None,
+                "The provider did not accept your key. Add your key again.".to_owned(),
+            ),
+            Self::OwnProviderLimited { .. } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "provider_limited",
+                None,
+                "The provider says your key is over its limit. Retry later.".to_owned(),
+            ),
+            Self::OwnProviderUnavailable => (
+                StatusCode::BAD_GATEWAY,
+                "upstream_error",
+                "provider_unavailable",
+                None,
+                "The model provider could not be reached.".to_owned(),
+            ),
+            Self::OwnKeyCapReached { name, .. } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "own_key_cap_reached",
+                None,
+                format!("Your daily cap on your {name} key is reached. It resets at 00:00 UTC."),
+            ),
+            Self::OwnModelUnsupported => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "own_model_unsupported",
+                Some("model"),
+                "Your own models are served on the Responses, Chat Completions and Messages endpoints only."
+                    .to_owned(),
+            ),
             Self::Upstream(ProviderError::Timeout) => (
                 StatusCode::GATEWAY_TIMEOUT,
                 "upstream_error",
@@ -439,6 +504,12 @@ impl GatewayError {
             // A slot is free when a call ends, which nobody can foretell: a second is a polite first wait.
             Self::TooManyInFlight { .. } => Some(HeaderValue::from_static("1")),
             Self::OwnKeyUnavailable => Some(HeaderValue::from_static("5")),
+            Self::OwnKeyCapReached { retry_after, .. } => {
+                HeaderValue::try_from(retry_after.to_string()).ok()
+            }
+            Self::OwnProviderLimited {
+                retry_after: Some(seconds),
+            } => HeaderValue::try_from(seconds.to_string()).ok(),
             Self::ModelBusy { retry_after, .. } => {
                 HeaderValue::try_from(retry_after.to_string()).ok()
             }
@@ -576,8 +647,14 @@ impl GatewayError {
         let (status, _, code, _, message) = self.parts();
         let retry_after = self.retry_after();
         let refusal = self.refusal();
-        let mut response =
-            (status, Json(anthropic_body(status, &message, Some(code)))).into_response();
+        let mut body = anthropic_body(status, &message, Some(code));
+        if let (Some(extra), Some(details)) = (
+            self.extra_fields(),
+            body["error"]["details"].as_object_mut(),
+        ) {
+            details.extend(extra);
+        }
+        let mut response = (status, Json(body)).into_response();
         if let Some(value) = retry_after {
             response.headers_mut().insert(header::RETRY_AFTER, value);
         }
@@ -642,7 +719,30 @@ impl GatewayError {
     #[must_use]
     pub fn openai_body(&self) -> serde_json::Value {
         let (_, kind, code, param, message) = self.parts();
-        json!({"error": {"message": message, "type": kind, "param": param, "code": code}})
+        let mut body =
+            json!({"error": {"message": message, "type": kind, "param": param, "code": code}});
+        if let (Some(extra), Some(error)) = (self.extra_fields(), body["error"].as_object_mut()) {
+            error.extend(extra);
+        }
+        body
+    }
+
+    /// The fields beyond the four that a refusal's `error` object holds: the cap of a person's own key names its provider and
+    /// the time it resets (the golden files `call-429-own_key_cap_reached` state it).
+    fn extra_fields(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        match self {
+            Self::OwnKeyCapReached {
+                provider,
+                resets_at,
+                ..
+            } => {
+                let mut extra = serde_json::Map::new();
+                extra.insert("provider".to_owned(), json!(provider));
+                extra.insert("resetsAt".to_owned(), json!(resets_at));
+                Some(extra)
+            }
+            _ => None,
+        }
     }
 }
 

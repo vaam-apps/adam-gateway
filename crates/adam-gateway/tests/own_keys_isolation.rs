@@ -62,8 +62,22 @@ async fn rig() -> Rig {
     dir.put("alice", OwnProvider::Openai, &entry(KeyState::Ready))
         .await
         .unwrap();
+    // Own models are called on the signed path only: the stand-in reads the edge's headers as a signed call of that person.
+    let calls = Arc::new(
+        adam_gateway::own_keys::call::OwnCalls::for_stub_servers_only(
+            keys.clone(),
+            Arc::new(adam_gateway::own_keys::call::MemoryMeter::new(dir.clone())),
+            OwnProvider::ALL
+                .into_iter()
+                .map(|p| (p, stub.base.clone()))
+                .collect(),
+            Duration::from_secs(2),
+        ),
+    );
     let harness = start(Options {
         own_keys: Some(keys),
+        own_calls: Some(calls),
+        signed_stand_in: true,
         ..Options::default()
     })
     .await;

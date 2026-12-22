@@ -91,6 +91,8 @@ pub struct Gateway {
     pub files: Option<Arc<crate::input_files::Files>>,
     /// A person's own model keys (`ownKeys`), when the deployment turns them on. Off by default.
     pub own_keys: Option<Arc<crate::own_keys::OwnKeys>>,
+    /// The calls on a person's own models: the cap, the key, the adapter that carries it, the count. Set with `own_keys`.
+    pub own_calls: Option<Arc<crate::own_keys::call::OwnCalls>>,
 }
 
 /// Where each provider-compatible surface is served, under the service's base path. Every surface
@@ -437,6 +439,8 @@ pub(crate) struct Admitted {
     /// The call's slot of the in-flight cap (ADR-AG-0004): it goes to the call's [`Recorder`], and dropping the call
     /// anywhere before gives it back.
     slot: crate::in_flight::Slots,
+    /// What a call on a person's own model does when it ends.
+    own: Option<crate::own_keys::call::OwnCall>,
 }
 
 /// The steps every front door shares (ADR-0058): caller, model, effort, provider, balance, the provider call, and
@@ -472,6 +476,8 @@ pub(crate) async fn admit(
     build: impl FnOnce() -> Result<Built, GatewayError>,
 ) -> Result<Admitted, GatewayError> {
     let wire = Wire::Responses;
+    // A person's own model is called on the signed path only: the identity headers of a public route never unlock a key.
+    let on_signed_path = signed.is_some();
     let caller = caller_of(gateway, headers, signed).await?;
 
     let Built {
@@ -496,8 +502,23 @@ pub(crate) async fn admit(
         .map(str::to_owned);
     // The stored response the create continues, when it was read to route the call.
     let mut previous = None;
+    // The rate limit and the calls in flight come before any work of the directory or the vault, and for every name that
+    // looks like a person's own, so what they count says nothing about whose key it is. They count under one word, not under
+    // the name a caller wrote.
+    let mut slot = crate::in_flight::Slots::default();
+    let mut limited_early = false;
+    if asked.starts_with("own.") && on_signed_path && gateway.own_calls.is_some() {
+        if let Some(limits) = &gateway.limits {
+            limits.admit(&caller, "own").await?;
+        }
+        if let Some(cap) = &gateway.in_flight {
+            slot.push(cap.admit(&caller).await?);
+        }
+        limited_early = true;
+    }
     // A call to a person's own model, with the store of the keys down, is never made on a guess: not "no key", not "no cap".
     if asked.starts_with("own.")
+        && on_signed_path
         && let Some(keys) = &gateway.own_keys
         && let Some(person) = caller
             .person_id
@@ -536,6 +557,11 @@ pub(crate) async fn admit(
             entry
         }
     };
+    // A person's own model exists on the signed path, with the calls switched on, and nowhere else: anything else is the
+    // answer an unknown name gets.
+    if entry.is_own() && !(on_signed_path && gateway.own_calls.is_some()) {
+        return Err(GatewayError::ModelNotFound(entry.id.clone()));
+    }
     // A speech model is served by the speech door only.
     if entry.extras.kind != crate::catalogue::ModelKind::Text {
         return Err(GatewayError::UnsupportedWire);
@@ -565,12 +591,30 @@ pub(crate) async fn admit(
         });
     }
 
-    let provider = gateway
-        .providers
-        .get(&entry.provider)
-        .filter(|provider| provider.speaks(wire))
-        .cloned()
-        .ok_or(GatewayError::UnsupportedWire)?;
+    // A person's own model: the cap, the key and an adapter for this call, built from the person's entry. No provider of the
+    // file is looked up, so no error of this branch can end at a platform key or a platform model.
+    let mut own = None;
+    let provider = if entry.is_own() {
+        let (Some(calls), Some(person)) = (
+            gateway.own_calls.as_ref(),
+            caller
+                .person_id
+                .as_deref()
+                .filter(|p| *p == caller.account_id),
+        ) else {
+            return Err(GatewayError::ModelNotFound(entry.id.clone()));
+        };
+        let admission = calls.admit(person, &entry, &request).await?;
+        own = Some(admission.call);
+        admission.provider
+    } else {
+        gateway
+            .providers
+            .get(&entry.provider)
+            .filter(|provider| provider.speaks(wire))
+            .cloned()
+            .ok_or(GatewayError::UnsupportedWire)?
+    };
 
     // A model whose entry carries a table of budgets (draft ADR `docs/adr/proposed-effort-budgets.md`) takes a token budget
     // where others take a level: the caller keeps sending `reasoning.effort`, and the gateway adds the budget the table
@@ -649,22 +693,27 @@ pub(crate) async fn admit(
         }
     }
 
-    // Before the balance and the provider: a limited call costs neither.
-    if let Some(limits) = &gateway.limits {
-        limits.admit(&caller, &entry.id).await?;
-    }
-    // ADR-AG-0004: after the rate limit and before the balance, so a call over the cap costs neither. A refusal of the
-    // balance drops the slot, which gives it back.
-    let mut slot = crate::in_flight::Slots::default();
-    if let Some(cap) = &gateway.in_flight {
-        slot.push(cap.admit(&caller).await?);
+    // Before the balance and the provider: a limited call costs neither. An own model was limited before its directory was read.
+    if !limited_early {
+        if let Some(limits) = &gateway.limits {
+            limits.admit(&caller, &entry.id).await?;
+        }
+        // ADR-AG-0004: after the rate limit and before the balance, so a call over the cap costs neither. A refusal of the
+        // balance drops the slot, which gives it back.
+        if let Some(cap) = &gateway.in_flight {
+            slot.push(cap.admit(&caller).await?);
+        }
     }
     // The provider's own cap: its slots are full, so the model is busy. A 429 `model_busy` before the balance and the
     // provider, so it costs neither; the person's slot just taken goes back with the refusal.
     if let Some(cap) = gateway.provider_caps.get(&entry.provider) {
         slot.push(cap.admit(&entry.id).await?);
     }
-    gateway.budget.admit(&caller).await?;
+    // The platform charges nothing for a person's own model, so the balance is not asked: a person with no credit still has
+    // their own key.
+    if entry.billing == crate::catalogue::Billing::Priced {
+        gateway.budget.admit(&caller).await?;
+    }
 
     Ok(Admitted {
         caller,
@@ -673,6 +722,7 @@ pub(crate) async fn admit(
         provider,
         keep,
         slot,
+        own,
     })
 }
 
@@ -731,6 +781,11 @@ impl Admitted {
         &mut self.request
     }
 
+    /// Whether the call is on a person's own model.
+    pub(crate) fn is_own(&self) -> bool {
+        self.own.is_some()
+    }
+
     /// What the response store keeps of the answer; the caller of this takes over writing it.
     pub(crate) fn take_keep(&mut self) -> Option<crate::responses::Keep> {
         self.keep.take()
@@ -756,6 +811,7 @@ pub(crate) async fn dispatch(
         provider,
         keep,
         slot,
+        own,
     } = admitted;
     let object = request.as_object_mut().ok_or(GatewayError::InvalidRequest(
         "the body is not a JSON object",
@@ -791,8 +847,12 @@ pub(crate) async fn dispatch(
         },
         &request,
     ));
+    // A person's own provider is a third party: it gets the call and the key, and no header of the caller and no trace id.
+    if own.is_some() {
+        forwarded.clear();
+    }
 
-    let upstream = provider
+    let sent = provider
         .send(
             wire,
             UpstreamRequest {
@@ -801,8 +861,31 @@ pub(crate) async fn dispatch(
                 endpoint,
             },
         )
-        .await?;
+        .await;
     drop(files_held);
+    let upstream = match (sent, own.as_ref()) {
+        (Ok(upstream), _) => upstream,
+        (Err(error), None) => return Err(error.into()),
+        // The provider's words never leave: one class of the contract, or the adapter's own fixed refusal.
+        (Err(error @ ProviderError::Unsupported(_)), Some(_)) => return Err(error.into()),
+        (Err(_), Some(_)) => return Err(GatewayError::OwnProviderUnavailable),
+    };
+    // The answer of a person's own provider that is not a success is one class of the contract. Its status and its body never
+    // reach the caller, the log or a span: no fallback follows, whatever it said.
+    if let Some(own) = &own
+        && !(200..300).contains(&upstream.status)
+    {
+        return Err(match upstream.status {
+            401 => {
+                own.refused().await;
+                GatewayError::OwnKeyRefused
+            }
+            429 => GatewayError::OwnProviderLimited {
+                retry_after: upstream.retry_after,
+            },
+            _ => GatewayError::OwnProviderUnavailable,
+        });
+    }
     obs.transport(upstream.transport);
     if upstream.transport != provider.target().transport {
         gateway.telemetry.upstream_fallback();
@@ -812,7 +895,8 @@ pub(crate) async fn dispatch(
     // The provider's own refusal: logged at three levels (WARN with the identifiers of its error and no text, DEBUG with its
     // reason, TRACE with its body), and a body that is too long, or a model's unusable tool call, is not passed on as it came
     // (upstream_failure.rs).
-    if let UpstreamBody::Full(body) = &upstream.body
+    if own.is_none()
+        && let UpstreamBody::Full(body) = &upstream.body
         && let Some(verdict) = crate::upstream_failure::judge(upstream.status, body)
     {
         crate::upstream_failure::log(provider.id(), upstream.status, &verdict, body);
@@ -823,7 +907,7 @@ pub(crate) async fn dispatch(
         }
     }
     let status = StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::BAD_GATEWAY);
-    let recorder = Recorder {
+    let mut recorder = Recorder {
         gateway: Arc::clone(gateway),
         entry: Arc::clone(&entry),
         caller,
@@ -832,11 +916,14 @@ pub(crate) async fn dispatch(
         status: upstream.status,
         obs: std::mem::take(obs),
         slot,
+        own,
     };
     // The id the debit goes under is told to the caller, but only of a call that can be metered and debited (the owner's
-    // decision of 2026-12-06): a 2xx answer, on a gateway whose usage sink debits.
-    let billing =
-        (status.is_success() && gateway.usage.debits()).then(|| recorder.event_id.clone());
+    // decision of 2026-12-06): a 2xx answer, on a gateway whose usage sink debits. A call that costs nothing has no debit.
+    let billing = (status.is_success()
+        && gateway.usage.debits()
+        && entry.billing == crate::catalogue::Billing::Priced)
+        .then(|| recorder.event_id.clone());
     let answer = match upstream.body {
         UpstreamBody::Full(body) => {
             let meta = ResponseMeta::from_body(&body);
@@ -846,6 +933,8 @@ pub(crate) async fn dispatch(
                 Some(id) => crate::billing_id::stamp_body(body, id),
                 None => body,
             };
+            // An unstreamed answer is counted before it is returned, so the next call of the same run sees it.
+            recorder.settle_own(&meta).await;
             recorder.finish(meta, None);
             if let Some(keep) = keep
                 && status.is_success()
@@ -901,6 +990,12 @@ async fn proxy(
         Ok(request.into())
     })
     .await?;
+    // A background response runs after the request has ended, where nobody is left to be told a cap or a refused key.
+    if admitted.is_own() {
+        if background {
+            return Err(GatewayError::OwnModelUnsupported);
+        }
+    }
     if let Some(permit) = permit {
         let response = crate::background::start(gateway, headers, admitted, permit, obs).await?;
         return Ok(response);
@@ -1088,9 +1183,21 @@ struct Recorder {
     /// The call's slot of the in-flight cap (ADR-AG-0004), given back once the debit is queued, or when the call ends
     /// without one.
     slot: crate::in_flight::Slots,
+    /// What a call on a person's own model does when it ends.
+    own: Option<crate::own_keys::call::OwnCall>,
 }
 
 impl Recorder {
+    /// Count a call on a person's own model now, and take it out of the recorder so nothing counts it twice. The provider's
+    /// reported total, else the estimate; a call that did not succeed counts nothing.
+    async fn settle_own(&mut self, meta: &ResponseMeta) {
+        if let Some(own) = self.own.take()
+            && (200..300).contains(&self.status)
+        {
+            own.settle(meta.usage.map(|u| u.total_tokens)).await;
+        }
+    }
+
     /// End the call. A 2xx answer with a usage count: hand the facts to the sink from a task of its
     /// own, so a slow sink never delays the caller. The gateway prices nothing. A 2xx answer without a
     /// count: nothing can be priced, and that is a metric and a warning, never a silent zero. A
@@ -1106,7 +1213,18 @@ impl Recorder {
             status,
             obs,
             slot,
+            own,
         } = self;
+        // A call on a person's own model that ends here without having been counted (a stream, which ends in a drop): counted
+        // from a task of its own, from what the provider reported, else the estimate.
+        if let Some(own) = own
+            && (200..300).contains(&status)
+        {
+            let reported = meta.usage.map(|u| u.total_tokens);
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(own.settle(reported));
+            }
+        }
         let trace = obs.trace_ids();
         if (200..300).contains(&status) {
             match meta.usage {
@@ -1118,6 +1236,7 @@ impl Recorder {
                 Some(usage) => {
                     let (duration_ms, first_token_ms) = obs.timings();
                     let event = UsageEvent {
+                        billing: entry.billing,
                         account_id: caller.account_id,
                         model: entry.id.clone(),
                         provider: entry.provider.clone(),
@@ -1297,7 +1416,8 @@ impl Drop for Tapped {
                 .or_else(|| (!self.done).then(|| "cancelled".to_owned()));
             // The caller left before the answer ended: the provider bills what it generated, so the counts
             // it gave so far are metered. A provider that cut or failed the call (`error` set) is not.
-            let meta = if caller_left {
+            let meta = if caller_left || recorder.own.is_some() {
+                // A call on a person's own key is counted by what the provider reported, partial or whole, whoever ended it.
                 self.tap.finish_caller_left()
             } else {
                 self.tap.finish()
