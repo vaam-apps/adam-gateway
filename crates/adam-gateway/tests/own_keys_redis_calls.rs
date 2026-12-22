@@ -34,6 +34,14 @@ macro_rules! ev {
     }};
 }
 
+/// The id of the counter a booking is on.
+fn cid_of(booked: Reserve) -> String {
+    match booked {
+        Reserve::Booked(cid) => cid,
+        other => panic!("not booked: {other:?}"),
+    }
+}
+
 /// Store an entry the way a passed check does, and give back the id the directory wrote.
 async fn put(dir: &RedisDirectory, person: &str, entry: &DirEntry) -> String {
     for _ in 0..50 {
@@ -114,17 +122,21 @@ async fn a_booking_and_the_cap_are_one_step_and_the_correction_never_goes_below_
         }));
     }
     let mut booked = 0;
+    let mut cids = std::collections::BTreeSet::new();
     for task in tasks {
-        if task.await.unwrap() == Reserve::Booked {
+        if let Reserve::Booked(cid) = task.await.unwrap() {
             booked += 1;
+            cids.insert(cid);
         }
     }
     assert_eq!(booked, 10);
+    assert_eq!(cids.len(), 1, "one counter, one id: {cids:?}");
+    let cid = cids.into_iter().next().unwrap();
     assert_eq!(ev!(meter.day_tokens("a", OwnProvider::Openai, DAY)), 10);
     // A correction down, past zero, stops at zero; one up goes up.
-    ev!(meter.adjust("a", OwnProvider::Openai, DAY, -25, &eid));
+    ev!(meter.adjust("a", OwnProvider::Openai, DAY, -25, &cid));
     assert_eq!(ev!(meter.day_tokens("a", OwnProvider::Openai, DAY)), 0);
-    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 7, &eid));
+    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 7, &cid));
     assert_eq!(ev!(dir.day_tokens("a", OwnProvider::Openai, DAY)), 7);
     // The month's meter takes only what the provider counted, and last use moves forward only.
     ev!(meter.served(
@@ -133,7 +145,7 @@ async fn a_booking_and_the_cap_are_one_step_and_the_correction_never_goes_below_
         "own.openai.gpt-4.1",
         "2026-12",
         9,
-        &eid
+        &cid
     ));
     ev!(meter.touch("a", OwnProvider::Openai, 100));
     ev!(meter.touch("a", OwnProvider::Openai, 50));
@@ -163,10 +175,10 @@ async fn a_cap_lowered_after_the_caller_read_it_holds_at_the_booking() {
         Reserve::CapReached
     );
     ev!(dir.set_cap("a", OwnProvider::Openai, None));
-    assert_eq!(
+    assert!(matches!(
         ev!(meter.reserve("a", OwnProvider::Openai, DAY, 1, &eid)),
-        Reserve::Booked
-    );
+        Reserve::Booked(_)
+    ));
 }
 
 #[tokio::test]
@@ -180,21 +192,21 @@ async fn a_write_after_a_forget_brings_nothing_back() {
         ev!(meter.reserve("a", OwnProvider::Openai, DAY, 5, &eid)),
         Reserve::NoKey
     );
-    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 5, &eid));
+    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 5, "never-made"));
     ev!(meter.served(
         "a",
         OwnProvider::Openai,
         "own.openai.gpt-4.1",
         "2026-12",
         5,
-        &eid
+        "never-made"
     ));
     ev!(meter.touch("a", OwnProvider::Openai, 100));
     assert_eq!(ev!(dir.day_tokens("a", OwnProvider::Openai, DAY)), 0);
     assert!(ev!(dir.served("a", "2026-12")).is_empty());
     assert!(ev!(dir.get("a", OwnProvider::Openai)).is_none());
     // And after forget all, the month's meter is not made again.
-    let eid = put(&dir, "a", &entry(1, None)).await;
+    let _eid = put(&dir, "a", &entry(1, None)).await;
     ev!(dir.remove_person("a"));
     ev!(meter.served(
         "a",
@@ -202,20 +214,20 @@ async fn a_write_after_a_forget_brings_nothing_back() {
         "own.openai.gpt-4.1",
         "2026-12",
         5,
-        &eid
+        "never-made"
     ));
     assert!(ev!(dir.served("a", "2026-12")).is_empty());
 }
 
-/// A key forgotten and stored again at the very same version is another entry: what the first one's call writes does not touch it,
-/// and its late refusal does not refuse it.
+/// A key forgotten and stored again at the very same version is another entry: the old call's late refusal does not refuse it. The
+/// day's counter and the month's meter carry on across the forget, so the old call still counts.
 #[tokio::test]
 async fn a_key_stored_again_at_the_same_version_is_not_touched_by_the_old_ones_call() {
     let Some((dir, meter)) = connect().await else {
         return;
     };
     let old = put(&dir, "a", &entry(1, None)).await;
-    ev!(meter.reserve("a", OwnProvider::Openai, DAY, 3, &old));
+    let cid = cid_of(ev!(meter.reserve("a", OwnProvider::Openai, DAY, 3, &old)));
     ev!(dir.remove("a", OwnProvider::Openai));
     let new = put(&dir, "a", &entry(1, None)).await;
     assert_ne!(old, new);
@@ -232,18 +244,19 @@ async fn a_key_stored_again_at_the_same_version_is_not_touched_by_the_old_ones_c
         ev!(meter.reserve("a", OwnProvider::Openai, DAY, 1, &old)),
         Reserve::Replaced
     );
-    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 147, &old));
+    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 147, &cid));
     ev!(meter.served(
         "a",
         OwnProvider::Openai,
         "own.openai.gpt-4.1",
         "2026-12",
         150,
-        &old
+        &cid
     ));
     assert!(!ev!(meter.refuse("a", OwnProvider::Openai, &old, 1)));
-    assert_eq!(ev!(dir.day_tokens("a", OwnProvider::Openai, DAY)), 3000);
-    assert_eq!(ev!(dir.served("a", "2026-12"))["own.openai.gpt-4.1"], 3000);
+    // The day's counter and the month's meter are the provider's, not the entry's: a forget keeps them, and the old call still counts.
+    assert_eq!(ev!(dir.day_tokens("a", OwnProvider::Openai, DAY)), 3150);
+    assert_eq!(ev!(dir.served("a", "2026-12"))["own.openai.gpt-4.1"], 3150);
     assert_eq!(
         ev!(dir.get("a", OwnProvider::Openai)).unwrap().state,
         KeyState::Ready
@@ -287,16 +300,16 @@ async fn a_call_that_began_on_the_old_key_still_counts_after_a_replacement() {
         return;
     };
     let eid = put(&dir, "a", &entry(1, None)).await;
-    ev!(meter.reserve("a", OwnProvider::Openai, DAY, 3, &eid));
+    let cid = cid_of(ev!(meter.reserve("a", OwnProvider::Openai, DAY, 3, &eid)));
     put(&dir, "a", &entry(2, None)).await;
-    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 147, &eid));
+    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 147, &cid));
     ev!(meter.served(
         "a",
         OwnProvider::Openai,
         "own.openai.gpt-4.1",
         "2026-12",
         150,
-        &eid
+        &cid
     ));
     assert_eq!(ev!(dir.day_tokens("a", OwnProvider::Openai, DAY)), 150);
     assert_eq!(ev!(dir.served("a", "2026-12"))["own.openai.gpt-4.1"], 150);
@@ -310,12 +323,86 @@ async fn a_forget_leaves_nothing_of_the_call_path() {
     };
     let provider = OwnProvider::Openai;
     let eid = put(&dir, "a", &entry(1, Some(100))).await;
-    ev!(meter.reserve("a", provider, DAY, 7, &eid));
-    ev!(meter.adjust("a", provider, DAY, -2, &eid));
-    ev!(meter.served("a", provider, "own.openai.gpt-4.1", "2026-12", 5, &eid));
+    let cid = cid_of(ev!(meter.reserve("a", provider, DAY, 7, &eid)));
+    ev!(meter.adjust("a", provider, DAY, -2, &cid));
+    ev!(meter.served("a", provider, "own.openai.gpt-4.1", "2026-12", 5, &cid));
     ev!(meter.touch("a", provider, 100));
     ev!(dir.remove_person("a"));
     assert!(ev!(dir.get("a", OwnProvider::Openai)).is_none());
     assert_eq!(ev!(dir.day_tokens("a", OwnProvider::Openai, DAY)), 0);
     assert!(ev!(dir.served("a", "2026-12")).is_empty());
+}
+
+/// A forget of one provider keeps the day's counter and the month's meter: a call that ends after it still corrects its booking and
+/// still counts as served. Only forget-all deletes them, and after it nothing of a running call is written back.
+#[tokio::test]
+async fn a_forget_of_one_provider_keeps_the_counters_and_forget_all_deletes_them() {
+    let Some((dir, meter)) = connect().await else {
+        return;
+    };
+    let p = OwnProvider::Openai;
+    let eid = put(&dir, "a", &entry(1, Some(500))).await;
+    let cid = cid_of(ev!(meter.reserve("a", p, DAY, 100, &eid)));
+    ev!(dir.remove("a", p));
+    assert_eq!(
+        ev!(dir.day_tokens("a", p, DAY)),
+        100,
+        "the forget kept the counter"
+    );
+    // The call that ends after the forget.
+    ev!(meter.adjust("a", p, DAY, 50, &cid));
+    ev!(meter.served("a", p, "own.openai.gpt-4.1", "2026-12", 150, &cid));
+    assert_eq!(ev!(dir.day_tokens("a", p, DAY)), 150);
+    assert_eq!(ev!(dir.served("a", "2026-12"))["own.openai.gpt-4.1"], 150);
+    // The same key checked again, with the same cap, finds the counter where it was.
+    let again = put(&dir, "a", &entry(1, Some(500))).await;
+    assert_ne!(eid, again);
+    assert_eq!(ev!(dir.day_tokens("a", p, DAY)), 150);
+    // Forget all deletes the counters and the meter, and a late call brings none back.
+    ev!(dir.remove_person("a"));
+    assert_eq!(ev!(dir.day_tokens("a", p, DAY)), 0);
+    assert!(ev!(dir.served("a", "2026-12")).is_empty());
+    ev!(meter.adjust("a", p, DAY, 50, &cid));
+    ev!(meter.served("a", p, "own.openai.gpt-4.1", "2026-12", 150, &cid));
+    assert_eq!(ev!(dir.day_tokens("a", p, DAY)), 0);
+    assert!(ev!(dir.served("a", "2026-12")).is_empty());
+}
+
+/// A correction names the counter its booking was on. Book 5,000, forget all, add the key again, book 900: the old call's correction
+/// (-4,900) and its `served` find another counter and change nothing.
+#[tokio::test]
+async fn a_correction_of_an_erased_counter_does_not_touch_the_counter_that_came_after() {
+    let Some((dir, meter)) = connect().await else {
+        return;
+    };
+    let p = OwnProvider::Openai;
+    let old = put(&dir, "a", &entry(1, None)).await;
+    let old_cid = cid_of(ev!(meter.reserve("a", p, DAY, 5000, &old)));
+    ev!(dir.remove_person("a"));
+    let new = put(&dir, "a", &entry(1, None)).await;
+    let new_cid = cid_of(ev!(meter.reserve("a", p, DAY, 900, &new)));
+    assert_ne!(old_cid, new_cid, "forget-all ends the counter's id");
+    ev!(meter.adjust("a", p, DAY, -4900, &old_cid));
+    ev!(meter.served("a", p, "own.openai.gpt-4.1", "2026-12", 100, &old_cid));
+    assert_eq!(ev!(dir.day_tokens("a", p, DAY)), 900);
+    assert!(ev!(dir.served("a", "2026-12")).is_empty());
+    // The new call's own correction works.
+    ev!(meter.adjust("a", p, DAY, -300, &new_cid));
+    assert_eq!(ev!(dir.day_tokens("a", p, DAY)), 600);
+}
+
+/// A forget of one provider keeps the counter and its id: the same counter is booked on after a key is added again.
+#[tokio::test]
+async fn a_forget_of_one_provider_keeps_the_counters_id() {
+    let Some((dir, meter)) = connect().await else {
+        return;
+    };
+    let p = OwnProvider::Openai;
+    let old = put(&dir, "a", &entry(1, None)).await;
+    let first = cid_of(ev!(meter.reserve("a", p, DAY, 10, &old)));
+    ev!(dir.remove("a", p));
+    let new = put(&dir, "a", &entry(1, None)).await;
+    let second = cid_of(ev!(meter.reserve("a", p, DAY, 10, &new)));
+    assert_eq!(first, second);
+    assert_eq!(ev!(dir.day_tokens("a", p, DAY)), 20);
 }

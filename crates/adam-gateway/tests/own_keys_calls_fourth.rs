@@ -214,7 +214,8 @@ async fn arguments_as_deltas_and_as_the_finished_item_count_once() {
     let model = name(OwnProvider::Openai, "argsboth");
     let reply = r.responses(&model, true).await;
     assert_eq!(reply.status, 200);
-    let want = "hello there".len().div_ceil(4) as u64 + 100;
+    // 400 bytes of arguments and the function's name ("f"): 401 bytes, once.
+    let want = "hello there".len().div_ceil(4) as u64 + 101;
     assert_eq!(r.wait_day_tokens(OwnProvider::Openai, want).await, want);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(

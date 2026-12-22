@@ -863,7 +863,11 @@ pub(crate) async fn dispatch(
         "model".to_owned(),
         Value::String(entry.provider_model.clone()),
     );
-    if stream {
+    // A person's own model is always asked to stream: an answer that is built whole at the end would go on at the provider after the
+    // caller has left, and nothing of it would be seen. A caller who wants the whole answer gets it assembled here from the stream.
+    let caller_streams = stream || object.get("stream").and_then(Value::as_bool) == Some(true);
+    let assemble = own.is_some() && !caller_streams;
+    if stream || own.is_some() {
         object.insert("stream".to_owned(), Value::Bool(true));
     }
     // A person's own model: the input is estimated from what is sent (the history of `previous_response_id` and the files are in
@@ -986,6 +990,27 @@ pub(crate) async fn dispatch(
                 // An unstreamed answer is counted before it is returned, so the next call of the same run sees it.
                 call.settle(seen.outcome()).await;
                 UpstreamBody::Full(clean)
+            }
+            UpstreamBody::Stream(stream) if assemble => {
+                // The whole answer, from the stream: it stops with the caller (the stream is dropped), and what came is counted. The
+                // read stops at the answer's last event: what a provider does after it is of no concern, and the caller is not made to
+                // wait for it. The answer is counted before it is returned, so the next call of the same run sees it.
+                let mut watched = crate::own_keys::watch::Watched::assembling(stream, call);
+                while let Some(item) = watched.next().await {
+                    if item.is_err() {
+                        return Err(GatewayError::OwnProviderUnavailable);
+                    }
+                    if watched.ended() {
+                        break;
+                    }
+                }
+                watched.settle_now().await;
+                own_reported = watched.reported().is_some();
+                let Some(whole) = watched.whole() else {
+                    return Err(GatewayError::OwnProviderUnavailable);
+                };
+                upstream.content_type = Some("application/json".to_owned());
+                UpstreamBody::Full(whole)
             }
             UpstreamBody::Stream(stream) => {
                 UpstreamBody::Stream(crate::own_keys::watch::Watched::new(stream, call).boxed())

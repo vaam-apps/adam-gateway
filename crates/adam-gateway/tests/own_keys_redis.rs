@@ -288,7 +288,8 @@ async fn the_counters_count_and_forget_erases_them() {
     assert_eq!(served["own.openai.mini"], 3);
     assert!(dir.served("a", "2026-11").await.unwrap().is_empty());
 
-    // Forget of one provider drops its entry and every day of its counter; the month's meter stays.
+    // Forget of one provider drops its entry; its day counters stay, so that forgetting a key and checking it again does not restart the
+    // cap (the rule before this follow-up dropped them with the entry; only forget-all drops them now). The month's meter stays.
     dir.add_tokens(
         "a",
         OwnProvider::Openai,
@@ -301,10 +302,10 @@ async fn the_counters_count_and_forget_erases_them() {
     .unwrap();
     dir.remove("a", OwnProvider::Openai).await.unwrap();
     assert!(dir.get("a", OwnProvider::Openai).await.unwrap().is_none());
-    for day in ["20261221", "20261222"] {
+    for (day, tokens) in [("20261221", 1), ("20261222", 18)] {
         assert_eq!(
             dir.day_tokens("a", OwnProvider::Openai, day).await.unwrap(),
-            0
+            tokens
         );
     }
     assert_eq!(dir.served("a", "2026-12").await.unwrap().len(), 2);
@@ -325,6 +326,13 @@ async fn the_counters_count_and_forget_erases_them() {
     dir.remove_person("a").await.unwrap();
     assert!(dir.all("a").await.unwrap().is_empty());
     assert!(dir.served("a", "2026-12").await.unwrap().is_empty());
+    for day in ["20261221", "20261222"] {
+        assert_eq!(
+            dir.day_tokens("a", OwnProvider::Openai, day).await.unwrap(),
+            0,
+            "forget all deletes the counters"
+        );
+    }
     assert_eq!(
         dir.served("b", "2026-12").await.unwrap()["own.openai.gpt-4.1"],
         99
@@ -713,10 +721,10 @@ async fn a_booking_on_a_full_redis_is_refused_and_a_read_still_answers() {
     assert!(check(&dir, "a", p, &entry(1)).await);
     let eid = dir.get("a", p).await.unwrap().unwrap().eid;
     let meter = DirectoryMeter::new(Arc::new(dir));
-    assert_eq!(
+    assert!(matches!(
         meter.reserve("a", p, "20261222", 4, &eid).await.unwrap(),
-        adam_gateway::own_keys::directory::Reserve::Booked
-    );
+        adam_gateway::own_keys::directory::Reserve::Booked(_)
+    ));
     forwarder.fill_up(true);
     assert!(meter.reserve("a", p, "20261222", 4, &eid).await.is_err());
     assert_eq!(

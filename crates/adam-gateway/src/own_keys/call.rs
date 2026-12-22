@@ -77,17 +77,18 @@ pub trait OwnMeter: Send + Sync {
         eid: &str,
     ) -> Result<Reserve, StoreError>;
 
-    /// Move the day's counter by `delta`, never below 0, only while the person holds this very entry.
+    /// Move the day's counter by `delta`, never below 0, while the counter that was booked on (`cid`) still exists: a forget of one
+    /// provider keeps it, forget-all deletes it, and a counter made after that has another id and is not touched.
     async fn adjust(
         &self,
         person: &str,
         provider: OwnProvider,
         day: &str,
         delta: i64,
-        eid: &str,
+        cid: &str,
     ) -> Result<(), StoreError>;
 
-    /// Add what the provider counted to the month's meter of the model `name`, only while the person holds this very entry.
+    /// Add what the provider counted to the month's meter of the model `name`, while the counter that was booked on (`cid`) still exists.
     async fn served(
         &self,
         person: &str,
@@ -95,7 +96,7 @@ pub trait OwnMeter: Send + Sync {
         name: &str,
         month: &str,
         tokens: u64,
-        eid: &str,
+        cid: &str,
     ) -> Result<(), StoreError>;
 
     /// Move "last used" forward to `at` (unix seconds).
@@ -155,9 +156,9 @@ impl OwnMeter for DirectoryMeter {
         provider: OwnProvider,
         day: &str,
         delta: i64,
-        eid: &str,
+        cid: &str,
     ) -> Result<(), StoreError> {
-        self.dir.adjust_day(person, provider, day, delta, eid).await
+        self.dir.adjust_day(person, provider, day, delta, cid).await
     }
 
     async fn served(
@@ -167,10 +168,10 @@ impl OwnMeter for DirectoryMeter {
         name: &str,
         month: &str,
         tokens: u64,
-        eid: &str,
+        cid: &str,
     ) -> Result<(), StoreError> {
         self.dir
-            .add_served(person, provider, name, month, tokens, eid)
+            .add_served(person, provider, name, month, tokens, cid)
             .await
     }
 
@@ -315,6 +316,7 @@ impl OwnCalls {
                 month: now.format("%Y-%m").to_string(),
                 eid: resolved.entry.eid.clone(),
                 version: resolved.entry.version,
+                cid: String::new(),
                 booked: 0,
                 now,
             },
@@ -407,6 +409,8 @@ pub struct OwnCall {
     month: String,
     eid: String,
     version: u64,
+    /// The id of the counter that the booking is on.
+    cid: String,
     booked: u64,
     now: DateTime<Utc>,
 }
@@ -442,8 +446,9 @@ impl OwnCall {
             .reserve(&self.person, self.provider, &self.day, estimate, &self.eid)
             .await
         {
-            Ok(Reserve::Booked) => {
+            Ok(Reserve::Booked(cid)) => {
                 self.booked = estimate;
+                self.cid = cid;
                 Ok(())
             }
             Ok(Reserve::CapReached) => Err(cap_reached(self.provider, self.now)),
@@ -477,7 +482,7 @@ impl OwnCall {
         if delta != 0 {
             failed |= self
                 .meter
-                .adjust(&self.person, self.provider, &self.day, delta, &self.eid)
+                .adjust(&self.person, self.provider, &self.day, delta, &self.cid)
                 .await
                 .is_err();
         }
@@ -490,7 +495,7 @@ impl OwnCall {
                     &self.name,
                     &self.month,
                     counted,
-                    &self.eid,
+                    &self.cid,
                 )
                 .await
                 .is_err();
@@ -518,7 +523,7 @@ impl OwnCall {
                     self.provider,
                     &self.day,
                     -i64::try_from(self.booked).unwrap_or(i64::MAX),
-                    &self.eid,
+                    &self.cid,
                 )
                 .await
                 .is_err()

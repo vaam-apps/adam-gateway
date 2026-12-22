@@ -11,7 +11,7 @@ reconciler that does not read the mark would debit it. Roll the reconciler out f
 | Where | What | Lifetime |
 | --- | --- | --- |
 | The directory (Redis, `ownKeys.redis`) | Per person and provider: the vault id and version, the models, the state, the daily cap and the last use | Until `forget` |
-| The counters (same Redis) | Tokens of the day and of the month, per key | Two days, and until `forget all` |
+| The counters (same Redis) | Tokens of the day and of the month, per key | Two days, and until `forget all`; a `forget` of one provider keeps them |
 | Memory | The key itself, read from the vault by id and version | At most 60 seconds, wiped, dropped by `forget` |
 
 The key is in no log, trace, metric, error text, `Debug` output or Redis value. The vault holds it. The gateway's role in the
@@ -115,7 +115,11 @@ It gives the booking back only when the provider refused it (401, 429) or the co
   content the provider produced, in bytes divided by 4. Content is every `….delta` event the caller got (text, reasoning, refusal,
   tool-call arguments, a custom tool's input, audio transcripts, and any kind not known yet: a new kind counts its bytes, not 0), the
   arguments of a tool call that the gateway holds back until the call is complete, and, if larger, what the finished events say they
-  hold (the same bytes seen as deltas and as a finished item count once). `own_keys/watch.rs` lists the kinds in one place. A cut, a failure, a caller who left and a provider that
+  hold (the same bytes seen as deltas and as a finished item count once). A `delta` that is an object counts every string in it. A
+  finished item counts every string in it but its ids, types and role words: an interpreter's code and outputs, a tool's output, a
+  patch's diff, a shell's commands, encrypted reasoning, refusal parts. An image (a partial image, or an image generation call) counts
+  a flat 1,000 tokens, whatever the size of its picture; so does a string that is `data:image/<type>;base64,` followed by base64 characters only (a picture given as a data URL); any other text that starts with `data:image` counts by its length. Log
+  probabilities (`logprobs`) are not content and do not count. `own_keys/watch.rs` lists the kinds in one place. A cut, a failure, a caller who left and a provider that
   never counts are all this: a provider that does not count must not make the cap meaningless.
 
 A count is read strictly: negative, too large, not a whole number, or zero is no count. The adapters say so (`Usage::unreadable`, and
@@ -130,6 +134,37 @@ whole.
 **Entries.** The directory writes a random id (`eid`) each time a check stores an entry. The booking, the correction, the month's meter
 and a late 401 are all tied to that id, not to the version: a key that is forgotten and stored again at the same version is another
 entry, and an old call's writes do not touch it.
+
+**What a forget keeps.** A `forget` of one provider drops its entry and its key from memory, and keeps the day's counter (it expires by
+itself within two days) and the month's meter. Forgetting a key and checking it again therefore does not restart the cap, which is what
+the orchestrator does when it puts an old key back; a call that ends after the forget still corrects its booking and still counts as
+served. Only `forget all` (the account erase) deletes the counters and the meter, and after it nothing of a running call is written back.
+(Before this rule a forget deleted the day's counter with the entry.)
+
+**The counter's id.** The day's counter has a random id, written when it is created. A booking gives it back, and the call's later
+correction and its `served` name it; both scripts (Redis and the in-memory twin) do nothing when the counter has another id. A `forget` of
+one provider keeps the counter and its id; `forget all` deletes both. A call that began before a `forget all` therefore never corrects
+the counter that a later key started (book 5,000, forget all, add the key, book 900: the old call's -4,900 and its `served` change
+nothing).
+
+**An unstreamed call** to an own model is streamed upstream and its whole answer is assembled here from the last terminal event of the
+stream (`response.completed`, `response.incomplete` or `response.failed`), as the Chat Completions and Messages doors already do for
+the providers that only stream. The read stops at that event: a connection that breaks after it, or one the provider holds open, changes
+nothing for the caller. The answer is counted before it is returned, so the next call of the same run sees it. The call stops with its
+caller, and what had arrived is counted. A platform model is called as before.
+
+*Limits of an assembled call.* Deltas are counted as they come and are not stored; only the last terminal event is kept, and it is
+moved, not copied. One event may be up to 16 MiB (the final answer holds the whole text); above it the caller gets the same error as
+for an unreachable provider and what arrived is counted. A streamed call passes events of up to 8 MiB. There is no limit on the total.
+The search for an event's end resumes where the last piece stopped, so the work grows with the size of the event and not with its
+square. **Before `ownKeys` is switched on:** there is no limit on the memory of the assembled answers per replica (an answer of 16 MiB
+is held about three times while it is read); add one first.
+
+*A model that refuses streaming* cannot be used on a person's own key: the call to the provider is always streamed for an unstreamed
+caller, and a `400` stays a `400` with its fixed class (`provider_rejected_request`). It is not sent again.
+
+*What ends the read.* The `error` event, like `response.completed`, `.incomplete` and `.failed`, ends the read: a `response.failed` that
+the provider sends after an `error` event is not seen.
 
 **`served`** (the month's meter) holds only tokens the provider counted. What is estimated goes to the day's counter alone. A call with
 no count that can be read writes no usage event.
@@ -150,10 +185,6 @@ for the reconciler, and no balance is asked.
 - **No resolved-address check of the provider host.** The host is fixed in the code and a redirect is never followed, but the
   address the name resolves to is not checked (a rebinding of a provider's name is not caught here). The network policy limits what
   the pod may reach.
-- **An unstreamed answer that is cut, or whose caller leaves, keeps only its booking.** The answer of an unstreamed call is built by
-  the adapter at its end; when the stream behind it breaks first, what the provider had produced is not seen, so only the estimated
-  input is kept. The provider's own output limit bounds what one such call can produce; a call that streams is counted by what was
-  received.
 - **A count that is read from a translated wire** is the adapter's reading: an adapter says when a count it was given could not be
   read, and a wire whose adapter does not say so is counted by the numbers it gave.
 
