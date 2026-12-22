@@ -69,6 +69,8 @@ async fn count(
         .and_then(Value::as_str)
         .ok_or(GatewayError::InvalidRequest("`model` is missing"))?
         .to_owned();
+    // A store that does not answer is a 503 for an own model, never a 404.
+    crate::api::own_gate(gateway, Some(&caller), &asked).await?;
     let entry = gateway
         .catalogue
         .model(Some(&caller), &asked)

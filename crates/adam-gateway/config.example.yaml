@@ -563,7 +563,7 @@ models:
 # the code: no key of this section is an address. The internal API needs identity.signedAgents above, and listens on a port of
 # its own that the edge must never reach.
 # ownKeys:
-#   providers: [openai, anthropic, deepinfra, openrouter, fireworks, together, mistral]
+#   providers: [openai, anthropic, openrouter, fireworks, together, mistral]   # deepinfra stays off (docs/own-keys.md)
 #   internal: { port: 3011 }
 #   vault:
 #     address: https://vault.example.invalid:8200

@@ -2,7 +2,7 @@
 //!
 //! ```yaml
 //! ownKeys:
-//!   providers: [openai, anthropic]        # a subset of the seven; each has a fixed host in the code, never one in the file
+//!   providers: [openai, anthropic]        # a subset of six; each has a fixed host in the code, never one in the file
 //!   internal: { port: 3011 }              # the listener of the internal API (default 3011)
 //!   vault:
 //!     address: https://vault.example.invalid:8200
@@ -35,8 +35,8 @@ pub const DEFAULT_SA_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccoun
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct OwnKeysSection {
-    /// The providers that are on: some of `openai`, `anthropic`, `deepinfra`, `openrouter`, `fireworks`, `together`,
-    /// `mistral`. A closed list.
+    /// The providers that are on: some of `openai`, `anthropic`, `openrouter`, `fireworks`, `together`, `mistral`. A closed
+    /// list. DeepInfra is refused until its check can tell a key from none.
     pub providers: Vec<String>,
     /// The internal API's listener.
     #[serde(default)]
@@ -186,7 +186,12 @@ pub(crate) fn rules(file: &FileConfig) -> Vec<FileError> {
         if OwnProvider::parse(id).is_none() {
             errors.push(FileError::rule(
                 format!("{key}.providers[{index}]"),
-                "not one of openai, anthropic, deepinfra, openrouter, fireworks, together, mistral",
+                "not one of openai, anthropic, openrouter, fireworks, together, mistral",
+            ));
+        } else if OwnProvider::parse(id).is_some_and(|p| !p.verifiable()) {
+            errors.push(FileError::rule(
+                format!("{key}.providers[{index}]"),
+                "its model list answers a key that lacks the right scope as an anonymous caller, so a check cannot tell a key from none: it stays off (docs/own-keys.md)",
             ));
         } else if !seen.insert(id.as_str()) {
             errors.push(FileError::rule(

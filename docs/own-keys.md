@@ -19,7 +19,12 @@ vault may read one path and nothing else.
 
 ## The closed list of providers
 
-`openai`, `anthropic`, `deepinfra`, `openrouter`, `fireworks`, `together` and `mistral`. Each has one fixed `https` host in the code
+`openai`, `anthropic`, `openrouter`, `fireworks`, `together` and `mistral` are on when the file says so. `deepinfra` is in the
+closed list but **stays off**: the file may not turn it on, and a check refuses it as an unknown provider. DeepInfra's documentation
+says that a model list asked with a key that lacks the right scope is served as an anonymous caller, so a check could store a key that
+was never valid as `ready`; the one route it names that needs a key (`/v1/me`) needs the `account:read` scope, which a key made for
+inference does not carry (*verified* 2026-12-22 against its documentation, no real key used). It can be turned on once a check that
+needs only an inference key has been tried with a real key. Each provider has one fixed `https` host in the code
 (`own_keys/provider.rs`). The file only says which are on. No request, header or body names a host, and a redirect is never followed.
 The paths of the model lists are *unverified* (no real call was made in writing this): a wrong one shows as a failed check on the
 first real key, never as a call to another host.
@@ -35,7 +40,8 @@ therefore listed and called only on the signed path, and only when the call is s
 
 A caller's own models are in their `GET /models` and `GET /models/{id}` (OpenAI and Anthropic doors), and nowhere else, on the signed
 path. Any other person who asks for the name gets the answer an unknown name gets (`404 model_not_found`). A key that is `refused`,
-and a key of a provider that the deployment switched off, is not listed and cannot be called. A call or a read of an `own.` name with
+and a key of a provider that the deployment switched off, is not listed and cannot be called; the status route leaves such a provider
+out ("no news"), and says `refused` only for the provider's own refusal of a key. A call or a read of an `own.` name with
 the store down answers `503 own_key_unavailable` with `Retry-After: 5`; a list never fails because of it.
 
 ## The internal API
@@ -129,3 +135,16 @@ truth, so a repeated check never brings a capped key back uncapped. A check is b
 check whose caller has gone stores nothing. A key is kept in memory only for the entry it was read for; a forget while the vault is
 read leaves nothing cached, and a sweeper drops what has ended even when nobody asks for it again. A provider's 402 or 429 is `quota`
 only when it carries the provider's own code; a 3xx, a 404 and any other 429 are `unreachable`.
+
+## Organisations, Redis and the end of a write
+
+- **An organisation account.** On the signed path the account and the person are the same `sub`, so the gateway cannot tell an
+  organisation's account from a person's own. Only the orchestrator can refuse an own model for a run on an organisation account, and
+  it must, before it calls the gateway. The gateway's own check (`account_id == person_id`) is a second line for the day the signed
+  record tells them apart.
+- **Redis.** The directory, the caps and the counters live in a Redis that must run with `maxmemory-policy noeviction`: an evicted
+  entry reads as "no key", and an evicted epoch is only partly covered (a fresh random epoch is written by every forget, and a forget
+  deletes before it writes it, so a full Redis still forgets). A Redis at its limit refuses writes: the caller gets `503` and repeats.
+- **A write cut off by a timeout.** A check that is stopped by its 20 seconds, or by a caller that went away, is dropped where it
+  stands. A write that was already on its way to Redis when that happened may still be stored; the write is one atomic step and checks
+  the epoch and the generation, so it stores a complete, valid entry or nothing, never half of one.

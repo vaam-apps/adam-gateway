@@ -45,6 +45,16 @@ impl OwnProvider {
         Self::Mistral,
     ];
 
+    /// Whether a check of this provider can tell a key from none. DeepInfra's model list answers an anonymous caller when a key lacks
+    /// the scope that the list asks for (*verified* 2026-12-22 against its documentation), and the one route its documentation
+    /// names that needs a key (`/v1/me`) needs the `account:read` scope, which a key made for inference does not carry. So a check
+    /// could store a key that was never valid as `ready`: DeepInfra stays off, whatever the file says, until a check that needs only
+    /// an inference key has been tried with a real key.
+    #[must_use]
+    pub const fn verifiable(self) -> bool {
+        !matches!(self, Self::Deepinfra)
+    }
+
     /// The id the contract and the chat names use.
     #[must_use]
     pub const fn id(self) -> &'static str {
