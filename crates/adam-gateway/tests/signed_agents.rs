@@ -1272,9 +1272,7 @@ fn internal_request(
     if !body.is_empty() {
         request = request.header("content-type", "application/json");
     }
-    request
-        .body(axum::body::Body::from(body.to_vec()))
-        .unwrap()
+    request.body(axum::body::Body::from(body.to_vec())).unwrap()
 }
 
 /// The internal API admits the orchestrator's workload signature and nothing else: another kind of workload, a person's key,
@@ -1292,17 +1290,31 @@ async fn the_internal_api_of_the_own_keys_admits_only_the_orchestrators_workload
     let router = adam_gateway::own_keys::internal::router(own.keys.clone(), signed);
     let path = "/internal/own-keys/person-1";
 
-    let leaf = world.workload("orchestrator:ns/sa", "ns/sa", "orchestrator").await;
+    let leaf = world
+        .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
+        .await;
     let request = internal_request(&leaf, AUDIENCE, "GET", path, b"");
     let response = router.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), 200, "the orchestrator's leaf is admitted");
-    let body = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+    assert_eq!(
+        response.status(),
+        200,
+        "the orchestrator's leaf is admitted"
+    );
+    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+        .await
+        .unwrap();
     let answered: Value = ciborium::from_reader(body.as_ref()).unwrap();
     assert_eq!(answered, json!({"providers": []}));
 
     // Another kind of workload, even a valid one, is a 403 `forbidden`.
-    for (name, kind) in [("workload-adam", "agent"), ("someone", "phone"), ("x", "web")] {
-        let other = world.workload(&format!("{kind}:{name}"), "chat", kind).await;
+    for (name, kind) in [
+        ("workload-adam", "agent"),
+        ("someone", "phone"),
+        ("x", "web"),
+    ] {
+        let other = world
+            .workload(&format!("{kind}:{name}"), "chat", kind)
+            .await;
         let response = router
             .clone()
             .oneshot(internal_request(&other, AUDIENCE, "GET", path, b""))
@@ -1311,11 +1323,14 @@ async fn the_internal_api_of_the_own_keys_admits_only_the_orchestrators_workload
         assert_eq!(response.status(), 403, "{kind}");
     }
     // A signature for another audience, a signature for another path, none at all: 401.
-    let again = world.workload("orchestrator:ns/sa", "ns/sa", "orchestrator").await;
+    let again = world
+        .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
+        .await;
     for request in [
         internal_request(&again, "another-service", "GET", path, b""),
         {
-            let mut request = internal_request(&again, AUDIENCE, "GET", "/internal/own-keys/other", b"");
+            let mut request =
+                internal_request(&again, AUDIENCE, "GET", "/internal/own-keys/other", b"");
             *request.uri_mut() = path.parse().unwrap();
             request
         },
@@ -1329,12 +1344,22 @@ async fn the_internal_api_of_the_own_keys_admits_only_the_orchestrators_workload
         assert_eq!(response.status(), 401);
     }
     // The same signed request twice is a replay.
-    let once = internal_request(&leaf, AUDIENCE, "DELETE", "/internal/own-keys/person-1", b"");
+    let once = internal_request(
+        &leaf,
+        AUDIENCE,
+        "DELETE",
+        "/internal/own-keys/person-1",
+        b"",
+    );
     let (parts, _) = once.into_parts();
     let first = axum::http::Request::from_parts(parts.clone(), axum::body::Body::empty());
     let second = axum::http::Request::from_parts(parts, axum::body::Body::empty());
     assert_eq!(router.clone().oneshot(first).await.unwrap().status(), 204);
-    assert_eq!(router.clone().oneshot(second).await.unwrap().status(), 401, "a replay");
+    assert_eq!(
+        router.clone().oneshot(second).await.unwrap().status(),
+        401,
+        "a replay"
+    );
     // The edge's own stamp opens nothing here.
     let response = router
         .clone()
@@ -1372,8 +1397,14 @@ async fn a_signed_calls_person_is_the_sub_of_the_verified_prompt_record() {
         cap: None,
         last_used_at: None,
     };
-    own.dir.put(PERSON, OwnProvider::Openai, &entry).await.unwrap();
-    own.dir.put("somebody-else", OwnProvider::Mistral, &entry).await.unwrap();
+    own.dir
+        .put(PERSON, OwnProvider::Openai, &entry)
+        .await
+        .unwrap();
+    own.dir
+        .put("somebody-else", OwnProvider::Mistral, &entry)
+        .await
+        .unwrap();
     let keys = own.keys.clone();
     let world = world_built(None, Limits::default(), |options| {
         options.own_keys = Some(keys);

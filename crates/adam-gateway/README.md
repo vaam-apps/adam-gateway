@@ -327,3 +327,5 @@ llama.cpp model's reasoning count is unknown (*verified 2026-11-30*, `tools/serv
 The `catalog:` block of the file is required. `baseUrl` is the public origin. Each API has an `anchor`, a `title`, a `status` link and a `serviceDoc` or `serviceDesc` link.
 The chart's `config.catalog` holds structural defaults, and a deployment sets `baseUrl` and the documentation links.
 The shape and the rules are RFC 9727's linkset.
+
+A person's own model keys (off by default): [docs/own-keys.md](../../docs/own-keys.md).
