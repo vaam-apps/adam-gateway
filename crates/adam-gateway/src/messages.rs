@@ -637,7 +637,7 @@ impl Assembler {
                 "The gateway could not read the provider's answer.",
                 out,
             ),
-            Event::Created { .. } | Event::Progress { .. } | Event::Other => {}
+            Event::Created { .. } | Event::Progress { .. } | Event::Held { .. } | Event::Other => {}
         }
     }
 
@@ -1153,6 +1153,7 @@ mod tests {
 
     fn usage() -> Usage {
         Usage {
+            unreadable: false,
             input_tokens: 1000,
             output_tokens: 500,
             total_tokens: 1500,

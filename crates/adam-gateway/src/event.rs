@@ -70,6 +70,13 @@ pub enum Event {
         /// The counts so far.
         usage: Usage,
     },
+    /// Bytes of content that the provider produced and the gateway holds back instead of sending on as they come (the arguments of a
+    /// tool call, which are sent whole when the call is complete). Nothing renders it; a call on a person's own key counts it, because
+    /// the provider has produced it whether or not the call lives to send it.
+    Held {
+        /// How many bytes came.
+        bytes: u64,
+    },
     /// An event that has the right shape for its kind but cannot be used (a tool call without its fields).
     Malformed,
     /// Nothing the gateway reads. It is still in `raw`.
@@ -324,6 +331,7 @@ mod tests {
     #[test]
     fn counts_before_the_end_are_metered_only_when_the_caller_left() {
         let usage = Usage {
+            unreadable: false,
             input_tokens: 10,
             output_tokens: 2,
             total_tokens: 12,

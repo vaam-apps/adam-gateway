@@ -49,6 +49,7 @@ async fn connect() -> Option<(Arc<RedisDirectory>, Arc<RedisStore>, String)> {
 
 fn entry(version: u64) -> DirEntry {
     DirEntry {
+        eid: String::new(),
         vault_id: "0123456789abcdef0123456789abcdef".to_owned(),
         version,
         models: vec![OwnModel {
@@ -83,10 +84,11 @@ async fn an_entry_is_kept_changed_and_read_back_for_that_person_alone() {
     assert!(dir.get("a", OwnProvider::Openai).await.unwrap().is_none());
     assert!(check(&dir, "a", OwnProvider::Openai, &entry(2)).await);
     assert!(check(&dir, "b", OwnProvider::Openai, &entry(7)).await);
-    assert_eq!(
-        dir.get("a", OwnProvider::Openai).await.unwrap().unwrap(),
-        entry(2)
-    );
+    // The directory writes an id of its own at each check.
+    let mut got = dir.get("a", OwnProvider::Openai).await.unwrap().unwrap();
+    assert!(!got.eid.is_empty());
+    got.eid = String::new();
+    assert_eq!(got, entry(2));
     assert_eq!(
         dir.get("b", OwnProvider::Openai)
             .await
@@ -389,7 +391,9 @@ async fn what_is_stored_holds_no_key_and_an_unreadable_entry_is_a_store_error() 
     members.sort();
     assert_eq!(
         members,
-        ["cap", "gen", "models", "state", "vault_id", "version"],
+        [
+            "cap", "eid", "gen", "models", "state", "vault_id", "version"
+        ],
         "the directory has no member that could hold a key"
     );
     // An entry that does not parse is never "no key" and never "no cap".
@@ -692,5 +696,34 @@ async fn a_forget_deletes_the_entry_also_on_a_full_redis() {
     // And a check that began before the refused forget cannot bring anything back once the forget is repeated.
     dir.remove("a", p).await.unwrap();
     dir.remove_person("b").await.unwrap();
+    forwarder.stop().await;
+}
+
+/// The call path on a Redis that can be read and not written (at its memory limit): a booking is refused, so a call is never made on a
+/// counter that cannot hold it, and what was booked before stays.
+#[tokio::test]
+async fn a_booking_on_a_full_redis_is_refused_and_a_read_still_answers() {
+    use adam_gateway::own_keys::call::{DirectoryMeter, OwnMeter};
+    let Some(_) = connect().await else {
+        return;
+    };
+    let forwarder = Forwarder::start().await;
+    let (dir, _store) = through(&forwarder, &prefix()).await;
+    let p = OwnProvider::Openai;
+    assert!(check(&dir, "a", p, &entry(1)).await);
+    let eid = dir.get("a", p).await.unwrap().unwrap().eid;
+    let meter = DirectoryMeter::new(Arc::new(dir));
+    assert_eq!(
+        meter.reserve("a", p, "20261222", 4, &eid).await.unwrap(),
+        adam_gateway::own_keys::directory::Reserve::Booked
+    );
+    forwarder.fill_up(true);
+    assert!(meter.reserve("a", p, "20261222", 4, &eid).await.is_err());
+    assert_eq!(
+        meter.day_tokens("a", p, "20261222").await.unwrap(),
+        4,
+        "a read still answers"
+    );
+    forwarder.fill_up(false);
     forwarder.stop().await;
 }

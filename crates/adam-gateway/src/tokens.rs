@@ -31,6 +31,10 @@ pub struct Usage {
     /// as text (`reasoning` item, `response.reasoning_text.delta`), which carries no token count
     /// (verified 2026-11-30, `tools/server/server-task.cpp` at `master`, `to_json_oaicompat_resp*`).
     pub reasoning_tokens: Option<u64>,
+    /// Whether a count the provider gave could not be read (negative, not a whole number, too large): the numbers above are then
+    /// what was left, and the platform charges them as it always did. A call on a person's own key reads it as "no count" and is
+    /// counted by its estimate instead, so a bad count can never lower what the cap has booked.
+    pub unreadable: bool,
 }
 
 fn count(value: &Value, path: &[&str]) -> Option<u64> {
@@ -40,6 +44,14 @@ fn count(value: &Value, path: &[&str]) -> Option<u64> {
     }
     // `as_u64` is `None` for a float or a negative: such a count is not a token count.
     at.as_u64().filter(|tokens| *tokens <= MAX_TOKENS)
+}
+
+/// Whether the named member is there and is not a count that can be read.
+pub(crate) fn is_unreadable(usage: &Value, names: &[&str]) -> bool {
+    names.iter().any(|name| match usage.get(*name) {
+        None | Some(Value::Null) => false,
+        Some(value) => value.as_u64().is_none_or(|n| n > MAX_TOKENS),
+    })
 }
 
 impl Usage {
@@ -67,6 +79,7 @@ impl Usage {
             cached_tokens: cached,
             cache_write_tokens: written.min(input - cached),
             reasoning_tokens: reasoning.map(|r| r.min(output)),
+            unreadable: is_unreadable(usage, &["input_tokens", "output_tokens", "total_tokens"]),
         })
     }
 }
@@ -100,6 +113,10 @@ impl Usage {
             cached_tokens: cached,
             cache_write_tokens: written.min(input - cached),
             reasoning_tokens: reasoning.map(|r| r.min(output)),
+            unreadable: is_unreadable(
+                usage,
+                &["prompt_tokens", "completion_tokens", "total_tokens"],
+            ),
         })
     }
 
@@ -245,6 +262,7 @@ mod tests {
         assert_eq!(
             Usage::from_openai(&usage),
             Some(Usage {
+                unreadable: false,
                 input_tokens: 120,
                 output_tokens: 40,
                 total_tokens: 160,

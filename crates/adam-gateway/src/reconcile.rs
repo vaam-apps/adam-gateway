@@ -296,6 +296,9 @@ pub struct UsageRecord {
     pub input_chars: u64,
     /// Whether the record is a live dictation session's (it has `upstream_audio_ms`): its seconds are debited in blocks.
     pub streamed: bool,
+    /// Whether the call was charged: a record with `billing: "none"` (a person's own model) is never debited. A record with no
+    /// such attribute, which is every record written before it existed, is charged.
+    pub billing: crate::catalogue::Billing,
     /// The debit's `occurredAt`: the record's `occurred_at` attribute.
     pub occurred_at: DateTime<Utc>,
     /// `true` when the record had no `occurred_at` and `occurred_at` is the log record's own time.
@@ -317,6 +320,7 @@ impl UsageRecord {
             billed_seconds: self.billed_seconds,
             input_chars: self.input_chars,
             streamed: self.streamed,
+            billing: self.billing,
         }
     }
 
@@ -403,6 +407,11 @@ fn usage_record(record: &Value) -> Option<UsageRecord> {
         billed_seconds: number(record, "billed_seconds").unwrap_or(0),
         input_chars: number(record, "input_chars").unwrap_or(0),
         streamed: number(record, "upstream_audio_ms").is_some(),
+        billing: if text(record, "billing") == Some("none") {
+            crate::catalogue::Billing::NoCharge
+        } else {
+            crate::catalogue::Billing::Priced
+        },
         occurred_at,
         time_from_log,
     })
@@ -775,6 +784,7 @@ mod tests {
 
     fn event(prompt: u64, cached: u64, written: u64, completion: u64) -> UsageEvent {
         UsageEvent {
+            billing: crate::catalogue::Billing::Priced,
             account_id: "u1".into(),
             model: "m".into(),
             azp: None,
@@ -1055,6 +1065,7 @@ mod tests {
     #[test]
     fn a_transcription_record_builds_the_same_audio_seconds_batch_as_the_live_debit() {
         let call = UsageEvent {
+            billing: crate::catalogue::Billing::Priced,
             operation: "transcription",
             audio_ms: Some(2_300),
             billed_seconds: Some(3),
@@ -1092,6 +1103,7 @@ mod tests {
         let chars = input.chars().count() as u64;
         assert_ne!(chars as usize, input.len());
         let call = UsageEvent {
+            billing: crate::catalogue::Billing::Priced,
             operation: "speech",
             input_chars: Some(chars),
             audio_bytes: Some(48_000),
@@ -1128,6 +1140,7 @@ mod tests {
         use crate::debit::{AUDIO_BLOCK_SECONDS, AudioBlock, audio_blocks};
         for billed in [1_u64, 59, 60, 61, 131, 180] {
             let call = UsageEvent {
+                billing: crate::catalogue::Billing::Priced,
                 operation: "transcription",
                 audio_ms: Some(billed * 1000),
                 billed_seconds: Some(billed),
@@ -1163,6 +1176,7 @@ mod tests {
             assert!(batch.meters.iter().all(|m| m.meter == "audio.seconds"));
             // The same record without `upstream_audio_ms` is a file's: one event.
             let file = UsageEvent {
+                billing: crate::catalogue::Billing::Priced,
                 upstream_audio_ms: None,
                 ..call
             };

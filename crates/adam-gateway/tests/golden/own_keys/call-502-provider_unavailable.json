@@ -1,0 +1,24 @@
+{
+  "route": "call: own model, provider failed or timed out",
+  "request": {
+    "method": "POST",
+    "path": "/openai/v1/responses",
+    "body": {
+      "model": "own.openai.e500",
+      "input": "hello there"
+    }
+  },
+  "note": "The provider answered 5xx, 402, a redirect or nothing in time. A redirect is not followed.",
+  "response": {
+    "status": 502,
+    "headers": {},
+    "body": {
+      "error": {
+        "message": "The model provider could not be reached.",
+        "type": "upstream_error",
+        "param": null,
+        "code": "provider_unavailable"
+      }
+    }
+  }
+}

@@ -16,6 +16,13 @@ use tokio::sync::Mutex;
 /// One metered model call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct UsageEvent {
+    /// Whether the platform charges for the call. Written to the record only when it does not (`"billing": "none"`), so a
+    /// charged record is what it always was. The debit and the reconciler both read it ([`crate::debit::Batch::for_call`]).
+    #[serde(
+        skip_serializing_if = "is_priced",
+        serialize_with = "serialize_billing"
+    )]
+    pub billing: crate::catalogue::Billing,
     /// The account the spend is booked to.
     pub account_id: String,
     /// The model the caller asked for (the catalogue id, not the provider's name).
@@ -103,6 +110,17 @@ impl UsageEvent {
     pub fn is_stream(&self) -> bool {
         self.upstream_audio_ms.is_some()
     }
+}
+
+fn is_priced(billing: &crate::catalogue::Billing) -> bool {
+    *billing == crate::catalogue::Billing::Priced
+}
+
+fn serialize_billing<S: serde::Serializer>(
+    billing: &crate::catalogue::Billing,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.serialize_str(billing.record_word().unwrap_or("priced"))
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -245,6 +263,9 @@ impl UsageSink for OtelLogSink {
                 int(event.completion_tokens),
             ),
         ];
+        if let Some(word) = event.billing.record_word() {
+            attributes.push(("billing".into(), word.into()));
+        }
         if let Some(reasoning) = event.reasoning_tokens {
             attributes.push(("reasoning_tokens".into(), int(reasoning)));
         }
@@ -308,6 +329,7 @@ mod tests {
 
     fn event(reasoning_tokens: Option<u64>) -> UsageEvent {
         UsageEvent {
+            billing: crate::catalogue::Billing::Priced,
             account_id: "a".into(),
             model: "m".into(),
             azp: None,

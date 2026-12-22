@@ -132,6 +132,9 @@ pub struct Call<'a> {
     pub input_chars: u64,
     /// Whether the call is a live dictation session: its seconds are debited in blocks ([`audio_blocks`]), not as one event.
     pub streamed: bool,
+    /// Whether the platform charges for the call. A call with [`Billing::NoCharge`] has no batch, whoever asks for one: the
+    /// live debit and the reconciler both go through [`Batch::for_call`].
+    pub billing: crate::catalogue::Billing,
 }
 
 impl UsageEvent {
@@ -149,6 +152,7 @@ impl UsageEvent {
             billed_seconds: self.billed_seconds.unwrap_or(0),
             input_chars: self.input_chars.unwrap_or(0),
             streamed: self.is_stream(),
+            billing: self.billing,
         }
     }
 }
@@ -213,6 +217,10 @@ impl Batch {
         occurred_at: DateTime<Utc>,
         cache_write_meter: bool,
     ) -> Option<Self> {
+        // The one place where a call that costs nothing becomes no debit, for the live queue and for the reconciler alike.
+        if call.billing == crate::catalogue::Billing::NoCharge {
+            return None;
+        }
         let written = if cache_write_meter {
             call.cache_write_tokens
         } else {
@@ -497,6 +505,9 @@ impl DebitQueue {
     /// Queue the debit of one block of a live dictation session's audio, as [`DebitQueue::submit`] queues a call's. Its
     /// `occurredAt` is the session's, like every block's and the record's, so a replay repeats it.
     pub fn submit_block(&self, event: &UsageEvent, block: AudioBlock) {
+        if event.billing == crate::catalogue::Billing::NoCharge {
+            return;
+        }
         let meter = block.meter(&event.event_id);
         self.enqueue(Batch {
             event_id: meter.event_id.clone(),
@@ -742,6 +753,7 @@ mod tests {
 
     fn event(prompt: u64, cached: u64, completion: u64) -> UsageEvent {
         UsageEvent {
+            billing: crate::catalogue::Billing::Priced,
             account_id: "u1".into(),
             model: "m".into(),
             azp: None,
@@ -805,6 +817,7 @@ mod tests {
 
     fn written(prompt: u64, cached: u64, writes: u64, completion: u64) -> UsageEvent {
         UsageEvent {
+            billing: crate::catalogue::Billing::Priced,
             cache_write_tokens: writes,
             ..event(prompt, cached, completion)
         }

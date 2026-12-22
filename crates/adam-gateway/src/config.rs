@@ -3774,6 +3774,8 @@ impl Config {
                         knowledge_cutoff: m.knowledge_cutoff.clone(),
                         is_open_weight: m.is_open_weight.unwrap_or(false),
                     },
+                    // The file's models are charged. Nothing in the file, a header or a body can say otherwise.
+                    billing: crate::catalogue::Billing::Priced,
                 })
                 .collect(),
             upstreams: file

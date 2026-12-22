@@ -23,7 +23,7 @@ use crate::provider::{
     CountAnswer, ModelProvider, ProviderError, ProviderTarget, UpstreamBody, UpstreamRequest,
     UpstreamResponse, UpstreamTransport, UpstreamWire, classify,
 };
-use crate::provider_chat::{collect_response, translated_chunks};
+use crate::provider_chat::translated_chunks;
 use crate::wire::Wire;
 
 /// A provider that speaks Anthropic's Messages API at `base_url` (`https://api.anthropic.com/v1`).
@@ -31,7 +31,7 @@ pub struct AnthropicMessages {
     id: String,
     base_url: String,
     wires: Vec<Wire>,
-    key: Option<String>,
+    key: Option<zeroize::Zeroizing<String>>,
     settings: AnthropicSettings,
     target: ProviderTarget,
     client: reqwest::Client,
@@ -51,11 +51,62 @@ impl AnthropicMessages {
         read_timeout: Duration,
         settings: AnthropicSettings,
     ) -> Result<Self, reqwest::Error> {
-        let client = reqwest::Client::builder()
+        Self::build(
+            id,
+            base_url,
+            wires,
+            key,
+            genai_name,
+            read_timeout,
+            settings,
+            false,
+        )
+    }
+
+    /// As [`Self::new`], for a provider that is reached directly, whatever proxy the environment names (the call of a person's own key).
+    ///
+    /// # Errors
+    /// When the HTTP client cannot be built.
+    pub fn new_direct(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+        settings: AnthropicSettings,
+    ) -> Result<Self, reqwest::Error> {
+        Self::build(
+            id,
+            base_url,
+            wires,
+            key,
+            genai_name,
+            read_timeout,
+            settings,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+        settings: AnthropicSettings,
+        direct: bool,
+    ) -> Result<Self, reqwest::Error> {
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(read_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+            .redirect(reqwest::redirect::Policy::none());
+        if direct {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build()?;
         let url = reqwest::Url::parse(base_url).ok();
         let target = ProviderTarget {
             name: genai_name,
@@ -74,7 +125,7 @@ impl AnthropicMessages {
             id,
             base_url: base_url.trim_end_matches('/').to_owned(),
             wires,
-            key,
+            key: key.map(zeroize::Zeroizing::new),
             settings,
             target,
             client,
@@ -126,8 +177,8 @@ impl ModelProvider for AnthropicMessages {
         }
         if let Some(key) = &self.key {
             let (name, text) = match self.settings.auth {
-                Auth::XApiKey => ("x-api-key", key.clone()),
-                Auth::Bearer => ("authorization", format!("Bearer {key}")),
+                Auth::XApiKey => ("x-api-key", key.to_string()),
+                Auth::Bearer => ("authorization", format!("Bearer {}", key.as_str())),
             };
             let mut value = HeaderValue::from_str(&text).map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);
@@ -179,8 +230,8 @@ impl ModelProvider for AnthropicMessages {
         }
         if let Some(key) = &self.key {
             let (name, text) = match self.settings.auth {
-                Auth::XApiKey => ("x-api-key", key.clone()),
-                Auth::Bearer => ("authorization", format!("Bearer {key}")),
+                Auth::XApiKey => ("x-api-key", key.to_string()),
+                Auth::Bearer => ("authorization", format!("Bearer {}", key.as_str())),
             };
             let mut value = HeaderValue::from_str(&text).map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);
@@ -218,12 +269,15 @@ pub(crate) async fn answer(
     let status = response.status().as_u16();
     if !response.status().is_success() {
         // Anthropic's error body is its own shape; the front door speaks OpenAI's.
+        let retry_after = crate::provider::retry_after_seconds(response.headers());
         let bytes = response.bytes().await.map_err(classify)?;
         let body = error_to_openai(&bytes).map_or(bytes, |v| Bytes::from(v.to_string()));
         return Ok(UpstreamResponse {
             status,
             content_type: Some("application/json".to_owned()),
             transport: UpstreamTransport::Sse,
+            retry_after,
+            unreadable_usage: false,
             body: UpstreamBody::Full(body),
         });
     }
@@ -236,16 +290,26 @@ pub(crate) async fn answer(
             status,
             content_type: Some("text/event-stream".to_owned()),
             transport: UpstreamTransport::Sse,
+            retry_after: None,
+            unreadable_usage: false,
             body: UpstreamBody::Stream(
                 translated_chunks(bytes, model, body, MessagesDecoder::new()).boxed(),
             ),
         })
     } else {
-        let whole = collect_response(bytes, &model, &body, MessagesDecoder::new()).await?;
+        let (whole, unreadable_usage) = crate::provider_chat::collect_response_flagged(
+            bytes,
+            &model,
+            &body,
+            MessagesDecoder::new(),
+        )
+        .await?;
         Ok(UpstreamResponse {
+            unreadable_usage,
             status,
             content_type: Some("application/json".to_owned()),
             transport: UpstreamTransport::Sse,
+            retry_after: None,
             body: UpstreamBody::Full(Bytes::from(whole.to_string())),
         })
     }

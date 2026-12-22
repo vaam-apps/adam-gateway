@@ -343,6 +343,7 @@ mod tests {
                     for written in [0, 1, 3] {
                         for output in [0, 2] {
                             let usage = Usage {
+                                unreadable: false,
                                 input_tokens: input,
                                 output_tokens: output,
                                 total_tokens: input + output,
@@ -351,6 +352,7 @@ mod tests {
                                 reasoning_tokens: None,
                             };
                             let event = UsageEvent {
+                                billing: crate::catalogue::Billing::Priced,
                                 account_id: "a".into(),
                                 model: "m".into(),
                                 azp: None,

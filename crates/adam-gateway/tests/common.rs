@@ -427,6 +427,19 @@ async fn chat_completions(
                 done,
             ],
         )
+    } else if model.starts_with("badusage") {
+        // A provider whose counts cannot be read: a negative count.
+        let bad = data(
+            json!({"id": "chatcmpl-1", "model": format!("{model}-0731"), "choices": [],
+                "usage": {"prompt_tokens": -5, "completion_tokens": 7, "total_tokens": 2}}),
+        );
+        (
+            vec![chunk(
+                json!({"role": "assistant", "content": "the answer"}),
+                Value::Null,
+            )],
+            vec![chunk(json!({}), json!("stop")), bad, done],
+        )
     } else if model.starts_with("cut") {
         (
             vec![chunk(
@@ -950,6 +963,7 @@ pub fn entry(id: &str, provider_model: &str, input: &[&str]) -> ModelEntry {
         max_completion_tokens: 16_384,
         price: price(),
         extras: ModelExtras::default(),
+        billing: adam_gateway::catalogue::Billing::Priced,
     }
 }
 
@@ -1029,6 +1043,11 @@ pub struct Options {
     pub stream: adam_gateway::speech_stream::StreamSettings,
     /// A person's own model keys, as `main` builds them: the catalogue then lists the caller's own models.
     pub own_keys: Option<Arc<adam_gateway::own_keys::OwnKeys>>,
+    /// The calls on a person's own models.
+    pub own_calls: Option<Arc<adam_gateway::own_keys::call::OwnCalls>>,
+    /// Stand in for the signed-agent path: a request with the edge's headers is read as a signed call of the person
+    /// `x-edge-sub`. The real path is tested in `signed_agents.rs`; this one lets a test choose who calls.
+    pub signed_stand_in: bool,
 }
 
 impl Default for Options {
@@ -1066,6 +1085,8 @@ impl Default for Options {
             synthesis: adam_gateway::synthesis::SynthesisSettings::default(),
             stream: adam_gateway::speech_stream::StreamSettings::default(),
             own_keys: None,
+            own_calls: None,
+            signed_stand_in: false,
         }
     }
 }
@@ -1213,6 +1234,7 @@ pub async fn start(options: Options) -> Harness {
         websocket: options.websocket,
         files: options.files,
         own_keys: options.own_keys,
+        own_calls: options.own_calls,
         background: adam_gateway::background::Background::new(options.background),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1224,6 +1246,11 @@ pub async fn start(options: Options) -> Harness {
         }
         None => router_under(&options.base_path, &options.surfaces, served),
     };
+    let app = if options.signed_stand_in {
+        app.layer(axum::middleware::from_fn(signed_stand_in))
+    } else {
+        app
+    };
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Harness {
         base,
@@ -1233,6 +1260,38 @@ pub async fn start(options: Options) -> Harness {
         pipelines,
         client: reqwest::Client::new(),
     }
+}
+
+/// A request with the edge's headers becomes a signed call of the person in `x-edge-sub`, spent on `x-account-id`.
+async fn signed_stand_in(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let caller = {
+        let read = |name: &str| {
+            request
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        match (read("x-edge-verified").as_deref(), read("x-account-id")) {
+            (Some("1"), Some(account)) => Some(adam_gateway::identity::Caller {
+                person_id: read("x-edge-sub"),
+                account_id: account,
+                azp: Some("test/agent".to_owned()),
+                thread_id: Some("thread-1".to_owned()),
+                message_id: None,
+            }),
+            _ => None,
+        }
+    };
+    if let Some(caller) = caller {
+        request
+            .extensions_mut()
+            .insert(adam_gateway::signed_agents::SignedCall(Ok(caller)));
+    }
+    next.run(request).await
 }
 
 impl Harness {

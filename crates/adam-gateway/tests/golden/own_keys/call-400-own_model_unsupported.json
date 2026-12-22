@@ -1,0 +1,25 @@
+{
+  "route": "call: own model, a door that cannot serve it",
+  "request": {
+    "method": "POST",
+    "path": "/openai/v1/responses",
+    "body": {
+      "model": "own.openai.ok",
+      "input": "hello there",
+      "background": true
+    }
+  },
+  "note": "Background responses and the input token count cannot serve an own model.",
+  "response": {
+    "status": 400,
+    "headers": {},
+    "body": {
+      "error": {
+        "message": "Your own models are served on the Responses, Chat Completions and Messages endpoints only.",
+        "type": "invalid_request_error",
+        "param": "model",
+        "code": "own_model_unsupported"
+      }
+    }
+  }
+}

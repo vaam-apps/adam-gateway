@@ -1,0 +1,24 @@
+{
+  "route": "call: own model, provider rejected the request",
+  "request": {
+    "method": "POST",
+    "path": "/openai/v1/responses",
+    "body": {
+      "model": "own.openai.e422",
+      "input": "hello there"
+    }
+  },
+  "note": "The provider answered a 4xx that is not 401 or 429 (a bad request, a model it will not run, a moderation, a 403). It is the caller's request, not an outage: our own sentence and the provider's status, never its words. Only a 401 refuses the key.",
+  "response": {
+    "status": 400,
+    "headers": {},
+    "body": {
+      "error": {
+        "message": "The provider rejected the request (HTTP 422).",
+        "type": "invalid_request_error",
+        "param": null,
+        "code": "provider_rejected_request"
+      }
+    }
+  }
+}

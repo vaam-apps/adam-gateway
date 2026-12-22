@@ -150,6 +150,33 @@ pub struct ModelExtras {
     pub is_open_weight: bool,
 }
 
+/// Whether the platform charges for a call to a model. The type has no default: every place that builds a [`ModelEntry`]
+/// says which, so a model is never free by an omission.
+///
+/// Only the configured catalogue (which says [`Billing::Priced`]) and the own-key catalogue (which says
+/// [`Billing::NoCharge`], ADR 0137) build an entry. A caller's name, header or body never reaches this field: it is read
+/// from the entry the catalogue found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Billing {
+    /// The call is metered, debited and priced as every platform model is.
+    Priced,
+    /// The platform bills nothing for the call: a person's own model, served on the person's own key. A usage event in
+    /// tokens is written, no debit is made.
+    NoCharge,
+}
+
+impl Billing {
+    /// The word of a usage record. [`Billing::Priced`] is written as no word at all, so a charged record reads as it
+    /// always did.
+    #[must_use]
+    pub const fn record_word(self) -> Option<&'static str> {
+        match self {
+            Self::Priced => None,
+            Self::NoCharge => Some("none"),
+        }
+    }
+}
+
 /// One model of the catalogue.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelEntry {
@@ -179,6 +206,17 @@ pub struct ModelEntry {
     pub price: DisplayPrice,
     /// The OpenRouter fields beyond OpenAI's own.
     pub extras: ModelExtras,
+    /// Whether a call to it is charged.
+    pub billing: Billing,
+}
+
+impl ModelEntry {
+    /// Whether this is a person's own model (served on the person's own key).
+    #[must_use]
+    pub fn is_own(&self) -> bool {
+        self.provider
+            .starts_with(crate::own_keys::catalogue::PROVIDER_PREFIX)
+    }
 }
 
 /// The catalogue port. A method that answers a caller takes the caller (`None`: no identity, the public list), so a
@@ -561,6 +599,7 @@ mod tests {
             max_completion_tokens: 1,
             price: super::DisplayPrice::default(),
             extras: super::ModelExtras::default(),
+            billing: super::Billing::Priced,
         }
     }
 

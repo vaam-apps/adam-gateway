@@ -430,9 +430,20 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         .as_ref()
         .map(|settings| response_store(settings, store_redis.clone()));
     let files = files(&config)?;
-    let own_keys = match &config.own_keys {
-        Some(settings) => Some(Arc::new(own_keys(settings).await?)),
-        None => None,
+    let (own_keys, own_calls) = match &config.own_keys {
+        Some(settings) => {
+            let (keys, meter) = own_keys(settings).await?;
+            let keys = Arc::new(keys);
+            // Calls on own models are served on the signed path only; without it the keys are listed by nobody and called by nobody.
+            let calls = signed_agents.is_some().then(|| {
+                Arc::new(adam_gateway::own_keys::call::OwnCalls::fixed(
+                    Arc::clone(&keys),
+                    meter,
+                ))
+            });
+            (Some(keys), calls)
+        }
+        None => (None, None),
     };
     let configured: Arc<dyn adam_gateway::catalogue::Catalogue> = Arc::new(
         ConfigCatalogue::new(config.models.clone()).with_upstreams(config.upstreams.clone()),
@@ -455,6 +466,7 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let gateway = Arc::new(Gateway {
         catalogue,
         own_keys,
+        own_calls,
         providers,
         transcribers,
         synthesizers,
@@ -528,7 +540,11 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
 /// The own keys (`ownKeys`): the directory in Redis, the read-only vault, the fixed hosts of the providers.
 async fn own_keys(
     settings: &adam_gateway::own_keys::config::OwnKeysSettings,
-) -> Result<adam_gateway::own_keys::OwnKeys> {
+) -> Result<(
+    adam_gateway::own_keys::OwnKeys,
+    Arc<dyn adam_gateway::own_keys::call::OwnMeter>,
+)> {
+    use adam_gateway::own_keys::call::DirectoryMeter;
     use adam_gateway::own_keys::checker::Checker;
     use adam_gateway::own_keys::directory::RedisDirectory;
     use adam_gateway::own_keys::vault::OpenBaoReader;
@@ -549,16 +565,19 @@ async fn own_keys(
         "ownKeys is on for {} provider(s): a person's own model keys are checked and listed here, and read from the vault only when a call needs one",
         settings.providers.len()
     );
+    let directory = Arc::new(RedisDirectory::new(Arc::new(redis), &settings.redis_prefix));
+    let meter: Arc<dyn adam_gateway::own_keys::call::OwnMeter> =
+        Arc::new(DirectoryMeter::new(directory.clone()));
     let keys = adam_gateway::own_keys::OwnKeys::new(
         settings.providers.clone(),
-        Arc::new(RedisDirectory::new(Arc::new(redis), &settings.redis_prefix)),
+        directory,
         Arc::new(vault),
         checker,
         settings.cache_ttl,
     );
     // The keys that ended leave memory even when nobody asks for them again.
     keys.spawn_sweeper();
-    Ok(keys)
+    Ok((keys, meter))
 }
 
 /// The gateway's own Redis of `limits`: the rate limits' counters and the calls in flight.

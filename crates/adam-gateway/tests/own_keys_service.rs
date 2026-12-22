@@ -18,6 +18,7 @@ use serde_json::json;
 
 fn big_entry(provider: OwnProvider, models: usize) -> DirEntry {
     DirEntry {
+        eid: String::new(),
         vault_id: VID.to_owned(),
         version: 1,
         models: (0..models)
@@ -94,6 +95,7 @@ async fn a_key_is_kept_only_for_an_entry_that_still_stands() {
     let w = world().await;
     w.vault.put(VID, OwnProvider::Openai, 1, "k1").await;
     let held = DirEntry {
+        eid: String::new(),
         vault_id: VID.to_owned(),
         version: 1,
         models: vec![],
@@ -164,6 +166,7 @@ async fn a_forget_during_the_vault_read_leaves_nothing_cached() {
     w.vault.put(VID, OwnProvider::Openai, 1, "k1").await;
     w.vault.set_delay(Duration::from_secs(1));
     let held = DirEntry {
+        eid: String::new(),
         vault_id: VID.to_owned(),
         version: 1,
         models: vec![],

@@ -1391,6 +1391,7 @@ async fn a_signed_calls_person_is_the_sub_of_the_verified_prompt_record() {
     use adam_gateway::own_keys::name::OwnModel;
     let own = own_common::world().await;
     let entry = DirEntry {
+        eid: String::new(),
         vault_id: own_common::VID.to_owned(),
         version: 1,
         models: vec![OwnModel {
@@ -1459,6 +1460,7 @@ mod isolation {
 
     fn entry(state: KeyState) -> DirEntry {
         DirEntry {
+            eid: String::new(),
             vault_id: own_common::VID.to_owned(),
             version: 1,
             models: vec![OwnModel {
@@ -1494,8 +1496,20 @@ mod isolation {
             .await
             .unwrap();
         let shared = keys.clone();
+        // The calls on own models are served on the signed path, which this rig is on.
+        let calls = Arc::new(
+            adam_gateway::own_keys::call::OwnCalls::for_stub_servers_only(
+                keys.clone(),
+                Arc::new(adam_gateway::own_keys::call::DirectoryMeter::new(
+                    own.dir.clone(),
+                )),
+                Default::default(),
+                Duration::from_secs(1),
+            ),
+        );
         let world = world_built(None, Limits::default(), |options| {
             options.own_keys = Some(shared);
+            options.own_calls = Some(calls);
         })
         .await;
         let agent = world.key("workload-adam", "agent").await;

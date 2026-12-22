@@ -1,0 +1,26 @@
+{
+  "route": "call: own model, provider said 429",
+  "request": {
+    "method": "POST",
+    "path": "/openai/v1/responses",
+    "body": {
+      "model": "own.openai.e429",
+      "input": "hello there"
+    }
+  },
+  "note": "The provider answered 429. Its Retry-After passes through when it is a whole number of seconds (here 17), and is left out otherwise.",
+  "response": {
+    "status": 429,
+    "headers": {
+      "retry-after": "17"
+    },
+    "body": {
+      "error": {
+        "message": "The provider says your key is over its limit. Retry later.",
+        "type": "rate_limit_error",
+        "param": null,
+        "code": "provider_limited"
+      }
+    }
+  }
+}

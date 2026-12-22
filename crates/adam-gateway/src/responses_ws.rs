@@ -130,6 +130,7 @@ pub(crate) async fn upgrade(
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
+    let on_signed_path = signed.is_some();
     let caller = match signed {
         Some(Extension(SignedCall(outcome))) => outcome.map_err(GatewayError::Signed),
         None => gateway
@@ -138,10 +139,15 @@ pub(crate) async fn upgrade(
             .await
             .map_err(|_| GatewayError::MissingIdentity),
     };
-    let caller = match caller {
+    let mut caller = match caller {
         Ok(caller) => caller,
         Err(error) => return error.into_response(),
     };
+    // The calls of this socket are signed calls only when the upgrade was: otherwise the caller has no person, whatever the edge's
+    // headers said, and a person's own model is an unknown name on every message.
+    if !on_signed_path {
+        caller.person_id = None;
+    }
     let upgrade = match upgrade {
         Ok(upgrade) => upgrade,
         Err(rejection) => return rejection.into_response(),

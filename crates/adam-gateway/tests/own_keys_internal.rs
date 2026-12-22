@@ -20,6 +20,7 @@ fn golden(name: &str) -> Value {
 
 fn entry(version: u64, state: KeyState, last: Option<i64>) -> DirEntry {
     DirEntry {
+        eid: String::new(),
         vault_id: VID.to_owned(),
         version,
         models: vec![OwnModel {

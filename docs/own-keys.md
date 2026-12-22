@@ -1,7 +1,10 @@
 # A person's own model keys
 
-This page is the reference for the gateway's half of the own keys: what it knows, what it never holds and which doors it opens.
-A call that spends a key on a provider is a later change; this one lists, checks and forgets.
+This page is the reference for the gateway's half of the own keys: what it knows, what it never holds, which doors it opens and
+how a call on a person's key is made, counted and kept free of charge.
+
+**Before own keys are switched on, update the reconciler.** A call on an own key writes a usage event marked `billing: none`; a
+reconciler that does not read the mark would debit it. Roll the reconciler out first.
 
 ## What the gateway holds
 
@@ -67,6 +70,92 @@ key" or "no cap". The golden file of each answer is in `crates/adam-gateway/test
 otherwise each other character becomes `-`, then `-` and the first 8 hex digits of the SHA-256 of the exact id are appended, the
 readable part cut first. The gateway keeps the name and the exact id; nobody parses a name back. A platform model id that starts with
 `own.`, or a provider id that starts with `own:`, refuses the start.
+
+## A call on an own model
+
+A run calls the public door with the chat name as the model, on the signed path (the identity headers of a public route never
+unlock a key). The Responses door, the Chat Completions door, the Messages door and the compact route serve it. Background
+responses, the input token count and the speech doors refuse it with `400 own_model_unsupported`.
+
+Served only when the call's person id is the key's owner, the call is spent on that person's own account, the provider is on, the
+key is `ready` and the name is in the person's list. Anything else is `404 model_not_found`, the body an unknown name gets.
+The signed record names no account kind, so the gateway cannot tell an organisation's run from a person's own; the
+orchestrator refuses an own model for an organisation run before it calls the gateway.
+
+In this order: the rate limit and the calls in flight (under one word, before any directory or vault work), the person's entry,
+the daily cap, the key (cache, else the vault by id and version), an adapter for this call at the provider's fixed host. No
+redirect is followed, no proxy that the environment names is used, and no header of the caller and no trace id goes to the provider.
+
+| Answer | When |
+|---|---|
+| `403 own_key_refused` | The provider said 401. The key is `refused` at that version only. |
+| `429 provider_limited` | The provider said 429. Its `Retry-After` passes when it is a whole number of seconds. |
+| `400 provider_rejected_request` | The provider answered another 4xx (a 403 included): the caller's request. Our sentence and the provider's status. |
+| `502 provider_unavailable` | Any other failure of the provider, a timeout, a redirect. The provider's words never leave. |
+| `429 own_key_cap_reached` | The day's tokens are at or over the cap. The provider is not asked. `provider`, `resetsAt`, `Retry-After`. |
+| `503 own_key_unavailable` | The vault is down and the cache is cold, or the directory, the cap or the counters cannot be read. |
+
+No answer leads to a platform key or a platform model. The golden files are the `call-*` files.
+
+**The cap and the count.** The cap counts tokens per person, provider and UTC day, and resets at 00:00:00 UTC. The estimated input
+is booked on the counter in one step with the cap, before the provider is asked; the cap is the one the entry holds at that moment,
+read inside the booking. A booking that cannot be written is a `503`. A call that begins under the cap finishes, so a run may pass it by
+the calls in flight (see below).
+
+The estimate is what is sent, after the history of `previous_response_id` and the files are in: text counts its bytes divided by 4,
+rounded up (a text that starts with `data:` is text), a file counts its bytes divided by 4, an image a flat 1,000 tokens
+(`IMAGE_TOKENS`), audio its bytes divided by 4. The model's name is not counted.
+
+A call that ends keeps at least its booking, whatever ended it (the caller leaving, the provider's timeout, a cut answer, a restart).
+It gives the booking back only when the provider refused it (401, 429) or the connection was never made. The counter then goes to:
+
+* **the provider's count**, only when the answer came to a clean end (a completed or incomplete answer, not a failure) with a count that
+  can be read: the larger of its total and its input plus its output;
+* **otherwise** the larger of the booking and the input the provider counted before the end (Anthropic's opening count), plus the
+  content the provider produced, in bytes divided by 4. Content is every `….delta` event the caller got (text, reasoning, refusal,
+  tool-call arguments, a custom tool's input, audio transcripts, and any kind not known yet: a new kind counts its bytes, not 0), the
+  arguments of a tool call that the gateway holds back until the call is complete, and, if larger, what the finished events say they
+  hold (the same bytes seen as deltas and as a finished item count once). `own_keys/watch.rs` lists the kinds in one place. A cut, a failure, a caller who left and a provider that
+  never counts are all this: a provider that does not count must not make the cap meaningless.
+
+A count is read strictly: negative, too large, not a whole number, or zero is no count. The adapters say so (`Usage::unreadable`, and
+`UpstreamResponse::unreadable_usage` for a whole answer); that flag never leaves the gateway, and the platform is charged the numbers it
+always was. A streamed call is settled at its last event, and when the caller leaves or the stream breaks, not when the connection is
+dropped.
+
+**Calls at the same time** each book only their input. The output of calls that are running together can pass the cap, by at most
+`budget.maxInFlight` calls of one person (the cap on a person's calls in flight, ADR-AG-0004). The next call after they end is counted
+whole.
+
+**Entries.** The directory writes a random id (`eid`) each time a check stores an entry. The booking, the correction, the month's meter
+and a late 401 are all tied to that id, not to the version: a key that is forgotten and stored again at the same version is another
+entry, and an old call's writes do not touch it.
+
+**`served`** (the month's meter) holds only tokens the provider counted. What is estimated goes to the day's counter alone. A call with
+no count that can be read writes no usage event.
+
+**The provider's words never leave.** An error the provider sends in a success (a `200` with an error body, `response.failed`, an
+`error` event) is replaced, whole events at a time, by one sentence, before it reaches the caller or the response store. A provider
+4xx other than 401 and 429 (a 403 included) is `400 provider_rejected_request` with the provider's status and no more; only a 401
+marks the key refused. Metrics, warnings and spans name an own model `own`.
+
+**No charge.** `ModelEntry.billing` has no default: the file's models say `Priced`, the own-key catalogue says `NoCharge`. A usage
+event carries it (`"billing": "none"`, written only then); `Batch::for_call` makes no batch for such a call, for the live debit and
+for the reconciler, and no balance is asked.
+
+## Known limits
+
+- **Header copies in reqwest.** The adapter of a call keeps the key in a wiped buffer and drops it with the call. The request headers
+  that carry it are built by the HTTP client, which keeps its own copy until the request ends; the gateway cannot wipe it.
+- **No resolved-address check of the provider host.** The host is fixed in the code and a redirect is never followed, but the
+  address the name resolves to is not checked (a rebinding of a provider's name is not caught here). The network policy limits what
+  the pod may reach.
+- **An unstreamed answer that is cut, or whose caller leaves, keeps only its booking.** The answer of an unstreamed call is built by
+  the adapter at its end; when the stream behind it breaks first, what the provider had produced is not seen, so only the estimated
+  input is kept. The provider's own output limit bounds what one such call can produce; a call that streams is counted by what was
+  received.
+- **A count that is read from a translated wire** is the adapter's reading: an adapter says when a count it was given could not be
+  read, and a wire whose adapter does not say so is counted by the numbers it gave.
 
 ## Settings
 

@@ -1,0 +1,24 @@
+{
+  "route": "call: own model, provider said 401",
+  "request": {
+    "method": "POST",
+    "path": "/openai/v1/responses",
+    "body": {
+      "model": "own.openai.e401",
+      "input": "hello there"
+    }
+  },
+  "note": "The provider answered 401 to the person's key. The key is now refused: no call is made until a new key passes its check. The answer holds none of the provider's words.",
+  "response": {
+    "status": 403,
+    "headers": {},
+    "body": {
+      "error": {
+        "message": "The provider did not accept your key. Add your key again.",
+        "type": "permission_error",
+        "param": null,
+        "code": "own_key_refused"
+      }
+    }
+  }
+}

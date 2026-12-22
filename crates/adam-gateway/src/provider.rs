@@ -165,8 +165,28 @@ pub struct UpstreamResponse {
     pub content_type: Option<String>,
     /// The transport that answered.
     pub transport: UpstreamTransport,
+    /// The provider's `Retry-After`, in whole seconds, when it sent a number. Only the adapters that serve a person's own key
+    /// read it: it is the one header of a provider's answer that passes on (`429 provider_limited`).
+    pub retry_after: Option<u64>,
+    /// Whether a count the provider gave could not be read and the adapter cleaned it into a small number. Inside the gateway only: a
+    /// call on a person's own key reads it as no count. It is `false` for every adapter that does not say.
+    pub unreadable_usage: bool,
     /// The body.
     pub body: UpstreamBody,
+}
+
+/// The seconds of a `Retry-After` header that holds a whole number of them, at most a day. Anything else is `None`: a date, or
+/// words, are the provider's, and are not passed on.
+#[must_use]
+pub fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|seconds| seconds.min(86_400))
 }
 
 /// A body is whole, or a stream that is forwarded as it arrives.
@@ -321,7 +341,7 @@ pub struct OpenAiCompatible {
     id: String,
     base_url: String,
     wires: Vec<Wire>,
-    key: Option<String>,
+    key: Option<zeroize::Zeroizing<String>>,
     target: ProviderTarget,
     client: reqwest::Client,
     supports: Vec<ResponsesEndpoint>,
@@ -343,12 +363,43 @@ impl OpenAiCompatible {
         genai_name: String,
         read_timeout: Duration,
     ) -> Result<Self, reqwest::Error> {
-        let client = reqwest::Client::builder()
+        Self::build(id, base_url, wires, key, genai_name, read_timeout, false)
+    }
+
+    /// As [`Self::new`], for a provider that is reached directly, whatever proxy the environment names: the call of a person's own key,
+    /// which carries the person's key to the provider's fixed host and to nowhere else.
+    ///
+    /// # Errors
+    /// When the HTTP client cannot be built.
+    pub fn new_direct(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+    ) -> Result<Self, reqwest::Error> {
+        Self::build(id, base_url, wires, key, genai_name, read_timeout, true)
+    }
+
+    fn build(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+        direct: bool,
+    ) -> Result<Self, reqwest::Error> {
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(read_timeout)
             // A provider that redirects is misconfigured; following would send the key elsewhere.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+            .redirect(reqwest::redirect::Policy::none());
+        if direct {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build()?;
         let url = reqwest::Url::parse(base_url).ok();
         let address = url
             .as_ref()
@@ -369,7 +420,7 @@ impl OpenAiCompatible {
             id,
             base_url: base_url.trim_end_matches('/').to_owned(),
             wires,
-            key,
+            key: key.map(zeroize::Zeroizing::new),
             target,
             client,
             supports: Vec::new(),
@@ -417,7 +468,13 @@ impl ModelProvider for OpenAiCompatible {
     }
 
     async fn delete_response(&self, id: &str) -> Result<(), ProviderError> {
-        delete_upstream(&self.client, &self.base_url, self.key.as_deref(), id).await
+        delete_upstream(
+            &self.client,
+            &self.base_url,
+            self.key.as_ref().map(|k| k.as_str()),
+            id,
+        )
+        .await
     }
 
     async fn send(
@@ -434,13 +491,14 @@ impl ModelProvider for OpenAiCompatible {
             call = call.header(name, value);
         }
         if let Some(key) = &self.key {
-            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", key.as_str()))
                 .map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);
             call = call.header(axum::http::header::AUTHORIZATION, value);
         }
         let response = call.body(request.body).send().await.map_err(classify)?;
         let status = response.status().as_u16();
+        let retry_after = retry_after_seconds(response.headers());
         let content_type = response
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
@@ -461,6 +519,8 @@ impl ModelProvider for OpenAiCompatible {
             status,
             content_type,
             transport: UpstreamTransport::Sse,
+            retry_after,
+            unreadable_usage: false,
             body,
         })
     }
@@ -482,7 +542,7 @@ impl ModelProvider for OpenAiCompatible {
             call = call.header(name, value);
         }
         if let Some(key) = &self.key {
-            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", key.as_str()))
                 .map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);
             call = call.header(axum::http::header::AUTHORIZATION, value);
