@@ -585,3 +585,114 @@ async fn the_speech_and_transcription_doors_refuse_an_own_model() {
     assert!(text.contains("own_model_unsupported"), "{text}");
     assert_eq!(r.fake.hits(), 0);
 }
+
+/// SECURITY. A usage that is zero, negative, too large or missing is no count, on every wire an own key speaks: the call is counted
+/// by its estimate (the booking stands), `served` holds nothing, and no usage event is written. The adapter of a translated wire
+/// cleans such a count into a small number for a platform model; for an own key it says so.
+#[tokio::test]
+async fn a_bad_usage_on_a_translated_wire_is_no_count_and_no_event() {
+    let huge = 18_446_744_073_709_551_615_u64;
+    let estimate = est("", "hello there");
+    // (provider, the provider's own usage object, or none for a usage that is missing)
+    let cases = [
+        (
+            OwnProvider::Openai,
+            Some(json!({"input_tokens": -5, "output_tokens": 7, "total_tokens": 2})),
+        ),
+        (
+            OwnProvider::Openai,
+            Some(json!({"input_tokens": huge, "output_tokens": 7})),
+        ),
+        (
+            OwnProvider::Openai,
+            Some(json!({"input_tokens": 0, "output_tokens": 0, "total_tokens": 0})),
+        ),
+        (OwnProvider::Openai, None),
+        (
+            OwnProvider::Anthropic,
+            Some(json!({"input_tokens": -5, "output_tokens": 7})),
+        ),
+        (
+            OwnProvider::Anthropic,
+            Some(json!({"input_tokens": huge, "output_tokens": 7})),
+        ),
+        (
+            OwnProvider::Anthropic,
+            Some(json!({"input_tokens": 0, "output_tokens": 0})),
+        ),
+        (OwnProvider::Anthropic, None),
+        (
+            OwnProvider::Deepinfra,
+            Some(json!({"prompt_tokens": -5, "completion_tokens": 7, "total_tokens": 2})),
+        ),
+        (
+            OwnProvider::Mistral,
+            Some(json!({"prompt_tokens": huge, "completion_tokens": 7})),
+        ),
+        (
+            OwnProvider::Fireworks,
+            Some(json!({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})),
+        ),
+        (OwnProvider::Together, None),
+    ];
+    for (provider, usage) in cases {
+        for stream in [false, true] {
+            let r = rig().await;
+            r.vault.put(VID, provider, 1, KEY).await;
+            let id = if usage.is_some() { "ok" } else { "nocount" };
+            r.dir
+                .put(ALICE, provider, &entry(provider, &[id], 1, None))
+                .await
+                .unwrap();
+            let shown = format!("{} {usage:?} stream={stream}", provider.id());
+            *r.fake.usage_raw.lock().await = usage.clone();
+            let reply = r.responses(&name(provider, id), stream).await;
+            assert_eq!(reply.status, 200, "{shown}: {}", reply.text);
+            let counted = r.wait_day_tokens(provider, estimate).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                r.day_tokens(provider).await,
+                estimate,
+                "{shown} (first read {counted})"
+            );
+            assert!(
+                r.dir.served(ALICE, "2026-12").await.unwrap().is_empty(),
+                "{shown}"
+            );
+            assert!(
+                r.log.events().await.is_empty(),
+                "{shown}: no count, no event"
+            );
+            assert!(
+                !reply.text.contains("unreadable"),
+                "{shown}: the marker is the gateway's: {}",
+                reply.text
+            );
+            assert_eq!(r.debited().await, 0);
+        }
+    }
+}
+
+/// The platform is charged the numbers it always was charged: the new member of the usage changes nothing for a platform model.
+#[tokio::test]
+async fn a_platform_models_usage_is_read_as_before() {
+    use adam_gateway::tokens::Usage;
+    let usage =
+        Usage::from_chat(&json!({"prompt_tokens": -5, "completion_tokens": 7, "total_tokens": 2}))
+            .unwrap();
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.total_tokens),
+        (0, 7, 2)
+    );
+    assert!(usage.unreadable);
+    let fine = Usage::from_chat(&json!({"prompt_tokens": 5, "completion_tokens": 7})).unwrap();
+    assert_eq!(
+        (
+            fine.input_tokens,
+            fine.output_tokens,
+            fine.total_tokens,
+            fine.unreadable
+        ),
+        (5, 7, 12, false)
+    );
+}

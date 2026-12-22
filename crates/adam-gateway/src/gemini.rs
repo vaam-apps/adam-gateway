@@ -372,6 +372,16 @@ impl GeminiDecoder {
                 .unwrap_or(0)
                 .min(input),
             reasoning_tokens: thoughts.map(|t| t.min(output)),
+            unreadable: crate::tokens::is_unreadable(
+                meta,
+                &[
+                    "promptTokenCount",
+                    "candidatesTokenCount",
+                    "thoughtsTokenCount",
+                    "toolUsePromptTokenCount",
+                    "totalTokenCount",
+                ],
+            ),
         })
     }
 

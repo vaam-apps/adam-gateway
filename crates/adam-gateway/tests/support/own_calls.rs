@@ -304,10 +304,18 @@ async fn messages(
     output: u64,
     echoed: &str,
 ) -> Response {
+    // `usage_raw` is the provider's own usage object of the wire; `nocount` sends none.
+    let raw = state.usage_raw.lock().await.clone();
+    let start_usage = raw
+        .clone()
+        .unwrap_or(json!({"input_tokens": input, "output_tokens": 1}));
+    let mut message = json!({"id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": []});
+    if model != "nocount" {
+        message["usage"] = start_usage;
+    }
     let start = event(
         "message_start",
-        &json!({"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": model,
-            "content": [], "usage": {"input_tokens": input, "output_tokens": 1}}}),
+        &json!({"type": "message_start", "message": message}),
     );
     let block = event(
         "content_block_start",
@@ -321,11 +329,11 @@ async fn messages(
         "content_block_stop",
         &json!({"type": "content_block_stop", "index": 0}),
     );
-    let end = event(
-        "message_delta",
-        &json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null},
-            "usage": {"output_tokens": output}}),
-    );
+    let mut end_body = json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}});
+    if model != "nocount" {
+        end_body["usage"] = raw.unwrap_or(json!({"output_tokens": output}));
+    }
+    let end = event("message_delta", &end_body);
     let last = event("message_stop", &json!({"type": "message_stop"}));
     match model {
         "err" => sse(vec![
@@ -363,9 +371,12 @@ async fn chat(
     };
     let first = chunk(json!({"content": "the answer"}), Value::Null);
     let finish = chunk(json!({}), json!("stop"));
+    let usage_body = state.usage_raw.lock().await.clone().unwrap_or(
+        json!({"prompt_tokens": input, "completion_tokens": output, "total_tokens": input + output}),
+    );
     let counted = format!(
         "data: {}\n\n",
-        json!({"id": "c1", "model": model, "choices": [], "usage": {"prompt_tokens": input, "completion_tokens": output, "total_tokens": input + output}})
+        json!({"id": "c1", "model": model, "choices": [], "usage": usage_body})
     );
     let done = "data: [DONE]\n\n".to_owned();
     let tail = if usage {

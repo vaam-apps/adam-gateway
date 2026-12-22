@@ -345,6 +345,9 @@ pub struct MessagesDecoder {
     output: u64,
     thinking_tokens: Option<u64>,
     saw_usage: bool,
+    /// A count of the provider's could not be read, or its output was never counted.
+    bad_usage: bool,
+    saw_output: bool,
     stop: Option<String>,
     blocks: BTreeMap<u64, Block>,
     done: bool,
@@ -366,6 +369,20 @@ impl MessagesDecoder {
 
     fn absorb(&mut self, usage: &Value) {
         self.saw_usage = true;
+        if crate::tokens::is_unreadable(
+            usage,
+            &[
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "output_tokens",
+            ],
+        ) {
+            self.bad_usage = true;
+        }
+        if usage.get("output_tokens").is_some() {
+            self.saw_output = true;
+        }
         // Counts are cumulative: a later one replaces an earlier one, and one that is absent keeps it.
         self.input = number(usage, "input_tokens").unwrap_or(self.input);
         self.cache_write = number(usage, "cache_creation_input_tokens").unwrap_or(self.cache_write);
@@ -392,6 +409,7 @@ impl MessagesDecoder {
             cached_tokens: self.cache_read,
             cache_write_tokens: self.cache_write,
             reasoning_tokens: self.thinking_tokens.map(|t| t.min(self.output)),
+            unreadable: self.bad_usage || !self.saw_output,
         })
     }
 

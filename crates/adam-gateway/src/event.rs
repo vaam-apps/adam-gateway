@@ -324,6 +324,7 @@ mod tests {
     #[test]
     fn counts_before_the_end_are_metered_only_when_the_caller_left() {
         let usage = Usage {
+            unreadable: false,
             input_tokens: 10,
             output_tokens: 2,
             total_tokens: 12,

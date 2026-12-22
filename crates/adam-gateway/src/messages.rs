@@ -1153,6 +1153,7 @@ mod tests {
 
     fn usage() -> Usage {
         Usage {
+            unreadable: false,
             input_tokens: 1000,
             output_tokens: 500,
             total_tokens: 1500,

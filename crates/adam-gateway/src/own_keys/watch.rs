@@ -54,6 +54,10 @@ fn field(usage: &Value, name: &str) -> Result<Option<u64>, ()> {
 /// Read a Responses `usage` object strictly.
 #[must_use]
 pub fn strict(usage: &Value) -> Strict {
+    // The adapter of a translated wire says so when a count the provider gave could not be read.
+    if usage.get("unreadable") == Some(&Value::Bool(true)) {
+        return Strict::Unreadable;
+    }
     let (Ok(input), Ok(output), Ok(total)) = (
         field(usage, "input_tokens"),
         field(usage, "output_tokens"),
@@ -87,6 +91,8 @@ pub struct Observed {
     progress: Option<u64>,
     /// Whether the answer's end was seen.
     pub ended: bool,
+    /// Whether a count the provider gave could not be read, by the adapter or by [`strict`]: the call is then counted by its estimate.
+    unreadable: bool,
 }
 
 fn of_usage(usage: &Usage) -> Option<u64> {
@@ -100,6 +106,9 @@ impl Observed {
     /// What the provider counted, as far as it can be read.
     #[must_use]
     pub fn reported(&self) -> Option<u64> {
+        if self.unreadable {
+            return None;
+        }
         match self.usage {
             Some(Strict::Counted(n)) => Some(n),
             Some(Strict::Unreadable) => None,
@@ -123,10 +132,14 @@ impl Observed {
                 Event::Text(text) | Event::Reasoning(text) => {
                     self.text_bytes += text.len() as u64;
                 }
-                Event::Progress { usage } => self.progress = of_usage(usage),
+                Event::Progress { usage } => {
+                    self.unreadable |= usage.unreadable;
+                    self.progress = of_usage(usage);
+                }
                 Event::Done { meta, .. } | Event::Failed { meta } => {
                     self.ended = true;
                     if let Some(usage) = &meta.usage {
+                        self.unreadable |= usage.unreadable;
                         self.event_usage = of_usage(usage);
                     }
                 }
@@ -151,6 +164,19 @@ fn scrub_value(value: &mut Value) -> bool {
         return true;
     }
     let mut changed = false;
+    if let Some(usage) = object.get_mut("usage").and_then(Value::as_object_mut)
+        && usage.remove("unreadable").is_some()
+    {
+        changed = true;
+    }
+    if let Some(usage) = object
+        .get_mut("response")
+        .and_then(|r| r.get_mut("usage"))
+        .and_then(Value::as_object_mut)
+        && usage.remove("unreadable").is_some()
+    {
+        changed = true;
+    }
     if let Some(error) = object.get_mut("error")
         && !error.is_null()
     {
@@ -182,7 +208,9 @@ fn observe(value: &Value, seen: &mut Observed) {
     {
         seen.ended = true;
         if let Some(usage) = usage {
-            seen.usage = Some(strict(usage));
+            let read = strict(usage);
+            seen.unreadable |= read == Strict::Unreadable && usage.get("unreadable").is_some();
+            seen.usage = Some(read);
         }
     }
 }

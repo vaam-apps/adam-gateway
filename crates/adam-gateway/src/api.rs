@@ -1308,6 +1308,15 @@ impl Recorder {
         let mut meta = meta;
         if own {
             meta.model = None;
+            // A count that cannot be read is no count, and a count of nothing is none: no usage event.
+            if meta.usage.is_some_and(|u| {
+                u.unreadable
+                    || u.total_tokens
+                        .max(u.input_tokens.saturating_add(u.output_tokens))
+                        == 0
+            }) {
+                meta.usage = None;
+            }
         }
         let trace = obs.trace_ids();
         if (200..300).contains(&status) {
