@@ -188,17 +188,17 @@ pub trait OwnKeyDirectory: Send + Sync {
         tokens: u64,
         eid: &str,
     ) -> Result<Reserve, StoreError>;
-    /// Move the day's counter by `delta` (negative to give back), never below 0, while the entry exists.
+    /// Move the day's counter by `delta` (negative to give back), never below 0, while the counter exists. A forget of one provider keeps
+    /// the counter, so a call that ends after it still corrects its booking; only forget-all deletes it, and then nothing brings it back.
     async fn adjust_day(
         &self,
         person: &str,
         provider: OwnProvider,
         day: &str,
         delta: i64,
-        eid: &str,
     ) -> Result<(), StoreError>;
-    /// Add tokens the provider counted to the month's meter of the model `name`, while the entry exists. The day's counter is not
-    /// touched.
+    /// Add tokens the provider counted to the month's meter of the model `name`, while the provider's counter exists (a forget of the
+    /// provider keeps it, forget-all deletes it). The day's counter is not touched.
     async fn add_served(
         &self,
         person: &str,
@@ -206,7 +206,6 @@ pub trait OwnKeyDirectory: Send + Sync {
         name: &str,
         month: &str,
         tokens: u64,
-        eid: &str,
     ) -> Result<(), StoreError>;
     /// Set the state of this very entry (`eid`) at this vault `version`. `false`, and nothing changed, when the person holds another
     /// entry, none, or the same entry at another version (a check replaced the key since).
@@ -478,9 +477,7 @@ impl OwnKeyDirectory for MemoryDirectory {
         let mut inner = self.inner.lock().await;
         inner.epochs.insert(person.to_owned(), fresh_epoch());
         inner.entries.remove(&(person.to_owned(), provider));
-        inner
-            .day
-            .retain(|(p, q, _), _| !(p == person && *q == provider));
+        // The day's counter stays: forgetting a key and checking it again does not restart the cap. Forget-all deletes it.
         Ok(())
     }
 
@@ -556,14 +553,13 @@ impl OwnKeyDirectory for MemoryDirectory {
         provider: OwnProvider,
         day: &str,
         delta: i64,
-        eid: &str,
     ) -> Result<(), StoreError> {
         self.check()?;
         let mut inner = self.inner.lock().await;
-        if inner
-            .entries
-            .get(&(person.to_owned(), provider))
-            .is_none_or(|(e, _)| e.eid != eid)
+        if !inner
+            .day
+            .keys()
+            .any(|(p, q, _)| p == person && *q == provider)
         {
             return Ok(());
         }
@@ -586,14 +582,13 @@ impl OwnKeyDirectory for MemoryDirectory {
         name: &str,
         month: &str,
         tokens: u64,
-        eid: &str,
     ) -> Result<(), StoreError> {
         self.check()?;
         let mut inner = self.inner.lock().await;
-        if inner
-            .entries
-            .get(&(person.to_owned(), provider))
-            .is_none_or(|(e, _)| e.eid != eid)
+        if !inner
+            .day
+            .keys()
+            .any(|(p, q, _)| p == person && *q == provider)
         {
             return Ok(());
         }
@@ -710,7 +705,7 @@ return 1
 /// then stores nothing: the epoch it read is not the one that stands. Keys: the epoch, the entry, the counters. Arguments: the
 /// epoch's time to live, the fresh epoch.
 const REMOVE: &str = r"
-redis.call('DEL', KEYS[2], KEYS[3])
+redis.call('DEL', KEYS[2])
 redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[1])
 return 1
 ";
@@ -757,11 +752,10 @@ redis.call('EXPIRE', KEYS[2], ARGV[3])
 return 1
 ";
 
-/// Move the day's counter by a signed amount, never below 0, while this very entry exists. Keys: the entry, the day's counters. Arguments:
-/// the day, the delta, the counters' time to live, the entry's id.
+/// Move the day's counter by a signed amount, never below 0, while the counters exist (a forget of one provider keeps them; forget-all
+/// deletes them). Keys: the entry (declared, not read), the day's counters. Arguments: the day, the delta, the counters' time to live.
 const ADJUST_DAY: &str = r"
-if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-if (redis.call('HGET', KEYS[1], 'eid') or '') ~= ARGV[4] then return 0 end
+if redis.call('EXISTS', KEYS[2]) == 0 then return 0 end
 local used = tonumber(redis.call('HGET', KEYS[2], ARGV[1]) or '0')
 local now = used + tonumber(ARGV[2])
 if now < 0 then now = 0 end
@@ -770,11 +764,10 @@ redis.call('EXPIRE', KEYS[2], ARGV[3])
 return 1
 ";
 
-/// Add to the month's meter, with the month in the set `forget all` reads, while this very entry exists. Keys: the entry, the set of
-/// months, the month's meter. Arguments: the month, the name, the tokens, the entry's id.
+/// Add to the month's meter, with the month in the set `forget all` reads, while the provider's counters exist. Keys: the day's counters,
+/// the set of months, the month's meter. Arguments: the month, the name, the tokens.
 const ADD_SERVED: &str = r"
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-if (redis.call('HGET', KEYS[1], 'eid') or '') ~= ARGV[4] then return 0 end
 redis.call('SADD', KEYS[2], ARGV[1])
 redis.call('HINCRBY', KEYS[3], ARGV[2], ARGV[3])
 return 1
@@ -1156,7 +1149,6 @@ impl OwnKeyDirectory for RedisDirectory {
         provider: OwnProvider,
         day: &str,
         delta: i64,
-        eid: &str,
     ) -> Result<(), StoreError> {
         let _: u64 = self
             .run(
@@ -1165,12 +1157,7 @@ impl OwnKeyDirectory for RedisDirectory {
                     self.entry_key(person, provider),
                     self.day_key(person, provider),
                 ],
-                &[
-                    day.to_owned(),
-                    delta.to_string(),
-                    (2 * 86_400).to_string(),
-                    eid.to_owned(),
-                ],
+                &[day.to_owned(), delta.to_string(), (2 * 86_400).to_string()],
             )
             .await?;
         Ok(())
@@ -1183,22 +1170,16 @@ impl OwnKeyDirectory for RedisDirectory {
         name: &str,
         month: &str,
         tokens: u64,
-        eid: &str,
     ) -> Result<(), StoreError> {
         let _: u64 = self
             .run(
                 ADD_SERVED,
                 &[
-                    self.entry_key(person, provider),
+                    self.day_key(person, provider),
                     self.months_key(person),
                     self.month_key(person, month),
                 ],
-                &[
-                    month.to_owned(),
-                    name.to_owned(),
-                    tokens.to_string(),
-                    eid.to_owned(),
-                ],
+                &[month.to_owned(), name.to_owned(), tokens.to_string()],
             )
             .await?;
         Ok(())

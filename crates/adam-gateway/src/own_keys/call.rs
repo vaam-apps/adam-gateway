@@ -77,17 +77,16 @@ pub trait OwnMeter: Send + Sync {
         eid: &str,
     ) -> Result<Reserve, StoreError>;
 
-    /// Move the day's counter by `delta`, never below 0, only while the person holds this very entry.
+    /// Move the day's counter by `delta`, never below 0, while the counter exists: a forget of one provider keeps it.
     async fn adjust(
         &self,
         person: &str,
         provider: OwnProvider,
         day: &str,
         delta: i64,
-        eid: &str,
     ) -> Result<(), StoreError>;
 
-    /// Add what the provider counted to the month's meter of the model `name`, only while the person holds this very entry.
+    /// Add what the provider counted to the month's meter of the model `name`, while the provider's counter exists.
     async fn served(
         &self,
         person: &str,
@@ -95,7 +94,6 @@ pub trait OwnMeter: Send + Sync {
         name: &str,
         month: &str,
         tokens: u64,
-        eid: &str,
     ) -> Result<(), StoreError>;
 
     /// Move "last used" forward to `at` (unix seconds).
@@ -155,9 +153,8 @@ impl OwnMeter for DirectoryMeter {
         provider: OwnProvider,
         day: &str,
         delta: i64,
-        eid: &str,
     ) -> Result<(), StoreError> {
-        self.dir.adjust_day(person, provider, day, delta, eid).await
+        self.dir.adjust_day(person, provider, day, delta).await
     }
 
     async fn served(
@@ -167,10 +164,9 @@ impl OwnMeter for DirectoryMeter {
         name: &str,
         month: &str,
         tokens: u64,
-        eid: &str,
     ) -> Result<(), StoreError> {
         self.dir
-            .add_served(person, provider, name, month, tokens, eid)
+            .add_served(person, provider, name, month, tokens)
             .await
     }
 
@@ -477,7 +473,7 @@ impl OwnCall {
         if delta != 0 {
             failed |= self
                 .meter
-                .adjust(&self.person, self.provider, &self.day, delta, &self.eid)
+                .adjust(&self.person, self.provider, &self.day, delta)
                 .await
                 .is_err();
         }
@@ -490,7 +486,6 @@ impl OwnCall {
                     &self.name,
                     &self.month,
                     counted,
-                    &self.eid,
                 )
                 .await
                 .is_err();
@@ -518,7 +513,6 @@ impl OwnCall {
                     self.provider,
                     &self.day,
                     -i64::try_from(self.booked).unwrap_or(i64::MAX),
-                    &self.eid,
                 )
                 .await
                 .is_err()

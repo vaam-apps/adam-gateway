@@ -18,7 +18,7 @@ use futures_util::Stream;
 use futures_util::stream::BoxStream;
 use serde_json::{Value, json};
 
-use super::call::{Outcome, OwnCall};
+use super::call::{IMAGE_TOKENS, Outcome, OwnCall};
 use crate::event::{Chunk, Event};
 use crate::provider::ProviderError;
 use crate::tokens::Usage;
@@ -174,53 +174,61 @@ impl Observed {
     }
 }
 
-/// The members of an event that hold content, by their name, in a finished event.
-const CONTENT_MEMBERS: [&str; 6] = [
-    "text",
-    "arguments",
-    "transcript",
-    "refusal",
-    "input",
-    "delta",
+/// The members that are not content: ids and types, and the words that only say what an item is (its role, its status, its object).
+const NOT_CONTENT: [&str; 11] = [
+    "id",
+    "type",
+    "item_id",
+    "call_id",
+    "response_id",
+    "container_id",
+    "role",
+    "status",
+    "object",
+    "model",
+    "phase",
 ];
 
-fn text_len(value: &Value, member: &str) -> u64 {
-    value
-        .get(member)
-        .and_then(Value::as_str)
-        .map_or(0, |text| text.len() as u64)
+/// The bytes of every string in a JSON value, except what is an id or a type; an image counts a flat amount, whatever its size (the
+/// same [`IMAGE_TOKENS`] as an image in the input), and its picture is not counted as text.
+fn string_bytes(value: &Value) -> u64 {
+    match value {
+        Value::String(text) => text.len() as u64,
+        Value::Array(items) => items.iter().map(string_bytes).sum(),
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("image_generation_call") {
+                return IMAGE_TOKENS * 4;
+            }
+            map.iter()
+                .filter(|(key, _)| !NOT_CONTENT.contains(&key.as_str()))
+                .map(|(_, member)| string_bytes(member))
+                .sum()
+        }
+        _ => 0,
+    }
 }
 
 /// The content of an event or a body, counted by what kind of event it is. Every kind that sends the caller content is here, in
 /// one place:
 ///
+/// * `….partial_image`: a flat amount for the picture;
 /// * `….delta` (`output_text`, `reasoning_text`, `reasoning_summary_text`, `refusal`, `function_call_arguments`,
-///   `custom_tool_call_input`, `mcp_call_arguments`, `audio.transcript`, and any kind not known yet): the bytes of `delta`;
-/// * `….done` (`output_text.done`, `content_part.done`, `output_item.done`, `function_call_arguments.done`, …): the bytes of what it
-///   holds, as a whole copy by kind; an item holds its `arguments`, its `input` and the `text` of its content and summary;
+///   `custom_tool_call_input`, `mcp_call_arguments`, `audio.transcript`, `code_interpreter_call`, and any kind not known yet): every
+///   string in `delta`, whether it is one string or an object;
+/// * `….done` (`output_text.done`, `content_part.done`, `output_item.done`, …): every string in the event but its ids and types, as a
+///   whole copy by kind. An item holds its code and outputs (interpreter), its output (MCP), its diff (patch), its commands (shell),
+///   its encrypted content (reasoning), its refusal parts, its arguments and its text; an image in it counts a flat amount;
 /// * any other event that has a `delta` or a `text`: those bytes (an event kind that is not known counts its bytes, not 0);
 /// * a whole body: its output items, as a finished copy.
 fn count_content(kind: &str, value: &Value, seen: &mut Observed) {
-    if kind.ends_with(".delta") {
-        seen.deltas = seen.deltas.saturating_add(text_len(value, "delta"));
+    if kind.ends_with(".partial_image") {
+        seen.deltas = seen.deltas.saturating_add(IMAGE_TOKENS * 4);
+    } else if kind.ends_with(".delta") {
+        seen.deltas = seen
+            .deltas
+            .saturating_add(value.get("delta").map_or(0, string_bytes));
     } else if kind.ends_with(".done") {
-        let mut bytes: u64 = CONTENT_MEMBERS.iter().map(|m| text_len(value, m)).sum();
-        for holder in [value.get("item"), value.get("part")].into_iter().flatten() {
-            bytes += CONTENT_MEMBERS
-                .iter()
-                .map(|m| text_len(holder, m))
-                .sum::<u64>();
-            for list in ["content", "summary"] {
-                bytes += holder
-                    .get(list)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|part| text_len(part, "text") + text_len(part, "transcript"))
-                    .sum::<u64>();
-            }
-        }
-        *seen.finished.entry(kind.to_owned()).or_default() += bytes;
+        *seen.finished.entry(kind.to_owned()).or_default() += string_bytes(value);
     } else if !matches!(
         kind,
         "" | "response.created"
@@ -231,9 +239,9 @@ fn count_content(kind: &str, value: &Value, seen: &mut Observed) {
             | "response.failed"
             | "error"
     ) {
-        seen.deltas = seen
-            .deltas
-            .saturating_add(text_len(value, "delta") + text_len(value, "text"));
+        seen.deltas = seen.deltas.saturating_add(
+            value.get("delta").map_or(0, string_bytes) + value.get("text").map_or(0, string_bytes),
+        );
     }
 }
 
@@ -394,30 +402,43 @@ pub fn scrub_body(body: &[u8], seen: &mut Observed) -> Option<Bytes> {
     }
     observe(&value, seen);
     seen.ended = true;
-    if let Some(output) = value.get("output").and_then(Value::as_array) {
-        let mut bytes = 0;
-        for item in output {
-            bytes += CONTENT_MEMBERS
-                .iter()
-                .map(|m| text_len(item, m))
-                .sum::<u64>();
-            for list in ["content", "summary"] {
-                bytes += item
-                    .get(list)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|part| text_len(part, "text") + text_len(part, "transcript"))
-                    .sum::<u64>();
-            }
-        }
-        *seen.finished.entry("body".to_owned()).or_default() += bytes;
+    if let Some(output) = value.get("output") {
+        *seen.finished.entry("body".to_owned()).or_default() += string_bytes(output);
     }
     if scrub_value(&mut value) {
         Some(Bytes::from(value.to_string()))
     } else {
         Some(Bytes::copy_from_slice(body))
     }
+}
+
+/// The most that is assembled into one whole answer (an unstreamed call's): past it the call is refused.
+pub const MAX_WHOLE: usize = 64 << 20;
+
+/// The whole answer of a streamed one: the `response` of its last terminal event (`response.completed`, `.incomplete` or `.failed`), as
+/// the JSON an unstreamed call returns. `None` when the stream never ended with one.
+#[must_use]
+pub fn whole_answer(raw: &[u8]) -> Option<Bytes> {
+    let text = String::from_utf8_lossy(raw);
+    let mut whole = None;
+    for block in text.split("\n\n") {
+        let data: Vec<&str> = block
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
+            .collect();
+        let Ok(value) = serde_json::from_str::<Value>(&data.join("\n")) else {
+            continue;
+        };
+        if matches!(
+            value.get("type").and_then(Value::as_str),
+            Some("response.completed" | "response.incomplete" | "response.failed")
+        ) && let Some(response) = value.get("response")
+        {
+            whole = Some(Bytes::from(response.to_string()));
+        }
+    }
+    whole
 }
 
 /// A streamed answer of a call on a person's own key.
@@ -438,6 +459,12 @@ impl Watched {
             seen: Observed::default(),
             call: Some(call),
         }
+    }
+
+    /// What the provider counted and the answer ended cleanly with, as far as it has been seen.
+    #[must_use]
+    pub fn reported(&self) -> Option<u64> {
+        self.seen.reported()
     }
 
     /// Settle the call now, from a task of its own, with what has been seen.

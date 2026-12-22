@@ -113,7 +113,7 @@ async fn an_error_after_text_and_tool_arguments_are_counted() {
     // A tool call with 400 bytes of arguments, and then the stream breaks.
     let r = rig().await;
     let _ = r.responses(&name(OwnProvider::Openai, "tool"), true).await;
-    let want = input_tokens("hello there") + 100;
+    let want = input_tokens("hello there") + 101;
     assert_eq!(
         r.wait_day_tokens(OwnProvider::Openai, want).await,
         want,
@@ -237,10 +237,12 @@ async fn a_key_forgotten_and_added_again_during_a_call_keeps_its_own_counter() {
     let (reply, ()) = tokio::join!(calling, replacing);
     assert_eq!(reply.status, 200);
     tokio::time::sleep(Duration::from_millis(300)).await;
+    // The day's counter is the person's and the provider's, not the entry's: a forget keeps it, so the old call's booking (3) stays, the
+    // 3000 are added to it, and the call's correction (147) lands on the same counter.
     assert_eq!(
         r.day_tokens(OwnProvider::Openai).await,
-        3000,
-        "the old call corrected the counter of the key that came after it"
+        3150,
+        "the counter of the day carries on across the forget"
     );
 }
 

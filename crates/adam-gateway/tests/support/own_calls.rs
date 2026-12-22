@@ -262,6 +262,60 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
         "unknown" => Some("response.something_new.delta"),
         _ => None,
     };
+    // A finished item that carries 40,000 bytes of one kind of content, and then the stream breaks.
+    if let Some(kind) = model.strip_prefix("item-") {
+        let big = "x".repeat(40_000);
+        let item = match kind {
+            "interp" => {
+                json!({"type": "code_interpreter_call", "id": "i1", "container_id": "c", "code": big,
+                "outputs": [{"type": "logs", "logs": "ok"}]})
+            }
+            "mcp" => {
+                json!({"type": "mcp_call", "id": "m1", "name": "f", "arguments": "{}", "output": big})
+            }
+            "patch" => json!({"type": "apply_patch_call", "id": "p1", "call_id": "c",
+                "operation": {"type": "update_file", "path": "a", "diff": big}}),
+            "shell" => json!({"type": "shell_call", "id": "s1", "call_id": "c",
+                "action": {"commands": ["x".repeat(20_000), "y".repeat(20_000)]}}),
+            "encrypted" => {
+                json!({"type": "reasoning", "id": "r1", "summary": [], "encrypted_content": big})
+            }
+            "refusal" => json!({"type": "message", "id": "m", "role": "assistant",
+                "content": [{"type": "refusal", "refusal": big}]}),
+            // One image: a flat amount, whatever the size of its picture.
+            _ => {
+                json!({"type": "image_generation_call", "id": "g1", "result": "x".repeat(400_000)})
+            }
+        };
+        let done = event(
+            "response.output_item.done",
+            &json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+        );
+        return cut(vec![created.clone(), done]);
+    }
+    // Three partial images of 100,000 bytes each.
+    if model == "partialimages" {
+        let mut events = vec![created.clone()];
+        for _ in 0..3 {
+            events.push(event(
+                "response.image_generation_call.partial_image",
+                &json!({"type": "response.image_generation_call.partial_image", "item_id": "g1", "partial_image_index": 0,
+                    "partial_image_b64": "x".repeat(100_000)}),
+            ));
+        }
+        return cut(events);
+    }
+    // An object `delta` of 100 bytes in 400 pieces.
+    if model == "objectdelta" {
+        let mut events = vec![created.clone()];
+        for _ in 0..400 {
+            events.push(event(
+                "response.code_interpreter_call.delta",
+                &json!({"type": "response.code_interpreter_call.delta", "item_id": "i1", "delta": {"code": "x".repeat(60), "log": "y".repeat(40)}}),
+            ));
+        }
+        return gated_after(state.gate.clone(), events);
+    }
     // The same 400 bytes of arguments twice, as deltas and as the finished item, and a clean end without a count.
     if model == "argsboth" {
         let mut events = vec![created.clone()];
@@ -608,12 +662,11 @@ impl OwnMeter for ToggleMeter {
         provider: OwnProvider,
         day: &str,
         delta: i64,
-        eid: &str,
     ) -> Result<(), StoreError> {
         if self.write_down.load(Ordering::SeqCst) {
             return Err(StoreError);
         }
-        self.inner.adjust(person, provider, day, delta, eid).await
+        self.inner.adjust(person, provider, day, delta).await
     }
     async fn served(
         &self,
@@ -622,13 +675,12 @@ impl OwnMeter for ToggleMeter {
         name: &str,
         month: &str,
         tokens: u64,
-        eid: &str,
     ) -> Result<(), StoreError> {
         if self.write_down.load(Ordering::SeqCst) {
             return Err(StoreError);
         }
         self.inner
-            .served(person, provider, name, month, tokens, eid)
+            .served(person, provider, name, month, tokens)
             .await
     }
     async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError> {
@@ -766,6 +818,15 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
                 "big",
                 "tool",
                 "argsboth",
+                "item-interp",
+                "item-mcp",
+                "item-patch",
+                "item-shell",
+                "item-encrypted",
+                "item-refusal",
+                "item-image",
+                "partialimages",
+                "objectdelta",
                 "argsdelta",
                 "refusal",
                 "custom",

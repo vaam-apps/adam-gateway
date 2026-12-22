@@ -718,7 +718,7 @@ async fn two_calls_racing_for_the_last_tokens_are_both_counted_and_the_next_is_r
 /// SECURITY. A `forget` during a call: the call may finish, nothing it used is written back, the key is gone from the cache
 /// and the next call is an unknown name at once.
 #[tokio::test]
-async fn a_forget_during_a_call_lets_it_finish_and_brings_nothing_back() {
+async fn a_forget_during_a_call_lets_it_finish_and_it_still_counts() {
     let r = rig().await;
     let model = name(OwnProvider::Openai, "gate");
     let calling = async { r.responses(&model, true).await };
@@ -748,12 +748,14 @@ async fn a_forget_during_a_call_lets_it_finish_and_brings_nothing_back() {
             .unwrap()
             .is_none()
     );
+    // The day's counter and the month's meter are the provider's, not the entry's: a forget keeps them, so the call that ends after it
+    // still counts (the rule before the follow-up deleted the counter with the entry; only forget-all does now).
     assert_eq!(
         r.day_tokens(OwnProvider::Openai).await,
-        0,
-        "the counter did not come back"
+        150,
+        "the call that ended after the forget counted"
     );
-    assert!(r.dir.served(ALICE, "2026-12").await.unwrap().is_empty());
+    assert_eq!(r.dir.served(ALICE, "2026-12").await.unwrap()[&model], 150);
     assert!(
         r.keys.cache().is_empty().await,
         "the key did not come back to the cache"
