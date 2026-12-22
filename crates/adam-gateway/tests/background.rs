@@ -743,3 +743,87 @@ async fn a_later_create_continues_from_a_background_response_by_replaying_its_hi
     assert!(sent.get("previous_response_id").is_none());
     assert!(sent["input"].as_array().unwrap().len() >= 3);
 }
+
+async fn create_raw(harness: &Harness, body: &str) -> reqwest::Response {
+    call(harness, reqwest::Method::POST, RESPONSES, "acc_a")
+        .header("content-type", "application/json")
+        .body(body.to_owned())
+        .send()
+        .await
+        .unwrap()
+}
+
+/// The create is judged on the request the gateway parsed and sends on, not on a second reading of the bytes: a member
+/// written twice means what the parser takes (the last), so the check and the upstream see the same value.
+#[tokio::test]
+async fn a_member_written_twice_is_judged_as_it_is_parsed_without_a_store() {
+    let harness = start(Options {
+        models: Some(models()),
+        ..Options::default()
+    })
+    .await;
+    for body in [
+        r#"{"model":"m-json","input":"hi","background":false,"background":true}"#,
+        r#"{"background":false,"model":"m-json","input":"hi","background":true}"#,
+    ] {
+        let response = create_raw(&harness, body).await;
+        assert_eq!(response.status(), 400, "{body}");
+        let answer: Value = response.json().await.unwrap();
+        assert_eq!(answer["error"]["code"], "background_requires_store");
+    }
+    assert!(harness.stub.seen.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_member_written_twice_runs_as_a_background_create_or_not_at_all() {
+    let (harness, _) = gateway(Options::default()).await;
+    let response = create_raw(
+        &harness,
+        r#"{"model":"m-json","input":"hi","background":false,"background":true}"#,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let queued: Value = response.json().await.unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["background"], true);
+    let id = queued["id"].as_str().unwrap().to_owned();
+    wait_for(&harness, "acc_a", &id, "completed").await;
+    // The task called the provider as a plain streamed create.
+    let seen = harness.stub.seen.lock().await;
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].body.get("background").is_none());
+    drop(seen);
+
+    // The other order is a plain create, and it goes up as one.
+    let (harness, _) = gateway(Options::default()).await;
+    let response = create_raw(
+        &harness,
+        r#"{"model":"m-json","input":"hi","background":true,"background":false}"#,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["status"],
+        "completed"
+    );
+    let seen = harness.stub.seen.lock().await;
+    assert_eq!(seen[0].body["background"], false);
+}
+
+#[tokio::test]
+async fn background_that_is_not_a_boolean_is_refused_before_any_call() {
+    let (harness, _) = gateway(Options::default()).await;
+    for value in ["\"true\"", "1", "\"yes\"", "{}", "[true]"] {
+        let body = format!(r#"{{"model":"m-json","input":"hi","background":{value}}}"#);
+        let response = create_raw(&harness, &body).await;
+        assert_eq!(response.status(), 400, "{body}");
+        let answer: Value = response.json().await.unwrap();
+        assert_eq!(answer["error"]["code"], "invalid_request", "{body}");
+    }
+    // `null` and `false` still mean a plain create.
+    for value in ["null", "false"] {
+        let body = format!(r#"{{"model":"m-json","input":"hi","background":{value}}}"#);
+        assert_eq!(create_raw(&harness, &body).await.status(), 200, "{body}");
+    }
+    assert_eq!(harness.stub.seen.lock().await.len(), 2);
+}
