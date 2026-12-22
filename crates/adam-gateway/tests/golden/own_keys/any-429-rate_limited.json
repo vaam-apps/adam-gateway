@@ -1,0 +1,16 @@
+{
+  "route": "every route",
+  "request": {
+    "method": "GET",
+    "path": "/internal/own-keys/p-7f3a"
+  },
+  "note": "The orchestrator's key is over its rate limit on the signed path.",
+  "response": {
+    "status": 429,
+    "headers": {},
+    "body": {
+      "class": "rate_limited",
+      "message": "The caller's key is over its rate limit."
+    }
+  }
+}

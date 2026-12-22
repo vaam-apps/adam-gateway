@@ -63,8 +63,13 @@ impl World {
 
     /// A person's prompt key of `kind`, sealed as the identity provider seals a `prompt` certificate.
     async fn device(&self, kind: &str) -> Signer {
+        self.device_of(PERSON, kind).await
+    }
+
+    /// The prompt key of the person `sub`.
+    async fn device_of(&self, sub: &str, kind: &str) -> Signer {
         let signer = Signer::generate(false);
-        let record = signer.prompt_record(PERSON, "device-1", kind, NOW - 100, NOW + 10_000);
+        let record = signer.prompt_record(sub, "device-1", kind, NOW - 100, NOW + 10_000);
         self.store
             .put(&signer.kid, &seal(&self.idp, &signer.kid, &record))
             .await;
@@ -1247,4 +1252,741 @@ async fn a_caller_of_the_stream_gets_its_error_item_and_any_other_the_compact_fo
             assert_eq!(r.error_code, code, "{accept}");
         }
     }
+}
+
+// --- the own keys: the internal API's signature, and the person of a signed call -------------------------------------------
+
+#[path = "own_common.rs"]
+mod own_common;
+
+/// A signed request to the internal API of the own keys: a `Request-Signature` over the method, the path and the body.
+fn internal_request(
+    signer: &Signer,
+    audience: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> axum::http::Request<axum::body::Body> {
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(
+            "request-signature",
+            signer.request_signature(audience, method, path, None, body, NOW),
+        );
+    if !body.is_empty() {
+        request = request.header("content-type", "application/json");
+    }
+    request.body(axum::body::Body::from(body.to_vec())).unwrap()
+}
+
+/// The internal API admits the orchestrator's workload signature and nothing else: another kind of workload, a person's key,
+/// a signature for another audience, a replay, and a call with no signature are all refused.
+#[tokio::test]
+async fn the_internal_api_of_the_own_keys_admits_only_the_orchestrators_workload_signature() {
+    use tower::ServiceExt as _;
+    let mut shared = None;
+    let world = world_built(None, Limits::default(), |options| {
+        shared = options.signed_agents.clone();
+    })
+    .await;
+    let signed = shared.expect("the signed path");
+    let own = own_common::world().await;
+    let router = adam_gateway::own_keys::internal::router(own.keys.clone(), signed);
+    let path = "/internal/own-keys/person-1";
+
+    let leaf = world
+        .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
+        .await;
+    let request = internal_request(&leaf, AUDIENCE, "GET", path, b"");
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(
+        response.status(),
+        200,
+        "the orchestrator's leaf is admitted"
+    );
+    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+        .await
+        .unwrap();
+    let answered: Value = ciborium::from_reader(body.as_ref()).unwrap();
+    assert_eq!(answered, json!({"providers": []}));
+
+    // Another kind of workload, even a valid one, is a 403 `forbidden`.
+    for (name, kind) in [
+        ("workload-adam", "agent"),
+        ("someone", "phone"),
+        ("x", "web"),
+    ] {
+        let other = world
+            .workload(&format!("{kind}:{name}"), "chat", kind)
+            .await;
+        let response = router
+            .clone()
+            .oneshot(internal_request(&other, AUDIENCE, "GET", path, b""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{kind}");
+    }
+    // A signature for another audience, a signature for another path, none at all: 401.
+    let again = world
+        .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
+        .await;
+    for request in [
+        internal_request(&again, "other-service", "GET", path, b""),
+        {
+            let mut request =
+                internal_request(&again, AUDIENCE, "GET", "/internal/own-keys/other", b"");
+            *request.uri_mut() = path.parse().unwrap();
+            request
+        },
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(path)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    ] {
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 401);
+    }
+    // The same signed request twice is a replay.
+    let once = internal_request(
+        &leaf,
+        AUDIENCE,
+        "DELETE",
+        "/internal/own-keys/person-1",
+        b"",
+    );
+    let (parts, _) = once.into_parts();
+    let first = axum::http::Request::from_parts(parts.clone(), axum::body::Body::empty());
+    let second = axum::http::Request::from_parts(parts, axum::body::Body::empty());
+    assert_eq!(router.clone().oneshot(first).await.unwrap().status(), 204);
+    assert_eq!(
+        router.clone().oneshot(second).await.unwrap().status(),
+        401,
+        "a replay"
+    );
+    // The edge's own stamp opens nothing here.
+    let response = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(path)
+                .header("x-edge-verified", "1")
+                .header("x-account-id", "person-1")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+}
+
+/// A signed agent call names the person by the `sub` of the prompt record the gateway verified: the person's own models are in
+/// the list that call reads, and nobody else's are.
+#[tokio::test]
+async fn a_signed_calls_person_is_the_sub_of_the_verified_prompt_record() {
+    use adam_gateway::own_keys::OwnProvider;
+    use adam_gateway::own_keys::directory::{DirEntry, KeyState};
+    use adam_gateway::own_keys::name::OwnModel;
+    let own = own_common::world().await;
+    let entry = DirEntry {
+        vault_id: own_common::VID.to_owned(),
+        version: 1,
+        models: vec![OwnModel {
+            name: "own.openai.gpt-4.1".into(),
+            id: "gpt-4.1".into(),
+            label: "GPT".into(),
+        }],
+        state: KeyState::Ready,
+        cap: None,
+        last_used_at: None,
+    };
+    own.dir
+        .put(PERSON, OwnProvider::Openai, &entry)
+        .await
+        .unwrap();
+    own.dir
+        .put("somebody-else", OwnProvider::Mistral, &entry)
+        .await
+        .unwrap();
+    let keys = own.keys.clone();
+    let world = world_built(None, Limits::default(), |options| {
+        options.own_keys = Some(keys);
+    })
+    .await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let list = |path: &'static str| {
+        let signature = agent.request_signature(AUDIENCE, "GET", path, None, b"", NOW);
+        with(
+            world
+                .harness
+                .client
+                .get(format!("{}{path}", world.harness.base))
+                .header("request-signature", signature),
+            &prompt(&device, NOW - 30),
+        )
+        // What the agent makes up is nothing on this path.
+        .header("x-edge-verified", "1")
+        .header("x-account-id", "acc_victim")
+        .header("x-edge-sub", "acc_victim")
+    };
+    let response = list("/openai/v1/models").send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"own.openai.gpt-4.1"), "{ids:?}");
+    assert!(!ids.iter().any(|id| id.contains("mistral")), "{ids:?}");
+}
+
+// --- the own keys: a person's own models, on the signed path alone ------------------------------------------------------------
+
+const OWN_NAME: &str = "own.openai.gpt-4.1";
+const OWN_UNKNOWN: &str = "own.openai.nothing";
+
+mod isolation {
+    use super::*;
+    use adam_gateway::own_keys::checker::Checker;
+    use adam_gateway::own_keys::directory::{DirEntry, KeyState, OwnKeyDirectory};
+    use adam_gateway::own_keys::name::OwnModel;
+    use adam_gateway::own_keys::{OwnKeys, OwnProvider};
+
+    fn entry(state: KeyState) -> DirEntry {
+        DirEntry {
+            vault_id: own_common::VID.to_owned(),
+            version: 1,
+            models: vec![OwnModel {
+                name: OWN_NAME.into(),
+                id: "gpt-4.1".into(),
+                label: "GPT 4.1".into(),
+            }],
+            state,
+            cap: None,
+            last_used_at: None,
+        }
+    }
+
+    struct Rig {
+        world: World,
+        own: own_common::World,
+        keys: Arc<OwnKeys>,
+        agent: Signer,
+    }
+
+    /// `alice` holds a ready key at openai; the deployment serves `on`.
+    async fn rig(on: &[OwnProvider]) -> Rig {
+        let own = own_common::world().await;
+        let keys = Arc::new(OwnKeys::new(
+            on.iter().copied(),
+            own.dir.clone(),
+            own.vault.clone(),
+            Checker::for_stub_servers_only(Default::default(), Duration::from_secs(1)).unwrap(),
+            Duration::from_secs(60),
+        ));
+        own.dir
+            .put("alice", OwnProvider::Openai, &entry(KeyState::Ready))
+            .await
+            .unwrap();
+        let shared = keys.clone();
+        let world = world_built(None, Limits::default(), |options| {
+            options.own_keys = Some(shared);
+        })
+        .await;
+        let agent = world.key("workload-adam", "agent").await;
+        Rig {
+            world,
+            own,
+            keys,
+            agent,
+        }
+    }
+
+    impl Rig {
+        /// A signed GET as `person`.
+        async fn get(&self, path: &'static str, person: &str) -> (u16, Value) {
+            let device = self.world.device_of(person, "phone").await;
+            let signature = self
+                .agent
+                .request_signature(AUDIENCE, "GET", path, None, b"", NOW);
+            answer(with(
+                self.world
+                    .harness
+                    .client
+                    .get(format!("{}{path}", self.world.harness.base))
+                    .header("request-signature", signature),
+                &prompt(&device, NOW - 30),
+            ))
+            .await
+        }
+
+        /// A signed call as `person`.
+        async fn call(&self, person: &str, model: &str) -> (u16, Value) {
+            let device = self.world.device_of(person, "phone").await;
+            answer(with(
+                self.world
+                    .called(&self.agent, &json!({"model": model, "input": "hi"})),
+                &prompt(&device, NOW - 30),
+            ))
+            .await
+        }
+    }
+
+    fn ids(list: &Value) -> Vec<String> {
+        list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn all_on() -> Vec<OwnProvider> {
+        OwnProvider::ALL.to_vec()
+    }
+
+    #[tokio::test]
+    async fn the_owner_sees_their_models_and_nobody_else_does() {
+        let r = rig(&all_on()).await;
+        for path in ["/openai/v1/models", "/anthropic/v1/models"] {
+            let (status, alice) = r.get(path, "alice").await;
+            assert_eq!(status, 200);
+            assert!(
+                ids(&alice).contains(&OWN_NAME.to_owned()),
+                "{path}: {alice}"
+            );
+            for other in ["bob", "alice2", "ALICE"] {
+                let (_, list) = r.get(path, other).await;
+                assert!(
+                    ids(&list).iter().all(|id| !id.starts_with("own.")),
+                    "{other}: {list}"
+                );
+            }
+        }
+    }
+
+    /// Whatever an edge-path request says, it is the public list: a person's keys are never read from an identity header.
+    #[tokio::test]
+    async fn an_edge_stamp_names_no_person() {
+        let r = rig(&all_on()).await;
+        let public = |extra: &[(&str, &str)]| {
+            let mut request = r
+                .world
+                .harness
+                .client
+                .get(format!("{}/openai/v1/models", r.world.harness.base))
+                .header("x-edge-verified", "1")
+                .header("x-account-id", "alice");
+            for (name, value) in extra {
+                request = request.header(*name, *value);
+            }
+            request
+        };
+        for extra in [
+            &[][..],
+            &[("x-edge-sub", "alice")],
+            &[("x-edge-sub", "alice"), ("x-person-id", "alice")],
+        ] {
+            let list: Value = public(extra).send().await.unwrap().json().await.unwrap();
+            assert!(
+                ids(&list).iter().all(|id| !id.starts_with("own.")),
+                "{extra:?}"
+            );
+        }
+        assert_eq!(
+            r.world
+                .harness
+                .client
+                .get(format!(
+                    "{}/openai/v1/models/{OWN_NAME}",
+                    r.world.harness.base
+                ))
+                .header("x-edge-verified", "1")
+                .header("x-account-id", "alice")
+                .header("x-edge-sub", "alice")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        // The same holds for a call on the edge path: it is an unknown model.
+        let (status, _) = answer_json(
+            r.world
+                .harness
+                .client
+                .post(format!("{}/openai/v1/responses", r.world.harness.base))
+                .header("x-edge-verified", "1")
+                .header("x-account-id", "alice")
+                .header("x-edge-sub", "alice")
+                .json(&json!({"model": OWN_NAME, "input": "hi"})),
+        )
+        .await;
+        assert_eq!(status, 404);
+    }
+
+    fn without(body: &Value, name: &str) -> String {
+        body.to_string().replace(name, "<name>")
+    }
+
+    #[tokio::test]
+    async fn another_person_who_reads_or_calls_the_name_gets_what_an_unknown_name_gets() {
+        let r = rig(&all_on()).await;
+        r.own
+            .vault
+            .put(own_common::VID, OwnProvider::Openai, 1, "sk-ALICE")
+            .await;
+        for prefix in ["/openai/v1/models", "/anthropic/v1/models"] {
+            let own_path: &'static str = Box::leak(format!("{prefix}/{OWN_NAME}").into_boxed_str());
+            let unknown_path: &'static str =
+                Box::leak(format!("{prefix}/{OWN_UNKNOWN}").into_boxed_str());
+            assert_eq!(r.get(own_path, "alice").await.0, 200, "{prefix}");
+            let (bob_status, bob) = r.get(own_path, "bob").await;
+            let (unknown_status, unknown) = r.get(unknown_path, "bob").await;
+            assert_eq!((bob_status, unknown_status), (404, 404), "{prefix}");
+            assert_eq!(
+                without(&bob, OWN_NAME),
+                without(&unknown, OWN_UNKNOWN),
+                "{prefix}"
+            );
+        }
+        let (status, bob) = r.call("bob", OWN_NAME).await;
+        let (unknown_status, unknown) = r.call("bob", OWN_UNKNOWN).await;
+        assert_eq!((status, unknown_status), (404, 404));
+        assert_eq!(bob["error"]["code"], "model_not_found");
+        assert_eq!(without(&bob, OWN_NAME), without(&unknown, OWN_UNKNOWN));
+        assert_eq!(r.own.vault.reads(), 0, "bob's call never read alice's key");
+        assert_eq!(r.own.stub.hits(), 0);
+    }
+
+    /// An organisation's spend never unlocks a person's key: a caller whose account is not the person is shown none.
+    #[tokio::test]
+    async fn an_account_that_is_not_the_person_is_shown_no_own_model() {
+        use adam_gateway::catalogue::{Catalogue, ConfigCatalogue};
+        use adam_gateway::identity::Caller;
+        use adam_gateway::own_keys::catalogue::OwnKeyCatalogue;
+        let own = own_common::world().await;
+        own.dir
+            .put("alice", OwnProvider::Openai, &entry(KeyState::Ready))
+            .await
+            .unwrap();
+        let catalogue =
+            OwnKeyCatalogue::new(Arc::new(ConfigCatalogue::new(vec![])), own.keys.clone());
+        let caller = |account: &str, person: Option<&str>| Caller {
+            account_id: account.to_owned(),
+            person_id: person.map(str::to_owned),
+            azp: None,
+            thread_id: None,
+            message_id: None,
+        };
+        let names = |models: Vec<Arc<adam_gateway::catalogue::ModelEntry>>| {
+            models.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
+        };
+        let own_account = caller("alice", Some("alice"));
+        assert_eq!(
+            names(catalogue.models(Some(&own_account)).await),
+            [OWN_NAME]
+        );
+        assert!(
+            catalogue
+                .model(Some(&own_account), OWN_NAME)
+                .await
+                .is_some()
+        );
+        for refused in [
+            caller("an-organisation", Some("alice")),
+            caller("alice", None),
+            caller("alice", Some("bob")),
+            caller("bob", Some("bob")),
+        ] {
+            assert!(names(catalogue.models(Some(&refused)).await).is_empty());
+            assert!(catalogue.model(Some(&refused), OWN_NAME).await.is_none());
+        }
+        assert!(catalogue.models(None).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_and_a_provider_that_is_off_are_gone_from_the_list_and_not_callable() {
+        let r = rig(&all_on()).await;
+        r.own
+            .dir
+            .set_state("alice", OwnProvider::Openai, 1, KeyState::Refused)
+            .await
+            .unwrap();
+        let (_, list) = r.get("/openai/v1/models", "alice").await;
+        assert!(ids(&list).iter().all(|id| !id.starts_with("own.")));
+        assert_eq!(r.call("alice", OWN_NAME).await.0, 404);
+        // The deployment switched the provider off: a stored, ready key is off with it.
+        let off = rig(&[OwnProvider::Anthropic, OwnProvider::Mistral]).await;
+        let (_, list) = off.get("/openai/v1/models", "alice").await;
+        assert!(
+            ids(&list).iter().all(|id| !id.starts_with("own.")),
+            "{list}"
+        );
+        assert_eq!(
+            off.get("/openai/v1/models/own.openai.gpt-4.1", "alice")
+                .await
+                .0,
+            404
+        );
+        assert_eq!(off.call("alice", OWN_NAME).await.0, 404);
+        let status = off.keys.status("alice").await.unwrap();
+        // Status leaves it out: "no news", never `refused` (that is the provider's own refusal of a key).
+        assert!(status.is_empty(), "{status:?}");
+        // `forget` still reaches it: an erasure never depends on what is switched on.
+        off.keys.forget("alice", "openai").await.unwrap();
+        assert!(
+            off.own
+                .dir
+                .get("alice", OwnProvider::Openai)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A store that does not answer is a 503 on a call and on a read of the name, never a 404; a list shows the platform's models.
+    #[tokio::test]
+    async fn a_store_that_does_not_answer_is_a_503_never_a_missing_key() {
+        let r = rig(&all_on()).await;
+        r.own.dir.set_down(true);
+        let (status, body) = r.call("alice", OWN_NAME).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (503, Some("own_key_unavailable"))
+        );
+        for path in [
+            "/openai/v1/models/own.openai.gpt-4.1",
+            "/anthropic/v1/models/own.openai.gpt-4.1",
+        ] {
+            let (status, body) = r.get(path, "alice").await;
+            assert_eq!(
+                (status, body["error"]["code"].as_str()),
+                (503, Some("own_key_unavailable")),
+                "{path}"
+            );
+        }
+        let (status, list) = r.get("/openai/v1/models", "alice").await;
+        assert_eq!(status, 200);
+        assert!(ids(&list).iter().all(|id| !id.starts_with("own.")));
+        // Counting the input tokens of an own model is a call too: a store that does not answer is a 503, never a 404.
+        let device = r.world.device_of("alice", "phone").await;
+        let path = "/openai/v1/responses/input_tokens";
+        let data = serde_json::to_vec(&json!({"model": OWN_NAME, "input": "hi"})).unwrap();
+        let signed = r
+            .agent
+            .signed_body("POST", path, "application/json", &data, NOW + 60);
+        let (status, body) = answer(with(
+            r.world.post_signed(path, &signed),
+            &prompt(&device, NOW - 30),
+        ))
+        .await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (503, Some("own_key_unavailable")),
+            "{body}"
+        );
+        assert_eq!(
+            r.call("alice", "m-json").await.0,
+            200,
+            "the platform's models are untouched"
+        );
+    }
+}
+
+/// A signed body through the real verifier: a CBOR payload of a check and of a cap is read as the signer wrote it; a signed JSON
+/// payload is refused; a body that was changed after it was signed is refused before a handler reads it.
+#[tokio::test]
+async fn signed_put_bodies_go_through_the_real_verifier() {
+    use tower::ServiceExt as _;
+    let mut shared = None;
+    let world = world_built(None, Limits::default(), |options| {
+        shared = options.signed_agents.clone();
+    })
+    .await;
+    let own = own_common::world().await;
+    own.vault
+        .put(
+            own_common::VID,
+            adam_gateway::own_keys::OwnProvider::Openai,
+            1,
+            "k",
+        )
+        .await;
+    own.stub
+        .say(own_common::Script::ok(json!([{"id": "gpt-4.1"}])))
+        .await;
+    let router = adam_gateway::own_keys::internal::router(own.keys.clone(), shared.unwrap());
+    let leaf = world
+        .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
+        .await;
+    let cbor = |value: &Value| {
+        let mut out = Vec::new();
+        ciborium::into_writer(value, &mut out).unwrap();
+        out
+    };
+    let put = |path: &str, content_type: &str, data: &[u8]| {
+        let signed = leaf.signed_body("PUT", path, content_type, data, NOW + 60);
+        let mut request = axum::http::Request::builder()
+            .method("PUT")
+            .uri(path)
+            .header("content-type", &signed.content_type);
+        if let Some(header) = &signed.header {
+            request = request.header("stream-header", header);
+        }
+        request
+            .body(axum::body::Body::from(signed.body.clone()))
+            .unwrap()
+    };
+    let check = "/internal/own-keys/person-1/openai";
+    let body = cbor(&json!({"vaultId": own_common::VID, "version": 1, "dailyTokens": 40}));
+    let response = router
+        .clone()
+        .oneshot(put(check, "application/cbor", &body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let entry = adam_gateway::own_keys::directory::OwnKeyDirectory::get(
+        own.dir.as_ref(),
+        "person-1",
+        adam_gateway::own_keys::OwnProvider::Openai,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(entry.cap, Some(40), "the signed payload was read");
+    let cap = "/internal/own-keys/person-1/openai/cap";
+    let response = router
+        .clone()
+        .oneshot(put(
+            cap,
+            "application/cbor",
+            &cbor(&json!({"dailyTokens": 7})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+    // A signed JSON payload is refused.
+    let response = router
+        .clone()
+        .oneshot(put(cap, "application/json", br#"{"dailyTokens": 9}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    // A body changed after it was signed does not reach a handler.
+    let mut changed = put(cap, "application/cbor", &cbor(&json!({"dailyTokens": 1})));
+    let tampered = {
+        let (parts, body) = changed.into_parts();
+        let mut bytes = axum::body::to_bytes(body, 1 << 16).await.unwrap().to_vec();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        changed = axum::http::Request::from_parts(parts, axum::body::Body::from(bytes));
+        changed
+    };
+    let response = router.clone().oneshot(tampered).await.unwrap();
+    assert_eq!(response.status(), 401);
+    assert_eq!(
+        adam_gateway::own_keys::directory::OwnKeyDirectory::get(
+            own.dir.as_ref(),
+            "person-1",
+            adam_gateway::own_keys::OwnProvider::Openai
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .cap,
+        Some(7)
+    );
+}
+
+/// The signed path's own refusals reach the internal API's caller as themselves, through the real verifier: a key over its rate
+/// limit is a 429, a body over the limit a 413, a media type that is not the signed wire's a 415, and none of them a 401.
+#[tokio::test]
+async fn the_signed_paths_own_refusals_are_not_a_401_on_the_internal_api() {
+    use tower::ServiceExt as _;
+    let mut shared = None;
+    let world = world_built(
+        None,
+        Limits {
+            key_requests: 2,
+            ..Limits::default()
+        },
+        |options| {
+            shared = options.signed_agents.clone();
+        },
+    )
+    .await;
+    let own = own_common::world().await;
+    let router = adam_gateway::own_keys::internal::router(own.keys.clone(), shared.unwrap());
+    let leaf = world
+        .workload("orchestrator:ns/sa", "ns/sa", "orchestrator")
+        .await;
+    let class = |response: axum::http::Response<axum::body::Body>| async move {
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let class = ciborium::from_reader::<Value, _>(body.as_ref())
+            .ok()
+            .and_then(|v| v["class"].as_str().map(str::to_owned));
+        (status, class)
+    };
+    let path = "/internal/own-keys/person-1";
+
+    // A body over the limit: a signed octet-stream of more than the path's limit.
+    let big = vec![b'x'; (1 << 20) + 64];
+    let signed = leaf.signed_body(
+        "PUT",
+        "/internal/own-keys/person-1/openai/cap",
+        "application/octet-stream",
+        &big,
+        NOW + 60,
+    );
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/internal/own-keys/person-1/openai/cap")
+        .header("content-type", &signed.content_type)
+        .body(axum::body::Body::from(signed.body.clone()))
+        .unwrap();
+    assert_eq!(
+        class(router.clone().oneshot(request).await.unwrap()).await,
+        (413, Some("too_large".to_owned()))
+    );
+
+    // A media type that is not the signed wire's.
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/internal/own-keys/person-1/openai/cap")
+        .header("content-type", "application/vnd.another.cose+cbor-seq; v=2")
+        .body(axum::body::Body::from(b"x".to_vec()))
+        .unwrap();
+    assert_eq!(
+        class(router.clone().oneshot(request).await.unwrap()).await,
+        (415, Some("unsupported_media_type".to_owned()))
+    );
+
+    // The key's own limit: two requests in the window, the third is refused as such. The first two were used above.
+    let again = |n: u64| {
+        let mut request = internal_request(&leaf, AUDIENCE, "GET", path, b"");
+        let _ = n;
+        *request.method_mut() = axum::http::Method::GET;
+        request
+    };
+    let mut seen = Vec::new();
+    for n in 0..3 {
+        seen.push(class(router.clone().oneshot(again(n)).await.unwrap()).await);
+    }
+    assert!(
+        seen.contains(&(429, Some("rate_limited".to_owned()))),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().all(|(status, _)| *status != 401),
+        "a refusal that is not the signature's is never a 401: {seen:?}"
+    );
 }

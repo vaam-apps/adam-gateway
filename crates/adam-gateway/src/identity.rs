@@ -24,6 +24,10 @@ pub const DEFAULT_CLIENT: &str = "x-edge-kind";
 pub struct Caller {
     /// The account the spend is booked to.
     pub account_id: String,
+    /// The person the verified token names (its `sub`), only where the gateway verified the token itself: on the signed path, the
+    /// `sub` of the person's prompt record. The edge path has none, whatever headers it carries: a person's own model key is looked
+    /// up by this and by nothing else, never by the account (an organisation's spend may use it), a header or a body.
+    pub person_id: Option<String>,
     /// The kind of client that signed, when the edge stamped one. It rides on the usage record as `azp`.
     pub azp: Option<String>,
     /// The thread the person's signed prompt names. Only a signed agent's call has one ([`crate::signed_agents`]); it goes
@@ -121,6 +125,7 @@ impl CallerIdentity for EdgeHeaders {
         let azp = self.client.as_ref().and_then(|name| read(headers, name));
         Ok(Caller {
             account_id,
+            person_id: None,
             azp,
             thread_id: None,
             message_id: None,
@@ -152,6 +157,7 @@ impl CallerIdentity for OpenForDevelopment {
     async fn caller(&self, headers: &HeaderMap) -> Result<Caller, IdentityError> {
         Ok(self.inner.caller(headers).await.unwrap_or(Caller {
             account_id: OPEN_ACCOUNT.to_owned(),
+            person_id: None,
             azp: None,
             thread_id: None,
             message_id: None,

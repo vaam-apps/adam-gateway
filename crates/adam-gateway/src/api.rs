@@ -89,6 +89,8 @@ pub struct Gateway {
     /// What a person's files and images become toward each provider (`providers[].files`, ADR-AG-0009). `None` when no provider
     /// sets `files`: no call is touched.
     pub files: Option<Arc<crate::input_files::Files>>,
+    /// A person's own model keys (`ownKeys`), when the deployment turns them on. Off by default.
+    pub own_keys: Option<Arc<crate::own_keys::OwnKeys>>,
 }
 
 /// Where each provider-compatible surface is served, under the service's base path. Every surface
@@ -250,10 +252,48 @@ async fn ready(State(gateway): State<Arc<Gateway>>) -> StatusCode {
     }
 }
 
-async fn list_models(State(gateway): State<Arc<Gateway>>) -> Json<Value> {
+/// The caller of a model list, when there is one: the public list is open to everybody. A person's own models are listed only to
+/// a call that the signed path decided: the person is the `sub` of the prompt record the gateway verified itself. A request on the
+/// edge path, with whatever stamp, is the public list: a public route trusts no identity header with a person's keys.
+pub(crate) fn list_caller(signed: Option<SignedCall>) -> Option<Caller> {
+    signed.and_then(|SignedCall(outcome)| outcome.ok())
+}
+
+/// A call or a read of a model named `own.…` while the store of the person's keys does not answer is never answered as "no such
+/// model": it is `503 own_key_unavailable`. Only a caller who may have own models (the person, spending their own account) is
+/// asked, so the answer says nothing about anybody else.
+pub(crate) async fn own_gate(
+    gateway: &Gateway,
+    caller: Option<&Caller>,
+    name: &str,
+) -> Result<(), GatewayError> {
+    if !name.starts_with("own.") {
+        return Ok(());
+    }
+    let (Some(keys), Some(caller)) = (&gateway.own_keys, caller) else {
+        return Ok(());
+    };
+    let Some(person) = caller
+        .person_id
+        .as_deref()
+        .filter(|p| *p == caller.account_id)
+    else {
+        return Ok(());
+    };
+    keys.resolve(person, name)
+        .await
+        .map(|_| ())
+        .map_err(|_| GatewayError::OwnKeyUnavailable)
+}
+
+async fn list_models(
+    State(gateway): State<Arc<Gateway>>,
+    signed: Option<Extension<SignedCall>>,
+) -> Json<Value> {
+    let caller = list_caller(signed.map(|Extension(call)| call));
     let data: Vec<Value> = gateway
         .catalogue
-        .models(None)
+        .models(caller.as_ref())
         .await
         .iter()
         .map(|model| model.to_json())
@@ -261,8 +301,16 @@ async fn list_models(State(gateway): State<Arc<Gateway>>) -> Json<Value> {
     Json(json!({"object": "list", "data": data}))
 }
 
-async fn get_model(State(gateway): State<Arc<Gateway>>, Path(id): Path<String>) -> Response {
-    match gateway.catalogue.model(None, &id).await {
+async fn get_model(
+    State(gateway): State<Arc<Gateway>>,
+    Path(id): Path<String>,
+    signed: Option<Extension<SignedCall>>,
+) -> Response {
+    let caller = list_caller(signed.map(|Extension(call)| call));
+    if let Err(error) = own_gate(&gateway, caller.as_ref(), &id).await {
+        return error.into_response();
+    }
+    match gateway.catalogue.model(caller.as_ref(), &id).await {
         Some(model) => Json(model.to_json()).into_response(),
         None => GatewayError::ModelNotFound(id).into_response(),
     }
@@ -473,6 +521,17 @@ pub(crate) async fn admit(
         .map(str::to_owned);
     // The stored response the create continues, when it was read to route the call.
     let mut previous = None;
+    // A call to a person's own model, with the store of the keys down, is never made on a guess: not "no key", not "no cap".
+    if asked.starts_with("own.")
+        && let Some(keys) = &gateway.own_keys
+        && let Some(person) = caller
+            .person_id
+            .as_deref()
+            .filter(|p| *p == caller.account_id)
+        && keys.resolve(person, &asked).await.is_err()
+    {
+        return Err(GatewayError::OwnKeyUnavailable);
+    }
     let entry = match gateway.catalogue.shared(Some(&caller), &asked).await {
         None => gateway
             .catalogue

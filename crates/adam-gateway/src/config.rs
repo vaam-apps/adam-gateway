@@ -131,6 +131,8 @@ pub struct FileConfig {
     /// when a model of its kind (`transcription`, `speech`) is in the catalogue.
     #[serde(default)]
     pub speech: SpeechSection,
+    /// A person's own model keys (ADR 0137). Off when absent.
+    pub own_keys: Option<crate::own_keys::config::OwnKeysSection>,
 }
 
 /// `speech`: what the speech doors accept.
@@ -2119,6 +2121,7 @@ impl Rules for FileConfig {
         errors.extend(self.surfaces.rules());
         errors.extend(self.responses.websocket.rules());
         errors.extend(self.responses.background.rules());
+        errors.extend(crate::own_keys::config::rules(self));
         if self.listen.port == Some(0) {
             errors.push(FileError::rule(
                 "listen.port",
@@ -3060,6 +3063,8 @@ pub struct Config {
     pub files: Option<FilesSettings>,
     /// The limits of the speech doors (`speech`).
     pub speech: crate::transcriptions::SpeechSettings,
+    /// A person's own model keys (`ownKeys`), when the file turns them on.
+    pub own_keys: Option<crate::own_keys::config::OwnKeysSettings>,
     /// The limits of the speech synthesis door (`speech.synthesis`).
     pub synthesis: crate::synthesis::SynthesisSettings,
     /// The live dictation session's limits and timings (`speech.stream`).
@@ -3561,6 +3566,7 @@ impl Config {
             .collect();
         let base_path =
             BasePath::parse(file.listen.base_path.as_deref().unwrap_or("/")).unwrap_or_default();
+        let own_keys = crate::own_keys::config::resolve(file, &mut errors);
         let catalog = match base_path.catalog(&file.catalog).build() {
             Ok(catalog) => Some(catalog),
             Err(faults) => {
@@ -3622,6 +3628,7 @@ impl Config {
                 Some(client),
             ),
             signed_agents,
+            own_keys,
             limits,
             responses,
             budget_mode: match BudgetModeSetting::parse(file.budget.mode.as_deref())

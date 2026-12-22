@@ -1,0 +1,20 @@
+{
+  "route": "check",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/acme",
+    "body": {
+      "vaultId": "0123456789abcdef0123456789abcdef",
+      "version": 1,
+      "dailyTokens": null
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {},
+    "body": {
+      "class": "unknown_provider",
+      "message": "The provider is not one the gateway serves."
+    }
+  }
+}

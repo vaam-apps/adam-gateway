@@ -1,0 +1,22 @@
+{
+  "route": "check",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/openai",
+    "body": {
+      "vaultId": "0123456789abcdef0123456789abcdef",
+      "version": 2,
+      "dailyTokens": null
+    }
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "retry-after": "5"
+    },
+    "body": {
+      "class": "vault_unavailable",
+      "message": "The key could not be read from the vault."
+    }
+  }
+}

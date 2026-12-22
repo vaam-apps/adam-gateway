@@ -48,6 +48,10 @@ pub enum GatewayError {
     /// The rate limit's counters, or the count of calls in flight, could not be read, and the gateway fails closed.
     #[error("rate limit unavailable")]
     LimitUnavailable,
+    /// A call names a person's own model and the store of the person's keys, caps and counters does not answer. The call is
+    /// never made on a guess: an unreadable cap is not "no cap", and an unreadable entry is not "no key".
+    #[error("own key unavailable")]
+    OwnKeyUnavailable,
     /// The person already has `budget.maxInFlight` metered calls in flight (ADR-AG-0004).
     #[error("too many calls in flight")]
     TooManyInFlight {
@@ -277,6 +281,13 @@ impl GatewayError {
                 None,
                 "The rate limit could not be checked right now. Retry shortly.".to_owned(),
             ),
+            Self::OwnKeyUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                "own_key_unavailable",
+                None,
+                "Your own model key could not be used right now. Retry shortly.".to_owned(),
+            ),
             Self::Upstream(ProviderError::Timeout) => (
                 StatusCode::GATEWAY_TIMEOUT,
                 "upstream_error",
@@ -427,6 +438,7 @@ impl GatewayError {
             }
             // A slot is free when a call ends, which nobody can foretell: a second is a polite first wait.
             Self::TooManyInFlight { .. } => Some(HeaderValue::from_static("1")),
+            Self::OwnKeyUnavailable => Some(HeaderValue::from_static("5")),
             Self::ModelBusy { retry_after, .. } => {
                 HeaderValue::try_from(retry_after.to_string()).ok()
             }

@@ -1027,6 +1027,8 @@ pub struct Options {
     pub synthesis: adam_gateway::synthesis::SynthesisSettings,
     /// The live dictation session's limits.
     pub stream: adam_gateway::speech_stream::StreamSettings,
+    /// A person's own model keys, as `main` builds them: the catalogue then lists the caller's own models.
+    pub own_keys: Option<Arc<adam_gateway::own_keys::OwnKeys>>,
 }
 
 impl Default for Options {
@@ -1063,6 +1065,7 @@ impl Default for Options {
             synthesizers: HashMap::new(),
             synthesis: adam_gateway::synthesis::SynthesisSettings::default(),
             stream: adam_gateway::speech_stream::StreamSettings::default(),
+            own_keys: None,
         }
     }
 }
@@ -1161,18 +1164,26 @@ pub async fn start(options: Options) -> Harness {
     let (mode, source) = options
         .budget
         .unwrap_or((BudgetMode::Off, Arc::new(Unwired)));
+    let configured: Arc<dyn adam_gateway::catalogue::Catalogue> = Arc::new(
+        ConfigCatalogue::new(options.models.unwrap_or_else(|| {
+            vec![
+                entry("m-json", "json-model", &["text"]),
+                entry("m-stream", "stream-model", &["text", "image"]),
+                entry("m-fail", "fail-model", &["text"]),
+                entry("m-late-fail", "late-fail-model", &["text"]),
+            ]
+        }))
+        .with_upstreams(options.upstreams),
+    );
+    let catalogue: Arc<dyn adam_gateway::catalogue::Catalogue> = match &options.own_keys {
+        Some(keys) => Arc::new(adam_gateway::own_keys::catalogue::OwnKeyCatalogue::new(
+            configured,
+            Arc::clone(keys),
+        )),
+        None => configured,
+    };
     let gateway = Arc::new(Gateway {
-        catalogue: Arc::new(
-            ConfigCatalogue::new(options.models.unwrap_or_else(|| {
-                vec![
-                    entry("m-json", "json-model", &["text"]),
-                    entry("m-stream", "stream-model", &["text", "image"]),
-                    entry("m-fail", "fail-model", &["text"]),
-                    entry("m-late-fail", "late-fail-model", &["text"]),
-                ]
-            }))
-            .with_upstreams(options.upstreams),
-        ),
+        catalogue,
         providers: HashMap::from([("stub".to_owned(), provider)]),
         transcribers: options.transcribers,
         speech: options.speech,
@@ -1201,6 +1212,7 @@ pub async fn start(options: Options) -> Harness {
         telemetry,
         websocket: options.websocket,
         files: options.files,
+        own_keys: options.own_keys,
         background: adam_gateway::background::Background::new(options.background),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

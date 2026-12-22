@@ -1,0 +1,20 @@
+{
+  "route": "check",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/openai",
+    "body": {
+      "vaultId": "not-a-vault-id",
+      "version": 0,
+      "dailyTokens": null
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {},
+    "body": {
+      "class": "bad_request",
+      "message": "The request is not what the route reads."
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "route": "check",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/fireworks",
+    "body": {
+      "vaultId": "0123456789abcdef0123456789abcdef",
+      "version": 3,
+      "dailyTokens": 200000
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {},
+    "body": {
+      "models": [
+        {
+          "name": "own.fireworks.accounts-fireworks-models-llama-v3p1-70b--d64d1665",
+          "id": "accounts/fireworks/models/llama-v3p1-70b-instruct",
+          "label": "Llama 3.1 70B Instruct"
+        },
+        {
+          "name": "own.fireworks.gpt-oss-20b",
+          "id": "gpt-oss-20b",
+          "label": "gpt-oss-20b"
+        }
+      ]
+    }
+  }
+}

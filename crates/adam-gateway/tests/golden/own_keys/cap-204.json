@@ -1,0 +1,14 @@
+{
+  "route": "cap",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/openai/cap",
+    "body": {
+      "dailyTokens": 200000
+    }
+  },
+  "response": {
+    "status": 204,
+    "headers": {}
+  }
+}

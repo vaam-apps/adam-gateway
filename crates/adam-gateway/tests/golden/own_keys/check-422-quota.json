@@ -1,0 +1,20 @@
+{
+  "route": "check",
+  "request": {
+    "method": "PUT",
+    "path": "/internal/own-keys/p-7f3a/openai",
+    "body": {
+      "vaultId": "0123456789abcdef0123456789abcdef",
+      "version": 1,
+      "dailyTokens": null
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {},
+    "body": {
+      "class": "quota",
+      "message": "The provider says the key has no credit."
+    }
+  }
+}
