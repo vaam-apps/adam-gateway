@@ -1391,6 +1391,7 @@ async fn a_signed_calls_person_is_the_sub_of_the_verified_prompt_record() {
     use adam_gateway::own_keys::name::OwnModel;
     let own = own_common::world().await;
     let entry = DirEntry {
+        eid: String::new(),
         vault_id: own_common::VID.to_owned(),
         version: 1,
         models: vec![OwnModel {
@@ -1459,6 +1460,7 @@ mod isolation {
 
     fn entry(state: KeyState) -> DirEntry {
         DirEntry {
+            eid: String::new(),
             vault_id: own_common::VID.to_owned(),
             version: 1,
             models: vec![OwnModel {

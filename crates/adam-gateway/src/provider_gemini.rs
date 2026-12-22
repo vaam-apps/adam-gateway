@@ -150,6 +150,7 @@ impl ModelProvider for GeminiGenerateContent {
                 content_type: Some("application/json".to_owned()),
                 transport: UpstreamTransport::Sse,
                 retry_after: None,
+                unreadable_usage: false,
                 body: UpstreamBody::Full(body),
             });
         }
@@ -163,6 +164,7 @@ impl ModelProvider for GeminiGenerateContent {
                 content_type: Some("text/event-stream".to_owned()),
                 transport: UpstreamTransport::Sse,
                 retry_after: None,
+                unreadable_usage: false,
                 body: UpstreamBody::Stream(
                     translated_chunks(bytes, model, body, GeminiDecoder::new()).boxed(),
                 ),
@@ -174,6 +176,7 @@ impl ModelProvider for GeminiGenerateContent {
                 content_type: Some("application/json".to_owned()),
                 transport: UpstreamTransport::Sse,
                 retry_after: None,
+                unreadable_usage: false,
                 body: UpstreamBody::Full(Bytes::from(whole.to_string())),
             })
         }

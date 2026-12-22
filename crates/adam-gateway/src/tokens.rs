@@ -79,8 +79,7 @@ impl Usage {
             cached_tokens: cached,
             cache_write_tokens: written.min(input - cached),
             reasoning_tokens: reasoning.map(|r| r.min(output)),
-            unreadable: is_unreadable(usage, &["input_tokens", "output_tokens", "total_tokens"])
-                || usage.get("unreadable") == Some(&Value::Bool(true)),
+            unreadable: is_unreadable(usage, &["input_tokens", "output_tokens", "total_tokens"]),
         })
     }
 }
@@ -138,10 +137,6 @@ impl Usage {
         }
         if let Some(reasoning) = self.reasoning_tokens {
             value["output_tokens_details"] = serde_json::json!({"reasoning_tokens": reasoning});
-        }
-        // Only a count that could not be read says so, and only so that a call on a person's own key can tell it from a small one.
-        if self.unreadable {
-            value["unreadable"] = serde_json::json!(true);
         }
         value
     }

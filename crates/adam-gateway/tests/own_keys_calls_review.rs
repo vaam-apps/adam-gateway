@@ -142,7 +142,7 @@ async fn a_counter_that_can_be_read_but_not_written_refuses_the_call() {
 #[tokio::test]
 async fn a_usage_that_is_zero_negative_or_huge_is_not_a_small_count() {
     let model = ok_name();
-    let estimate = est(&model, "hello there");
+    let estimate = est(&model, "hello there") + 3;
     for (usage, day, served) in [
         (
             json!({"input_tokens": 5000, "output_tokens": 500, "total_tokens": 0}),
@@ -592,7 +592,8 @@ async fn the_speech_and_transcription_doors_refuse_an_own_model() {
 #[tokio::test]
 async fn a_bad_usage_on_a_translated_wire_is_no_count_and_no_event() {
     let huge = 18_446_744_073_709_551_615_u64;
-    let estimate = est("", "hello there");
+    // A completed answer without a usable count counts its booking and its text ("the answer": 10 bytes, 3 tokens).
+    let estimate = est("", "hello there") + 3;
     // (provider, the provider's own usage object, or none for a usage that is missing)
     let cases = [
         (

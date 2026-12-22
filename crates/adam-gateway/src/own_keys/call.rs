@@ -67,26 +67,27 @@ pub trait OwnMeter: Send + Sync {
         day: &str,
     ) -> Result<u64, StoreError>;
 
-    /// Book `tokens` on the day's counter, in one step with the cap.
+    /// Book `tokens` on the day's counter, in one step with the cap the entry holds at that moment.
     async fn reserve(
         &self,
         person: &str,
         provider: OwnProvider,
         day: &str,
         tokens: u64,
-        cap: Option<u64>,
+        eid: &str,
     ) -> Result<Reserve, StoreError>;
 
-    /// Move the day's counter by `delta`, never below 0.
+    /// Move the day's counter by `delta`, never below 0, only while the person holds this very entry.
     async fn adjust(
         &self,
         person: &str,
         provider: OwnProvider,
         day: &str,
         delta: i64,
+        eid: &str,
     ) -> Result<(), StoreError>;
 
-    /// Add what the provider counted to the month's meter of the model `name`.
+    /// Add what the provider counted to the month's meter of the model `name`, only while the person holds this very entry.
     async fn served(
         &self,
         person: &str,
@@ -94,18 +95,19 @@ pub trait OwnMeter: Send + Sync {
         name: &str,
         month: &str,
         tokens: u64,
+        eid: &str,
     ) -> Result<(), StoreError>;
 
     /// Move "last used" forward to `at` (unix seconds).
     async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError>;
 
-    /// Mark the key refused, for the vault version the call used: a late refusal of an old version never touches a newer one.
-    /// `true` when it did.
+    /// Mark the key refused, only if the person holds this very entry: a late refusal of a forgotten key never touches a key that was
+    /// stored after it, whatever its version. `true` when it did.
     async fn refuse(
         &self,
         person: &str,
         provider: OwnProvider,
-        version: u64,
+        eid: &str,
     ) -> Result<bool, StoreError>;
 }
 
@@ -139,10 +141,10 @@ impl OwnMeter for DirectoryMeter {
         provider: OwnProvider,
         day: &str,
         tokens: u64,
-        cap: Option<u64>,
+        eid: &str,
     ) -> Result<Reserve, StoreError> {
         self.dir
-            .reserve_day(person, provider, day, tokens, cap)
+            .reserve_day(person, provider, day, tokens, eid)
             .await
     }
 
@@ -152,8 +154,9 @@ impl OwnMeter for DirectoryMeter {
         provider: OwnProvider,
         day: &str,
         delta: i64,
+        eid: &str,
     ) -> Result<(), StoreError> {
-        self.dir.adjust_day(person, provider, day, delta).await
+        self.dir.adjust_day(person, provider, day, delta, eid).await
     }
 
     async fn served(
@@ -163,9 +166,10 @@ impl OwnMeter for DirectoryMeter {
         name: &str,
         month: &str,
         tokens: u64,
+        eid: &str,
     ) -> Result<(), StoreError> {
         self.dir
-            .add_served(person, provider, name, month, tokens)
+            .add_served(person, provider, name, month, tokens, eid)
             .await
     }
 
@@ -177,11 +181,11 @@ impl OwnMeter for DirectoryMeter {
         &self,
         person: &str,
         provider: OwnProvider,
-        version: u64,
+        eid: &str,
     ) -> Result<bool, StoreError> {
-        // The directory changes the state only if the entry is still at this version: one step, no read before it.
+        // One step, tied to the entry itself.
         self.dir
-            .set_state(person, provider, version, KeyState::Refused)
+            .set_state_of(person, provider, eid, KeyState::Refused)
             .await
     }
 }
@@ -304,11 +308,10 @@ impl OwnCalls {
                 keys: Arc::clone(&self.keys),
                 person: person.to_owned(),
                 provider,
-                version: resolved.entry.version,
                 name: resolved.model.name.clone(),
                 day,
                 month: now.format("%Y-%m").to_string(),
-                cap: resolved.entry.cap,
+                eid: resolved.entry.eid.clone(),
                 booked: 0,
                 now,
             },
@@ -326,10 +329,12 @@ impl OwnCalls {
         let name = provider.id().to_owned();
         let timeout = self.read_timeout;
         let built: Result<Arc<dyn ModelProvider>, reqwest::Error> = match provider {
-            OwnProvider::Openai => OpenAiCompatible::new(id, &base, wires, secret, name, timeout)
-                // The gateway keeps the conversation itself: nothing of it is asked of the provider afterwards.
-                .map(|p| Arc::new(p.with_keeps_responses(false)) as Arc<dyn ModelProvider>),
-            OwnProvider::Anthropic => AnthropicMessages::new(
+            OwnProvider::Openai => {
+                OpenAiCompatible::new_direct(id, &base, wires, secret, name, timeout)
+                    // The gateway keeps the conversation itself: nothing of it is asked of the provider afterwards.
+                    .map(|p| Arc::new(p.with_keeps_responses(false)) as Arc<dyn ModelProvider>)
+            }
+            OwnProvider::Anthropic => AnthropicMessages::new_direct(
                 id,
                 &base,
                 wires,
@@ -342,24 +347,24 @@ impl OwnCalls {
                 },
             )
             .map(|p| Arc::new(p) as Arc<dyn ModelProvider>),
-            OwnProvider::Deepinfra => {
-                ChatUpstream::with_adapter(id, &base, wires, secret, name, timeout, DeepInfra)
-                    .map(|p| Arc::new(p) as Arc<dyn ModelProvider>)
-            }
-            OwnProvider::Openrouter => {
-                ChatUpstream::with_adapter(id, &base, wires, secret, name, timeout, OpenRouter)
-                    .map(|p| Arc::new(p) as Arc<dyn ModelProvider>)
-            }
-            OwnProvider::Fireworks => {
-                ChatUpstream::with_adapter(id, &base, wires, secret, name, timeout, Fireworks)
-                    .map(|p| Arc::new(p) as Arc<dyn ModelProvider>)
-            }
+            OwnProvider::Deepinfra => ChatUpstream::with_adapter_direct(
+                id, &base, wires, secret, name, timeout, DeepInfra,
+            )
+            .map(|p| Arc::new(p) as Arc<dyn ModelProvider>),
+            OwnProvider::Openrouter => ChatUpstream::with_adapter_direct(
+                id, &base, wires, secret, name, timeout, OpenRouter,
+            )
+            .map(|p| Arc::new(p) as Arc<dyn ModelProvider>),
+            OwnProvider::Fireworks => ChatUpstream::with_adapter_direct(
+                id, &base, wires, secret, name, timeout, Fireworks,
+            )
+            .map(|p| Arc::new(p) as Arc<dyn ModelProvider>),
             OwnProvider::Together => {
-                ChatUpstream::with_adapter(id, &base, wires, secret, name, timeout, Together)
+                ChatUpstream::with_adapter_direct(id, &base, wires, secret, name, timeout, Together)
                     .map(|p| Arc::new(p) as Arc<dyn ModelProvider>)
             }
             OwnProvider::Mistral => {
-                ChatUpstream::with_adapter(id, &base, wires, secret, name, timeout, Mistral)
+                ChatUpstream::with_adapter_direct(id, &base, wires, secret, name, timeout, Mistral)
                     .map(|p| Arc::new(p) as Arc<dyn ModelProvider>)
             }
         };
@@ -394,11 +399,10 @@ pub struct OwnCall {
     keys: Arc<OwnKeys>,
     person: String,
     provider: OwnProvider,
-    version: u64,
     name: String,
     day: String,
     month: String,
-    cap: Option<u64>,
+    eid: String,
     booked: u64,
     now: DateTime<Utc>,
 }
@@ -412,12 +416,13 @@ impl std::fmt::Debug for OwnCall {
 /// How a call ended, as far as the gateway could see.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Outcome {
-    /// What the provider counted, when it gave a count that can be read: the larger of its total and its input plus its output.
+    /// What the provider counted, only when the answer came to a clean end (a `Done`, not a failure) with a count that can be read:
+    /// the larger of its total and its input plus its output. Nothing else is final.
     pub reported: Option<u64>,
-    /// The bytes of text that were streamed before the call ended.
+    /// The input the provider counted before the end (Anthropic's opening count), when it did.
+    pub partial_input: Option<u64>,
+    /// The bytes of text, of reasoning and of tool-call arguments that were streamed.
     pub text_bytes: u64,
-    /// Whether the answer came to its end. A call that did not is counted by its input and the text it streamed.
-    pub ended: bool,
 }
 
 impl OwnCall {
@@ -430,7 +435,7 @@ impl OwnCall {
     pub async fn book(&mut self, estimate: u64) -> Result<(), GatewayError> {
         match self
             .meter
-            .reserve(&self.person, self.provider, &self.day, estimate, self.cap)
+            .reserve(&self.person, self.provider, &self.day, estimate, &self.eid)
             .await
         {
             Ok(Reserve::Booked) => {
@@ -439,19 +444,28 @@ impl OwnCall {
             }
             Ok(Reserve::CapReached) => Err(cap_reached(self.provider, self.now)),
             Ok(Reserve::NoKey) => Err(GatewayError::ModelNotFound(self.name.clone())),
+            // The key was replaced between the lookup and the booking: nothing was booked, and the caller may ask again.
+            Ok(Reserve::Replaced) => Err(GatewayError::OwnKeyUnavailable),
             Err(_) => Err(GatewayError::OwnKeyUnavailable),
         }
     }
 
-    /// The call is over. The day's counter goes from the booking to what the call used (the provider's count, else the booking,
-    /// plus the text streamed when the answer did not come to its end), never below 0; the month's meter takes what the provider
-    /// counted and nothing else. A store that does not answer is logged without a value and leaves the booking, which is at least
-    /// the estimate.
+    /// The call is over. The day's counter goes from the booking to what the call used, never below 0:
+    ///
+    /// * the provider's count, when the answer came to a clean end with a count that can be read;
+    /// * otherwise the larger of the booking and the input the provider counted before the end, and the text, the reasoning and the
+    ///   tool-call arguments that were streamed (bytes divided by 4). A cut, a failure, a caller who left and a provider that never
+    ///   counts are all this: none of them makes the cap meaningless.
+    ///
+    /// The month's meter takes only what the provider counted. A store that does not answer is logged without a value and leaves the
+    /// booking, which is at least the estimate.
     pub async fn settle(self, outcome: Outcome) {
         let used = match outcome.reported {
             Some(counted) => counted,
-            None if outcome.ended => self.booked,
-            None => self.booked.saturating_add(outcome.text_bytes.div_ceil(4)),
+            None => self
+                .booked
+                .max(outcome.partial_input.unwrap_or(0))
+                .saturating_add(outcome.text_bytes.div_ceil(4)),
         };
         let delta = i64::try_from(used).unwrap_or(i64::MAX)
             - i64::try_from(self.booked).unwrap_or(i64::MAX);
@@ -459,7 +473,7 @@ impl OwnCall {
         if delta != 0 {
             failed |= self
                 .meter
-                .adjust(&self.person, self.provider, &self.day, delta)
+                .adjust(&self.person, self.provider, &self.day, delta, &self.eid)
                 .await
                 .is_err();
         }
@@ -472,6 +486,7 @@ impl OwnCall {
                     &self.name,
                     &self.month,
                     counted,
+                    &self.eid,
                 )
                 .await
                 .is_err();
@@ -499,6 +514,7 @@ impl OwnCall {
                     self.provider,
                     &self.day,
                     -i64::try_from(self.booked).unwrap_or(i64::MAX),
+                    &self.eid,
                 )
                 .await
                 .is_err()
@@ -514,7 +530,7 @@ impl OwnCall {
     pub async fn refused(&self) {
         if self
             .meter
-            .refuse(&self.person, self.provider, self.version)
+            .refuse(&self.person, self.provider, &self.eid)
             .await
             .is_err()
         {
@@ -527,41 +543,70 @@ impl OwnCall {
     }
 }
 
-/// The input of a request, counted without a tokenizer: the bytes of its text divided by 4, rounded up. The tokenizer of the
-/// contract's second step does not apply: a person's own model names none. An image or a file given as a `data:` URL is not text and
-/// is left out; a text that happens to start with `data:` is counted. Object keys are not counted.
+/// What one image is counted as, whatever its size: a flat amount, the order of what the providers charge for one picture.
+pub const IMAGE_TOKENS: u64 = 1_000;
+
+/// The decoded size of a base64 text, or of a `data:` URL's, in bytes.
+fn decoded_len(text: &str) -> u64 {
+    let data = text.split_once(',').map_or(text, |(_, rest)| rest);
+    (data.len() as u64).saturating_mul(3) / 4
+}
+
+/// The input of a request, counted without a tokenizer. The tokenizer of the contract's second step does not apply: a person's own
+/// model names none.
+///
+/// * Text counts its bytes divided by 4, rounded up, whatever it looks like (a text that starts with `data:` is text). Object keys
+///   and the model's name are not text sent to it.
+/// * A file (`input_file`) counts the bytes of its content divided by 4: a PDF of 1 MB is 262,144 tokens, which is the more that a
+///   model may read of it, never the less. A file given by address only counts as an image.
+/// * An image (`input_image`) counts [`IMAGE_TOKENS`].
+/// * Audio (`input_audio`) counts the bytes of its content divided by 4.
 #[must_use]
 pub fn estimate_tokens(request: &Value) -> u64 {
-    /// The members that hold an image or a file, whose `data:` URL is bytes and not words.
-    const MEDIA: [&str; 4] = ["image_url", "file_data", "file_url", "url"];
-    fn bytes(value: &Value) -> u64 {
+    /// Bytes counted as text, and tokens added whole.
+    #[derive(Default)]
+    struct Sum {
+        bytes: u64,
+        tokens: u64,
+    }
+    fn walk(value: &Value, sum: &mut Sum) {
         match value {
-            Value::String(text) => text.len() as u64,
-            Value::Array(items) => items.iter().map(bytes).sum(),
-            Value::Object(map) => map
-                .iter()
-                .map(|(key, value)| match value {
-                    Value::String(text)
-                        if MEDIA.contains(&key.as_str()) && text.starts_with("data:") =>
-                    {
-                        0
+            Value::String(text) => sum.bytes += text.len() as u64,
+            Value::Array(items) => items.iter().for_each(|item| walk(item, sum)),
+            Value::Object(map) => match map.get("type").and_then(Value::as_str) {
+                Some("input_image") => sum.tokens += IMAGE_TOKENS,
+                Some("input_file") => {
+                    match map.get("file_data").and_then(Value::as_str) {
+                        Some(data) => sum.bytes += decoded_len(data),
+                        None if map.contains_key("file_url") => sum.tokens += IMAGE_TOKENS,
+                        None => {}
                     }
-                    other => bytes(other),
-                })
-                .sum(),
-            _ => 0,
+                    for (key, member) in map {
+                        if key != "file_data" && key != "file_url" {
+                            walk(member, sum);
+                        }
+                    }
+                }
+                Some("input_audio") => {
+                    if let Some(data) = map.get("data").and_then(Value::as_str) {
+                        sum.bytes += decoded_len(data);
+                    }
+                }
+                _ => map.values().for_each(|member| walk(member, sum)),
+            },
+            _ => {}
         }
     }
-    // The model's name is not text sent to it.
-    let total = match request {
+    let mut sum = Sum::default();
+    match request {
+        // The model's name is not text sent to it.
         Value::Object(map) => map
             .iter()
             .filter(|(key, _)| key.as_str() != "model")
-            .map(|(_, value)| bytes(value))
-            .sum(),
-        other => bytes(other),
-    };
-    total.div_ceil(4)
+            .for_each(|(_, member)| walk(member, &mut sum)),
+        other => walk(other, &mut sum),
+    }
+    sum.bytes.div_ceil(4).saturating_add(sum.tokens)
 }
 
 /// The tokens served on a person's keys, for a test to read.
@@ -583,20 +628,31 @@ mod tests {
         assert_eq!(estimate_tokens(&json!({"input": "abcde"})), 2);
         assert_eq!(estimate_tokens(&json!({"input": "abcd"})), 1);
         assert_eq!(estimate_tokens(&json!({"input": ""})), 0);
-        // Keys, numbers and data URLs are not text.
+        // Keys, numbers and the model's name are not text.
         assert_eq!(
             estimate_tokens(
-                &json!({"input": [{"role": "user", "content": "abcdefgh"}], "n": 99999})
+                &json!({"model": "a-long-name", "input": [{"role": "user", "content": "abcdefgh"}], "n": 99999})
             ),
             // "user" (4) + "abcdefgh" (8)
             3
         );
-        assert_eq!(
-            estimate_tokens(
-                &json!({"i": {"image_url": "data:image/png;base64,AAAAAAAAAAAAAAAA"}, "t": "abcd"})
-            ),
-            1
-        );
+        // A text that starts with `data:` is text.
+        assert_eq!(estimate_tokens(&json!({"t": "data: abcd"})), 3);
+    }
+
+    #[test]
+    fn a_file_counts_its_bytes_an_image_a_flat_amount_and_audio_its_bytes() {
+        let megabyte = "A".repeat(1 << 20);
+        let file = json!({"input": [{"type": "input_file", "filename": "a.pdf",
+            "file_data": format!("data:application/pdf;base64,{megabyte}")}]});
+        // 1 MiB of base64 is 768 KiB of bytes: 196,608 tokens.
+        // The words of the member `type` and the file's name are counted as text.
+        assert_eq!(estimate_tokens(&file), 196_612);
+        let image =
+            json!({"input": [{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]});
+        assert_eq!(estimate_tokens(&image), IMAGE_TOKENS);
+        let audio = json!({"input": [{"type": "input_audio", "data": "A".repeat(400)}]});
+        assert_eq!(estimate_tokens(&audio), 75);
     }
 
     #[test]

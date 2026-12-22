@@ -235,7 +235,23 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
         "error",
         &json!({"type": "error", "code": "invalid_api_key", "message": format!("Incorrect API key provided: {echoed}")}),
     );
+    // A long answer that is never finished: 400 pieces of 100 bytes, then the stream waits for the gate.
+    let mut big = vec![created.clone()];
+    for _ in 0..400 {
+        big.push(event(
+            "response.output_text.delta",
+            &json!({"type": "response.output_text.delta", "delta": "x".repeat(100)}),
+        ));
+    }
+    // A tool call whose arguments are 400 bytes, and then the stream breaks.
+    let tool = event(
+        "response.output_item.done",
+        &json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c1", "name": "f",
+            "arguments": "a".repeat(400)}}),
+    );
     match model.as_str() {
+        "big" => gated_after(state.gate.clone(), big),
+        "tool" => cut(vec![created.clone(), tool]),
         "efailed" => sse(vec![created, delta, failed]),
         "eerror" => sse(vec![created, delta, error]),
         "gate2" => gated_after(state.gate.clone(), vec![created, delta, completed]),
@@ -335,6 +351,16 @@ async fn messages(
     }
     let end = event("message_delta", &end_body);
     let last = event("message_stop", &json!({"type": "message_stop"}));
+    if model == "big" {
+        let mut events = vec![start.clone(), block.clone()];
+        for _ in 0..400 {
+            events.push(event(
+                "content_block_delta",
+                &json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x".repeat(100)}}),
+            ));
+        }
+        return gated_after(state.gate.clone(), events);
+    }
     match model {
         "err" => sse(vec![
             start,
@@ -451,6 +477,9 @@ impl Fake {
 /// The meter of the tests: the in-memory one, with a switch that makes the day's counter unreadable.
 pub struct ToggleMeter {
     inner: DirectoryMeter,
+    dir: Arc<MemoryDirectory>,
+    /// When not 0, the cap of the key is lowered to this just before a booking is made: a cap changed after the call was admitted.
+    pub lower_cap_on_reserve: std::sync::atomic::AtomicU64,
     pub day_down: std::sync::atomic::AtomicBool,
     /// The counters can be read and cannot be written (a full or read-only Redis).
     pub write_down: std::sync::atomic::AtomicBool,
@@ -475,12 +504,16 @@ impl OwnMeter for ToggleMeter {
         provider: OwnProvider,
         day: &str,
         tokens: u64,
-        cap: Option<u64>,
+        eid: &str,
     ) -> Result<Reserve, StoreError> {
         if self.write_down.load(Ordering::SeqCst) {
             return Err(StoreError);
         }
-        self.inner.reserve(person, provider, day, tokens, cap).await
+        let lower = self.lower_cap_on_reserve.load(Ordering::SeqCst);
+        if lower > 0 {
+            self.dir.set_cap(person, provider, Some(lower)).await?;
+        }
+        self.inner.reserve(person, provider, day, tokens, eid).await
     }
     async fn adjust(
         &self,
@@ -488,11 +521,12 @@ impl OwnMeter for ToggleMeter {
         provider: OwnProvider,
         day: &str,
         delta: i64,
+        eid: &str,
     ) -> Result<(), StoreError> {
         if self.write_down.load(Ordering::SeqCst) {
             return Err(StoreError);
         }
-        self.inner.adjust(person, provider, day, delta).await
+        self.inner.adjust(person, provider, day, delta, eid).await
     }
     async fn served(
         &self,
@@ -501,12 +535,13 @@ impl OwnMeter for ToggleMeter {
         name: &str,
         month: &str,
         tokens: u64,
+        eid: &str,
     ) -> Result<(), StoreError> {
         if self.write_down.load(Ordering::SeqCst) {
             return Err(StoreError);
         }
         self.inner
-            .served(person, provider, name, month, tokens)
+            .served(person, provider, name, month, tokens, eid)
             .await
     }
     async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError> {
@@ -516,9 +551,9 @@ impl OwnMeter for ToggleMeter {
         &self,
         person: &str,
         provider: OwnProvider,
-        version: u64,
+        eid: &str,
     ) -> Result<bool, StoreError> {
-        self.inner.refuse(person, provider, version).await
+        self.inner.refuse(person, provider, eid).await
     }
 }
 
@@ -530,6 +565,7 @@ pub fn name(provider: OwnProvider, id: &str) -> String {
 /// The directory entry of a key that is ready, with these model ids.
 pub fn entry(provider: OwnProvider, ids: &[&str], version: u64, cap: Option<u64>) -> DirEntry {
     DirEntry {
+        eid: String::new(),
         vault_id: VID.to_owned(),
         version,
         models: ids
@@ -598,6 +634,8 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
     let at = Arc::clone(&clock);
     let meter = Arc::new(ToggleMeter {
         inner: DirectoryMeter::new(dir.clone()),
+        dir: dir.clone(),
+        lower_cap_on_reserve: std::sync::atomic::AtomicU64::new(0),
         day_down: std::sync::atomic::AtomicBool::new(false),
         write_down: std::sync::atomic::AtomicBool::new(false),
     });
@@ -632,9 +670,9 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
         &entry(
             OwnProvider::Openai,
             &[
-                "ok", "cut", "gate", "g401", "gatejson", "cutjson", "ejson200", "efailed",
-                "eerror", "gate2", "err", "e400", "e403", "e404", "e422", "nocount", "slow",
-                "e401", "e429", "e500", "e402", "e302",
+                "ok", "cut", "gate", "g401", "big", "tool", "gatejson", "cutjson", "ejson200",
+                "efailed", "eerror", "gate2", "err", "e400", "e403", "e404", "e422", "nocount",
+                "slow", "e401", "e429", "e500", "e402", "e302",
             ],
             1,
             None,

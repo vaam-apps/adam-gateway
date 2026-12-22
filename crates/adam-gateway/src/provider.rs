@@ -168,6 +168,9 @@ pub struct UpstreamResponse {
     /// The provider's `Retry-After`, in whole seconds, when it sent a number. Only the adapters that serve a person's own key
     /// read it: it is the one header of a provider's answer that passes on (`429 provider_limited`).
     pub retry_after: Option<u64>,
+    /// Whether a count the provider gave could not be read and the adapter cleaned it into a small number. Inside the gateway only: a
+    /// call on a person's own key reads it as no count. It is `false` for every adapter that does not say.
+    pub unreadable_usage: bool,
     /// The body.
     pub body: UpstreamBody,
 }
@@ -360,12 +363,43 @@ impl OpenAiCompatible {
         genai_name: String,
         read_timeout: Duration,
     ) -> Result<Self, reqwest::Error> {
-        let client = reqwest::Client::builder()
+        Self::build(id, base_url, wires, key, genai_name, read_timeout, false)
+    }
+
+    /// As [`Self::new`], for a provider that is reached directly, whatever proxy the environment names: the call of a person's own key,
+    /// which carries the person's key to the provider's fixed host and to nowhere else.
+    ///
+    /// # Errors
+    /// When the HTTP client cannot be built.
+    pub fn new_direct(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+    ) -> Result<Self, reqwest::Error> {
+        Self::build(id, base_url, wires, key, genai_name, read_timeout, true)
+    }
+
+    fn build(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+        direct: bool,
+    ) -> Result<Self, reqwest::Error> {
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(read_timeout)
             // A provider that redirects is misconfigured; following would send the key elsewhere.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+            .redirect(reqwest::redirect::Policy::none());
+        if direct {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build()?;
         let url = reqwest::Url::parse(base_url).ok();
         let address = url
             .as_ref()
@@ -486,6 +520,7 @@ impl ModelProvider for OpenAiCompatible {
             content_type,
             transport: UpstreamTransport::Sse,
             retry_after,
+            unreadable_usage: false,
             body,
         })
     }

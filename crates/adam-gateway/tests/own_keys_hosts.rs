@@ -100,6 +100,7 @@ async fn a_redirect_is_not_followed_and_the_key_goes_nowhere_else() {
 
 fn entry(version: u64) -> DirEntry {
     DirEntry {
+        eid: String::new(),
         vault_id: VID.to_owned(),
         version,
         models: vec![],

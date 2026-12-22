@@ -222,6 +222,7 @@ impl OpenAiWebSocket {
                 content_type: Some("application/json".to_owned()),
                 transport: UpstreamTransport::WebSocket,
                 retry_after: None,
+                unreadable_usage: false,
                 body: UpstreamBody::Full(Bytes::from(
                     serde_json::json!({"error": error}).to_string(),
                 )),
@@ -259,6 +260,7 @@ impl OpenAiWebSocket {
             content_type: Some("text/event-stream".to_owned()),
             transport: UpstreamTransport::WebSocket,
             retry_after: None,
+            unreadable_usage: false,
             body: UpstreamBody::Stream(stream.boxed()),
         })
     }
@@ -294,6 +296,7 @@ async fn whole(
                 content_type: Some("application/json".to_owned()),
                 transport: UpstreamTransport::WebSocket,
                 retry_after: None,
+                unreadable_usage: false,
                 body: UpstreamBody::Full(Bytes::from(body)),
             });
         }

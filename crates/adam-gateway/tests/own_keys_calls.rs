@@ -614,7 +614,8 @@ async fn a_call_is_counted_by_the_providers_report_else_the_partial_else_the_est
     let name_of = name(OwnProvider::Openai, "nocount");
     let reply = r.responses(&name_of, false).await;
     assert_eq!(reply.status, 200);
-    let estimate = "hello there".len().div_ceil(4) as u64;
+    // A completed answer without a count: the booking and its text ("the answer": 3 tokens).
+    let estimate = "hello there".len().div_ceil(4) as u64 + 3;
     assert_eq!(
         r.wait_day_tokens(OwnProvider::Openai, estimate).await,
         estimate
@@ -650,7 +651,8 @@ async fn a_call_is_counted_by_the_providers_report_else_the_partial_else_the_est
         .responses(&name(OwnProvider::Anthropic, "cut"), true)
         .await;
     let _ = partial;
-    assert_eq!(r.wait_day_tokens(OwnProvider::Anthropic, 101).await, 101);
+    // The provider's opening count is its input (100): that, and the 10 bytes of text streamed before the break.
+    assert_eq!(r.wait_day_tokens(OwnProvider::Anthropic, 103).await, 103);
     let events = r.usage(1).await;
     assert_eq!(events[0].total_tokens, 101);
     assert_eq!(events[0].billing, Billing::NoCharge);
@@ -670,7 +672,7 @@ async fn a_call_is_counted_by_the_providers_report_else_the_partial_else_the_est
         .unwrap();
     assert_eq!(response.status(), 200);
     drop(response);
-    assert_eq!(r.wait_day_tokens(OwnProvider::Anthropic, 202).await, 202);
+    assert_eq!(r.wait_day_tokens(OwnProvider::Anthropic, 206).await, 206);
     r.fake.open();
     assert_eq!(r.debited().await, 0);
 }
@@ -787,7 +789,13 @@ async fn a_new_key_version_during_a_call_serves_the_next_call_and_a_401_to_the_o
             .unwrap()
             .unwrap();
         next.version = 2;
-        r.dir.put(ALICE, OwnProvider::Openai, &next).await.unwrap();
+        let (_, stamp) = r.dir.get_stamped(ALICE, OwnProvider::Openai).await.unwrap();
+        assert!(
+            r.dir
+                .put_checked(ALICE, OwnProvider::Openai, &stamp, &next)
+                .await
+                .unwrap()
+        );
         r.keys.cache().forget(ALICE, OwnProvider::Openai).await;
         r.fake.open();
     };

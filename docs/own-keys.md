@@ -84,7 +84,7 @@ orchestrator refuses an own model for an organisation run before it calls the ga
 
 In this order: the rate limit and the calls in flight (under one word, before any directory or vault work), the person's entry,
 the daily cap, the key (cache, else the vault by id and version), an adapter for this call at the provider's fixed host. No
-redirect is followed; no header of the caller and no trace id goes to the provider.
+redirect is followed, no proxy that the environment names is used, and no header of the caller and no trace id goes to the provider.
 
 | Answer | When |
 |---|---|
@@ -98,20 +98,38 @@ redirect is followed; no header of the caller and no trace id goes to the provid
 No answer leads to a platform key or a platform model. The golden files are the `call-*` files.
 
 **The cap and the count.** The cap counts tokens per person, provider and UTC day, and resets at 00:00:00 UTC. The estimated input
-(the request's text in bytes divided by 4, rounded up, taken after the history of `previous_response_id` and the files are in; an image
-or a file given as a `data:` URL is not text, a text that starts with `data:` is) is booked on the counter in one step with the cap,
-before the provider is asked. A booking that cannot be written is a `503`. A call that begins under the cap finishes, so a run may pass
-it by the calls in flight.
+is booked on the counter in one step with the cap, before the provider is asked; the cap is the one the entry holds at that moment,
+read inside the booking. A booking that cannot be written is a `503`. A call that begins under the cap finishes, so a run may pass it by
+the calls in flight (see below).
+
+The estimate is what is sent, after the history of `previous_response_id` and the files are in: text counts its bytes divided by 4,
+rounded up (a text that starts with `data:` is text), a file counts its bytes divided by 4, an image a flat 1,000 tokens
+(`IMAGE_TOKENS`), audio its bytes divided by 4. The model's name is not counted.
 
 A call that ends keeps at least its booking, whatever ended it (the caller leaving, the provider's timeout, a cut answer, a restart).
-It gives the booking back only when the provider refused it (401, 429) or the connection was never made. When the answer ends, the
-counter goes to what the provider counted: the larger of its total and its input plus its output; a usage that is zero, negative or too
-large to be a count is no count, and the booking stands. A stream that is cut counts its input and the text streamed so far (bytes
-divided by 4), or the partial usage the provider gave. A stream is settled at its last event, and when the caller leaves or the stream
-breaks, not when the connection is dropped.
+It gives the booking back only when the provider refused it (401, 429) or the connection was never made. The counter then goes to:
 
-**`served`** (the month's meter) holds only tokens the provider counted. An estimate goes to the day's counter alone. A call with no
-count writes no usage event.
+* **the provider's count**, only when the answer came to a clean end (a completed or incomplete answer, not a failure) with a count that
+  can be read: the larger of its total and its input plus its output;
+* **otherwise** the larger of the booking and the input the provider counted before the end (Anthropic's opening count), plus the text,
+  the reasoning and the tool-call arguments streamed, in bytes divided by 4. A cut, a failure, a caller who left and a provider that
+  never counts are all this: a provider that does not count must not make the cap meaningless.
+
+A count is read strictly: negative, too large, not a whole number, or zero is no count. The adapters say so (`Usage::unreadable`, and
+`UpstreamResponse::unreadable_usage` for a whole answer); that flag never leaves the gateway, and the platform is charged the numbers it
+always was. A streamed call is settled at its last event, and when the caller leaves or the stream breaks, not when the connection is
+dropped.
+
+**Calls at the same time** each book only their input. The output of calls that are running together can pass the cap, by at most
+`budget.maxInFlight` calls of one person (the cap on a person's calls in flight, ADR-AG-0004). The next call after they end is counted
+whole.
+
+**Entries.** The directory writes a random id (`eid`) each time a check stores an entry. The booking, the correction, the month's meter
+and a late 401 are all tied to that id, not to the version: a key that is forgotten and stored again at the same version is another
+entry, and an old call's writes do not touch it.
+
+**`served`** (the month's meter) holds only tokens the provider counted. What is estimated goes to the day's counter alone. A call with
+no count that can be read writes no usage event.
 
 **The provider's words never leave.** An error the provider sends in a success (a `200` with an error body, `response.failed`, an
 `error` event) is replaced, whole events at a time, by one sentence, before it reaches the caller or the response store. A provider

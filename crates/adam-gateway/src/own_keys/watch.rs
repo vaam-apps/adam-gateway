@@ -54,10 +54,6 @@ fn field(usage: &Value, name: &str) -> Result<Option<u64>, ()> {
 /// Read a Responses `usage` object strictly.
 #[must_use]
 pub fn strict(usage: &Value) -> Strict {
-    // The adapter of a translated wire says so when a count the provider gave could not be read.
-    if usage.get("unreadable") == Some(&Value::Bool(true)) {
-        return Strict::Unreadable;
-    }
     let (Ok(input), Ok(output), Ok(total)) = (
         field(usage, "input_tokens"),
         field(usage, "output_tokens"),
@@ -81,15 +77,17 @@ pub fn strict(usage: &Value) -> Strict {
 /// What the gateway has seen of one answer.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Observed {
-    /// The bytes of text and of reasoning streamed so far.
+    /// The bytes of text, of reasoning and of tool-call arguments streamed so far.
     pub text_bytes: u64,
     /// What the usage of the answer's own end said, when it had one.
-    pub usage: Option<Strict>,
-    /// The usage the gateway's adapter read from the events, when the answer's end said none.
+    usage: Option<Strict>,
+    /// The usage the gateway's adapter read from the events of the answer's end.
     event_usage: Option<u64>,
-    /// What the provider counted before the end (a cumulative count), the last one.
-    progress: Option<u64>,
-    /// Whether the answer's end was seen.
+    /// The input the provider counted before the end (a cumulative count), the last one.
+    progress_input: Option<u64>,
+    /// Whether the answer came to a clean end: a `Done`, or a completed or incomplete response. A failure is not a clean end.
+    clean: bool,
+    /// Whether the answer's end was seen, clean or not.
     pub ended: bool,
     /// Whether a count the provider gave could not be read, by the adapter or by [`strict`]: the call is then counted by its estimate.
     unreadable: bool,
@@ -103,16 +101,21 @@ fn of_usage(usage: &Usage) -> Option<u64> {
 }
 
 impl Observed {
-    /// What the provider counted, as far as it can be read.
+    /// Say that a count the provider gave could not be read (the adapter of a whole answer says so).
+    pub fn mark_unreadable(&mut self) {
+        self.unreadable = true;
+    }
+
+    /// What the provider counted and the answer ended cleanly with: the only count that is final.
     #[must_use]
     pub fn reported(&self) -> Option<u64> {
-        if self.unreadable {
+        if self.unreadable || !self.clean {
             return None;
         }
         match self.usage {
             Some(Strict::Counted(n)) => Some(n),
             Some(Strict::Unreadable) => None,
-            None => self.event_usage.or(self.progress),
+            None => self.event_usage,
         }
     }
 
@@ -121,8 +124,8 @@ impl Observed {
     pub fn outcome(&self) -> Outcome {
         Outcome {
             reported: self.reported(),
+            partial_input: self.progress_input.filter(|n| *n > 0),
             text_bytes: self.text_bytes,
-            ended: self.ended,
         }
     }
 
@@ -132,16 +135,23 @@ impl Observed {
                 Event::Text(text) | Event::Reasoning(text) => {
                     self.text_bytes += text.len() as u64;
                 }
+                Event::ToolCall { arguments, .. } => {
+                    self.text_bytes += arguments.len() as u64;
+                }
                 Event::Progress { usage } => {
                     self.unreadable |= usage.unreadable;
-                    self.progress = of_usage(usage);
+                    self.progress_input = Some(usage.input_tokens);
                 }
-                Event::Done { meta, .. } | Event::Failed { meta } => {
+                Event::Done { meta, .. } => {
                     self.ended = true;
+                    self.clean = true;
                     if let Some(usage) = &meta.usage {
                         self.unreadable |= usage.unreadable;
                         self.event_usage = of_usage(usage);
                     }
+                }
+                Event::Failed { .. } => {
+                    self.ended = true;
                 }
                 _ => {}
             }
@@ -164,19 +174,6 @@ fn scrub_value(value: &mut Value) -> bool {
         return true;
     }
     let mut changed = false;
-    if let Some(usage) = object.get_mut("usage").and_then(Value::as_object_mut)
-        && usage.remove("unreadable").is_some()
-    {
-        changed = true;
-    }
-    if let Some(usage) = object
-        .get_mut("response")
-        .and_then(|r| r.get_mut("usage"))
-        .and_then(Value::as_object_mut)
-        && usage.remove("unreadable").is_some()
-    {
-        changed = true;
-    }
     if let Some(error) = object.get_mut("error")
         && !error.is_null()
     {
@@ -201,17 +198,30 @@ fn observe(value: &Value, seen: &mut Observed) {
         .and_then(|r| r.get("usage"))
         .or_else(|| value.get("usage"))
         .filter(|u| u.is_object());
-    if matches!(
-        kind,
-        "response.completed" | "response.incomplete" | "response.failed"
-    ) || (kind.is_empty() && usage.is_some())
-    {
-        seen.ended = true;
-        if let Some(usage) = usage {
-            let read = strict(usage);
-            seen.unreadable |= read == Strict::Unreadable && usage.get("unreadable").is_some();
-            seen.usage = Some(read);
+    match kind {
+        // A clean end: its usage is the provider's count.
+        "response.completed" | "response.incomplete" => {
+            seen.ended = true;
+            seen.clean = true;
+            if let Some(usage) = usage {
+                seen.usage = Some(strict(usage));
+            }
         }
+        // A failure is an end, not a clean one: whatever count it carries is not final.
+        "response.failed" | "error" => seen.ended = true,
+        "" if usage.is_some() || value.get("status").is_some() => {
+            // A whole body.
+            seen.ended = true;
+            let failed = value.get("status").and_then(Value::as_str) == Some("failed")
+                || value.get("error").is_some_and(|e| !e.is_null());
+            if !failed {
+                seen.clean = true;
+                if let Some(usage) = usage {
+                    seen.usage = Some(strict(usage));
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -306,16 +316,19 @@ pub fn scrub_body(body: &[u8], seen: &mut Observed) -> Option<Bytes> {
     observe(&value, seen);
     seen.ended = true;
     if let Some(output) = value.get("output").and_then(Value::as_array) {
-        for item in output {
-            for part in item
-                .get("content")
+        let texts = |item: &Value, member: &str| -> u64 {
+            item.get(member)
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-            {
-                if let Some(text) = part.get("text").and_then(Value::as_str) {
-                    seen.text_bytes += text.len() as u64;
-                }
+                .filter_map(|part| part.get("text").and_then(Value::as_str))
+                .map(|text| text.len() as u64)
+                .sum()
+        };
+        for item in output {
+            seen.text_bytes += texts(item, "content") + texts(item, "summary");
+            if let Some(arguments) = item.get("arguments").and_then(Value::as_str) {
+                seen.text_bytes += arguments.len() as u64;
             }
         }
     }
@@ -473,7 +486,12 @@ mod tests {
         let body = json!({"status": "failed", "error": {"message": "SECRET"}, "usage": {"input_tokens": 2, "output_tokens": 3}});
         let out = scrub_body(body.to_string().as_bytes(), &mut seen).unwrap();
         assert!(!String::from_utf8_lossy(&out).contains("SECRET"));
-        assert_eq!(seen.reported(), Some(5));
+        // A failed answer is not a clean end: its count is not final.
+        assert_eq!(seen.reported(), None);
+        let mut done = Observed::default();
+        let ok = json!({"status": "completed", "usage": {"input_tokens": 2, "output_tokens": 3}});
+        scrub_body(ok.to_string().as_bytes(), &mut done).unwrap();
+        assert_eq!(done.reported(), Some(5));
         assert!(scrub_body(b"SECRET", &mut Observed::default()).is_none());
         assert!(scrub_body(b"[1]", &mut Observed::default()).is_none());
     }

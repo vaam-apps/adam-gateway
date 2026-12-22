@@ -974,13 +974,12 @@ pub(crate) async fn dispatch(
         upstream.body = match upstream.body {
             UpstreamBody::Full(body) => {
                 let mut seen = crate::own_keys::watch::Observed::default();
+                if upstream.unreadable_usage {
+                    seen.mark_unreadable();
+                }
                 let Some(clean) = crate::own_keys::watch::scrub_body(&body, &mut seen) else {
                     // A success that is not an answer: counted as the booking, never passed on.
-                    call.settle(crate::own_keys::call::Outcome {
-                        ended: true,
-                        ..Default::default()
-                    })
-                    .await;
+                    call.settle(crate::own_keys::call::Outcome::default()).await;
                     return Err(GatewayError::OwnProviderUnavailable);
                 };
                 own_reported = seen.reported().is_some();

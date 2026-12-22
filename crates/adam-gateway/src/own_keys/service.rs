@@ -214,6 +214,7 @@ impl OwnKeys {
             state: KeyState::Ready,
             cap,
             last_used_at: None,
+            eid: String::new(),
         };
         if !self
             .directory

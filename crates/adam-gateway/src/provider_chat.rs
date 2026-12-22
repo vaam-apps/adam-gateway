@@ -81,11 +81,63 @@ impl<A: ChatAdapter> ChatUpstream<A> {
         read_timeout: Duration,
         adapter: A,
     ) -> Result<Self, reqwest::Error> {
-        let client = reqwest::Client::builder()
+        Self::build(
+            id,
+            base_url,
+            wires,
+            key,
+            genai_name,
+            read_timeout,
+            adapter,
+            false,
+        )
+    }
+
+    /// As [`Self::with_adapter`], for a provider that is reached directly, whatever proxy the environment names (the call of a
+    /// person's own key).
+    ///
+    /// # Errors
+    /// When the HTTP client cannot be built.
+    pub fn with_adapter_direct(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+        adapter: A,
+    ) -> Result<Self, reqwest::Error> {
+        Self::build(
+            id,
+            base_url,
+            wires,
+            key,
+            genai_name,
+            read_timeout,
+            adapter,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        id: String,
+        base_url: &str,
+        wires: Vec<Wire>,
+        key: Option<String>,
+        genai_name: String,
+        read_timeout: Duration,
+        adapter: A,
+        direct: bool,
+    ) -> Result<Self, reqwest::Error> {
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(read_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+            .redirect(reqwest::redirect::Policy::none());
+        if direct {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build()?;
         let url = reqwest::Url::parse(base_url).ok();
         let target = ProviderTarget {
             name: genai_name,
@@ -117,6 +169,19 @@ struct Translation<D> {
     reader: SseReader,
     decoder: D,
     renderer: ResponsesRenderer,
+    /// Whether a count the provider gave could not be read (see [`crate::tokens::Usage::unreadable`]).
+    unreadable: bool,
+}
+
+/// Whether any of `events` carries a count that could not be read.
+fn has_unreadable(events: &[crate::event::Event]) -> bool {
+    events.iter().any(|event| match event {
+        crate::event::Event::Done { meta, .. } | crate::event::Event::Failed { meta } => {
+            meta.usage.as_ref().is_some_and(|u| u.unreadable)
+        }
+        crate::event::Event::Progress { usage } => usage.unreadable,
+        _ => false,
+    })
 }
 
 impl<D: WireDecoder> Translation<D> {
@@ -125,6 +190,7 @@ impl<D: WireDecoder> Translation<D> {
             reader: SseReader::new(),
             decoder,
             renderer: ResponsesRenderer::new(model).echoing(request),
+            unreadable: false,
         }
     }
 
@@ -133,6 +199,7 @@ impl<D: WireDecoder> Translation<D> {
         for data in self.reader.feed(bytes) {
             events.extend(self.decoder.feed(&data));
         }
+        self.unreadable |= has_unreadable(&events);
         (!events.is_empty()).then(|| self.renderer.chunk(events))
     }
 
@@ -142,6 +209,7 @@ impl<D: WireDecoder> Translation<D> {
             events.extend(self.decoder.feed(&data));
         }
         events.extend(self.decoder.finish());
+        self.unreadable |= has_unreadable(&events);
         (!events.is_empty()).then(|| self.renderer.chunk(events))
     }
 }
@@ -197,16 +265,38 @@ where
     D: WireDecoder,
     S: Stream<Item = Result<Bytes, ProviderError>> + Send + Unpin + 'static,
 {
+    collect_response_flagged(bytes, model, request, decoder)
+        .await
+        .map(|(response, _)| response)
+}
+
+/// [`collect_response`], and whether a count the provider gave could not be read. The flag stays inside the gateway: a call on a
+/// person's own key reads it as no count.
+///
+/// # Errors
+/// [`ProviderError::Interrupted`] when the stream ended before the answer did.
+pub async fn collect_response_flagged<D, S>(
+    bytes: S,
+    model: &str,
+    request: &Map<String, Value>,
+    decoder: D,
+) -> Result<(Value, bool), ProviderError>
+where
+    D: WireDecoder,
+    S: Stream<Item = Result<Bytes, ProviderError>> + Send + Unpin + 'static,
+{
     let mut bytes = bytes;
     let mut translation = Translation::new(decoder, model, request);
     while let Some(item) = bytes.next().await {
         translation.feed(&item?);
     }
     translation.end();
+    let unreadable = translation.unreadable;
     translation
         .renderer
         .response()
         .cloned()
+        .map(|response| (response, unreadable))
         .ok_or(ProviderError::Interrupted)
 }
 
@@ -283,6 +373,7 @@ impl<A: ChatAdapter> ModelProvider for ChatUpstream<A> {
                 content_type,
                 transport: UpstreamTransport::Sse,
                 retry_after,
+                unreadable_usage: false,
                 body: UpstreamBody::Full(bytes),
             });
         }
@@ -297,11 +388,14 @@ impl<A: ChatAdapter> ModelProvider for ChatUpstream<A> {
                 content_type: Some("text/event-stream".to_owned()),
                 transport: UpstreamTransport::Sse,
                 retry_after: None,
+                unreadable_usage: false,
                 body: UpstreamBody::Stream(translated_chunks(bytes, model, body, decoder).boxed()),
             })
         } else {
-            let whole = collect_response(bytes, &model, &body, decoder).await?;
+            let (whole, unreadable_usage) =
+                collect_response_flagged(bytes, &model, &body, decoder).await?;
             Ok(UpstreamResponse {
+                unreadable_usage,
                 status,
                 content_type: Some("application/json".to_owned()),
                 transport: UpstreamTransport::Sse,
