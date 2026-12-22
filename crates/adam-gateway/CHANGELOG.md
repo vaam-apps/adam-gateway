@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.15.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.14.0...adam-gateway-v6.15.0) (2026-12-22)
+
+
+### Features
+
+* **own-keys:** the call path of a person's own model (C2, follows [#148](https://github.com/vaam-apps/adam-gateway/issues/148)) ([#149](https://github.com/vaam-apps/adam-gateway/issues/149)) ([f4354a9](https://github.com/vaam-apps/adam-gateway/commit/f4354a94dfd87220108753bc76b7ef567a4fcf08))
+
+
+### Bug Fixes
+
+* **own-keys:** a forget keeps the day counter, an unstreamed call streams upstream, more content counts ([#153](https://github.com/vaam-apps/adam-gateway/issues/153)) ([8d0c84a](https://github.com/vaam-apps/adam-gateway/commit/8d0c84affbe7996f75727a32fbab37976caa3345))
+
 ## [6.14.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.13.2...adam-gateway-v6.14.0) (2026-12-22)
 
 
