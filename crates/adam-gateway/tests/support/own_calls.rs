@@ -161,7 +161,7 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
     if model == "slow" {
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
-    let with_usage = model != "nocount";
+    let with_usage = model != "nocount" && model != "argsboth";
     let streaming = body["stream"] == json!(true);
     if path.ends_with("/messages") {
         return messages(&state, &model, input, output, &echoed).await;
@@ -249,6 +249,45 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
         &json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c1", "name": "f",
             "arguments": "a".repeat(400)}}),
     );
+    // 400 events of 100 bytes of one kind of content, and then the stream waits for the gate: the caller who leaves has them all.
+    let kind_of = |name: &str| match name {
+        "argsdelta" => Some("response.function_call_arguments.delta"),
+        "refusal" => Some("response.refusal.delta"),
+        "custom" => Some("response.custom_tool_call_input.delta"),
+        "mcp" => Some("response.mcp_call_arguments.delta"),
+        "reasoning" => Some("response.reasoning_text.delta"),
+        "summary" => Some("response.reasoning_summary_text.delta"),
+        "transcript" => Some("response.audio.transcript.delta"),
+        // A type nobody here has heard of that carries content.
+        "unknown" => Some("response.something_new.delta"),
+        _ => None,
+    };
+    // The same 400 bytes of arguments twice, as deltas and as the finished item, and a clean end without a count.
+    if model == "argsboth" {
+        let mut events = vec![created.clone()];
+        for _ in 0..4 {
+            events.push(event(
+                "response.function_call_arguments.delta",
+                &json!({"type": "response.function_call_arguments.delta", "delta": "a".repeat(100)}),
+            ));
+        }
+        events.push(event(
+            "response.output_item.done",
+            &json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c1", "name": "f", "arguments": "a".repeat(400)}}),
+        ));
+        events.push(completed.clone());
+        return sse(events);
+    }
+    if let Some(kind) = kind_of(model.as_str()) {
+        let mut events = vec![created.clone()];
+        for _ in 0..400 {
+            events.push(event(
+                kind,
+                &json!({"type": kind, "delta": "x".repeat(100)}),
+            ));
+        }
+        return gated_after(state.gate.clone(), events);
+    }
     match model.as_str() {
         "big" => gated_after(state.gate.clone(), big),
         "tool" => cut(vec![created.clone(), tool]),
@@ -351,6 +390,35 @@ async fn messages(
     }
     let end = event("message_delta", &end_body);
     let last = event("message_stop", &json!({"type": "message_stop"}));
+    if model == "bigtool" || model == "bigthink" {
+        let (open, delta_kind, member) = if model == "bigtool" {
+            (
+                json!({"type": "tool_use", "id": "t1", "name": "f", "input": {}}),
+                "input_json_delta",
+                "partial_json",
+            )
+        } else {
+            (
+                json!({"type": "thinking", "thinking": ""}),
+                "thinking_delta",
+                "thinking",
+            )
+        };
+        let mut events = vec![
+            start.clone(),
+            event(
+                "content_block_start",
+                &json!({"type": "content_block_start", "index": 0, "content_block": open}),
+            ),
+        ];
+        for _ in 0..400 {
+            events.push(event(
+                "content_block_delta",
+                &json!({"type": "content_block_delta", "index": 0, "delta": {"type": delta_kind, member: "x".repeat(100)}}),
+            ));
+        }
+        return gated_after(state.gate.clone(), events);
+    }
     if model == "big" {
         let mut events = vec![start.clone(), block.clone()];
         for _ in 0..400 {
@@ -410,6 +478,19 @@ async fn chat(
     } else {
         vec![finish, done]
     };
+    if model == "bigtool" {
+        let mut events = vec![format!(
+            "data: {}\n\n",
+            json!({"id": "c1", "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": ""}}]}, "finish_reason": null}]})
+        )];
+        for _ in 0..400 {
+            events.push(format!(
+                "data: {}\n\n",
+                json!({"id": "c1", "model": model, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "x".repeat(100)}}]}, "finish_reason": null}]})
+            ));
+        }
+        return gated_after(state.gate.clone(), events);
+    }
     match model {
         "err" => sse(vec![
             first,
@@ -480,6 +561,8 @@ pub struct ToggleMeter {
     dir: Arc<MemoryDirectory>,
     /// When not 0, the cap of the key is lowered to this just before a booking is made: a cap changed after the call was admitted.
     pub lower_cap_on_reserve: std::sync::atomic::AtomicU64,
+    /// When set, a booking waits here until another one has come: two calls that both passed the early check then book together.
+    pub reserve_barrier: tokio::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>,
     pub day_down: std::sync::atomic::AtomicBool,
     /// The counters can be read and cannot be written (a full or read-only Redis).
     pub write_down: std::sync::atomic::AtomicBool,
@@ -508,6 +591,10 @@ impl OwnMeter for ToggleMeter {
     ) -> Result<Reserve, StoreError> {
         if self.write_down.load(Ordering::SeqCst) {
             return Err(StoreError);
+        }
+        let barrier = self.reserve_barrier.lock().await.clone();
+        if let Some(barrier) = barrier {
+            barrier.wait().await;
         }
         let lower = self.lower_cap_on_reserve.load(Ordering::SeqCst);
         if lower > 0 {
@@ -552,8 +639,9 @@ impl OwnMeter for ToggleMeter {
         person: &str,
         provider: OwnProvider,
         eid: &str,
+        version: u64,
     ) -> Result<bool, StoreError> {
-        self.inner.refuse(person, provider, eid).await
+        self.inner.refuse(person, provider, eid, version).await
     }
 }
 
@@ -636,6 +724,7 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
         inner: DirectoryMeter::new(dir.clone()),
         dir: dir.clone(),
         lower_cap_on_reserve: std::sync::atomic::AtomicU64::new(0),
+        reserve_barrier: tokio::sync::Mutex::new(None),
         day_down: std::sync::atomic::AtomicBool::new(false),
         write_down: std::sync::atomic::AtomicBool::new(false),
     });
@@ -670,9 +759,39 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
         &entry(
             OwnProvider::Openai,
             &[
-                "ok", "cut", "gate", "g401", "big", "tool", "gatejson", "cutjson", "ejson200",
-                "efailed", "eerror", "gate2", "err", "e400", "e403", "e404", "e422", "nocount",
-                "slow", "e401", "e429", "e500", "e402", "e302",
+                "ok",
+                "cut",
+                "gate",
+                "g401",
+                "big",
+                "tool",
+                "argsboth",
+                "argsdelta",
+                "refusal",
+                "custom",
+                "mcp",
+                "reasoning",
+                "summary",
+                "transcript",
+                "unknown",
+                "gatejson",
+                "cutjson",
+                "ejson200",
+                "efailed",
+                "eerror",
+                "gate2",
+                "err",
+                "e400",
+                "e403",
+                "e404",
+                "e422",
+                "nocount",
+                "slow",
+                "e401",
+                "e429",
+                "e500",
+                "e402",
+                "e302",
             ],
             1,
             None,

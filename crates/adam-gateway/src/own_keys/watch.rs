@@ -75,10 +75,15 @@ pub fn strict(usage: &Value) -> Strict {
 }
 
 /// What the gateway has seen of one answer.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Observed {
-    /// The bytes of text, of reasoning and of tool-call arguments streamed so far.
-    pub text_bytes: u64,
+    /// The bytes of every `….delta` event the caller got (text, reasoning, refusal, arguments, a kind nobody here knows yet).
+    deltas: u64,
+    /// The bytes the gateway holds back and does not send as they come (a tool call's arguments), not yet sent whole.
+    held: u64,
+    /// The bytes of what every kind of `….done` event and of a whole body says it holds, by kind: each is a whole copy of some of
+    /// the content, so the largest is the content, and none is added to another.
+    finished: std::collections::BTreeMap<String, u64>,
     /// What the usage of the answer's own end said, when it had one.
     usage: Option<Strict>,
     /// The usage the gateway's adapter read from the events of the answer's end.
@@ -119,24 +124,34 @@ impl Observed {
         }
     }
 
+    /// The bytes of content the provider produced: the pieces the caller got and the pieces held back, or what the finished events say
+    /// they hold, whichever is larger. The same bytes seen in two forms (the deltas of a tool call's arguments and its finished item)
+    /// count once.
+    #[must_use]
+    pub fn content_bytes(&self) -> u64 {
+        let finished = self.finished.values().copied().max().unwrap_or(0);
+        self.deltas.saturating_add(self.held).max(finished)
+    }
+
     /// How the call ended, for [`OwnCall::settle`].
     #[must_use]
     pub fn outcome(&self) -> Outcome {
         Outcome {
             reported: self.reported(),
             partial_input: self.progress_input.filter(|n| *n > 0),
-            text_bytes: self.text_bytes,
+            text_bytes: self.content_bytes(),
         }
     }
 
+    /// What the gateway's own events say. The content that the caller gets is read from the answer's bytes ([`observe`]), which is
+    /// every wire's rendering of these events; what is read here is what the bytes do not carry.
     fn see_events(&mut self, events: &[Event]) {
         for event in events {
             match event {
-                Event::Text(text) | Event::Reasoning(text) => {
-                    self.text_bytes += text.len() as u64;
-                }
+                Event::Held { bytes } => self.held = self.held.saturating_add(*bytes),
+                // The finished call is rendered into the bytes now: what was held for it is no longer held.
                 Event::ToolCall { arguments, .. } => {
-                    self.text_bytes += arguments.len() as u64;
+                    self.held = self.held.saturating_sub(arguments.len() as u64);
                 }
                 Event::Progress { usage } => {
                     self.unreadable |= usage.unreadable;
@@ -156,6 +171,69 @@ impl Observed {
                 _ => {}
             }
         }
+    }
+}
+
+/// The members of an event that hold content, by their name, in a finished event.
+const CONTENT_MEMBERS: [&str; 6] = [
+    "text",
+    "arguments",
+    "transcript",
+    "refusal",
+    "input",
+    "delta",
+];
+
+fn text_len(value: &Value, member: &str) -> u64 {
+    value
+        .get(member)
+        .and_then(Value::as_str)
+        .map_or(0, |text| text.len() as u64)
+}
+
+/// The content of an event or a body, counted by what kind of event it is. Every kind that sends the caller content is here, in
+/// one place:
+///
+/// * `….delta` (`output_text`, `reasoning_text`, `reasoning_summary_text`, `refusal`, `function_call_arguments`,
+///   `custom_tool_call_input`, `mcp_call_arguments`, `audio.transcript`, and any kind not known yet): the bytes of `delta`;
+/// * `….done` (`output_text.done`, `content_part.done`, `output_item.done`, `function_call_arguments.done`, …): the bytes of what it
+///   holds, as a whole copy by kind; an item holds its `arguments`, its `input` and the `text` of its content and summary;
+/// * any other event that has a `delta` or a `text`: those bytes (an event kind that is not known counts its bytes, not 0);
+/// * a whole body: its output items, as a finished copy.
+fn count_content(kind: &str, value: &Value, seen: &mut Observed) {
+    if kind.ends_with(".delta") {
+        seen.deltas = seen.deltas.saturating_add(text_len(value, "delta"));
+    } else if kind.ends_with(".done") {
+        let mut bytes: u64 = CONTENT_MEMBERS.iter().map(|m| text_len(value, m)).sum();
+        for holder in [value.get("item"), value.get("part")].into_iter().flatten() {
+            bytes += CONTENT_MEMBERS
+                .iter()
+                .map(|m| text_len(holder, m))
+                .sum::<u64>();
+            for list in ["content", "summary"] {
+                bytes += holder
+                    .get(list)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|part| text_len(part, "text") + text_len(part, "transcript"))
+                    .sum::<u64>();
+            }
+        }
+        *seen.finished.entry(kind.to_owned()).or_default() += bytes;
+    } else if !matches!(
+        kind,
+        "" | "response.created"
+            | "response.in_progress"
+            | "response.queued"
+            | "response.completed"
+            | "response.incomplete"
+            | "response.failed"
+            | "error"
+    ) {
+        seen.deltas = seen
+            .deltas
+            .saturating_add(text_len(value, "delta") + text_len(value, "text"));
     }
 }
 
@@ -198,6 +276,7 @@ fn observe(value: &Value, seen: &mut Observed) {
         .and_then(|r| r.get("usage"))
         .or_else(|| value.get("usage"))
         .filter(|u| u.is_object());
+    count_content(kind, value, seen);
     match kind {
         // A clean end: its usage is the provider's count.
         "response.completed" | "response.incomplete" => {
@@ -316,21 +395,23 @@ pub fn scrub_body(body: &[u8], seen: &mut Observed) -> Option<Bytes> {
     observe(&value, seen);
     seen.ended = true;
     if let Some(output) = value.get("output").and_then(Value::as_array) {
-        let texts = |item: &Value, member: &str| -> u64 {
-            item.get(member)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                .map(|text| text.len() as u64)
-                .sum()
-        };
+        let mut bytes = 0;
         for item in output {
-            seen.text_bytes += texts(item, "content") + texts(item, "summary");
-            if let Some(arguments) = item.get("arguments").and_then(Value::as_str) {
-                seen.text_bytes += arguments.len() as u64;
+            bytes += CONTENT_MEMBERS
+                .iter()
+                .map(|m| text_len(item, m))
+                .sum::<u64>();
+            for list in ["content", "summary"] {
+                bytes += item
+                    .get(list)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|part| text_len(part, "text") + text_len(part, "transcript"))
+                    .sum::<u64>();
             }
         }
+        *seen.finished.entry("body".to_owned()).or_default() += bytes;
     }
     if scrub_value(&mut value) {
         Some(Bytes::from(value.to_string()))

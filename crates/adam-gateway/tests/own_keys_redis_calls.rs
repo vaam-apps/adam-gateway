@@ -241,7 +241,7 @@ async fn a_key_stored_again_at_the_same_version_is_not_touched_by_the_old_ones_c
         150,
         &old
     ));
-    assert!(!ev!(meter.refuse("a", OwnProvider::Openai, &old)));
+    assert!(!ev!(meter.refuse("a", OwnProvider::Openai, &old, 1)));
     assert_eq!(ev!(dir.day_tokens("a", OwnProvider::Openai, DAY)), 3000);
     assert_eq!(ev!(dir.served("a", "2026-12"))["own.openai.gpt-4.1"], 3000);
     assert_eq!(
@@ -249,31 +249,57 @@ async fn a_key_stored_again_at_the_same_version_is_not_touched_by_the_old_ones_c
         KeyState::Ready
     );
     // The new entry's own refusal works.
-    assert!(ev!(meter.refuse("a", OwnProvider::Openai, &new)));
+    assert!(ev!(meter.refuse("a", OwnProvider::Openai, &new, 1)));
     assert_eq!(
         ev!(dir.get("a", OwnProvider::Openai)).unwrap().state,
         KeyState::Refused
     );
 }
 
-/// A refusal of an old key that a check has replaced since: nothing changes. The late refusal comes after the check, which is the order
-/// that a read followed by a write could not tell apart.
+/// A late refusal of version 1 after a check stored version 2 of the same key entry: the entry is the same, the version is not, so
+/// nothing changes. The late refusal comes after the check, which is the order that a read followed by a write could not tell apart.
 #[tokio::test]
 async fn a_late_refusal_after_a_check_leaves_the_newer_key_ready() {
     let Some((dir, meter)) = connect().await else {
         return;
     };
     let first = put(&dir, "a", &entry(1, None)).await;
-    // A check lands: version 2 serves, under an id of its own.
+    // A check lands: version 2 serves, and the entry keeps its id.
     let second = put(&dir, "a", &entry(2, None)).await;
-    assert_ne!(first, second);
-    assert!(!ev!(meter.refuse("a", OwnProvider::Openai, &first)));
+    assert_eq!(first, second, "a check keeps the entry's id");
+    assert!(!ev!(meter.refuse("a", OwnProvider::Openai, &first, 1)));
     let held = ev!(dir.get("a", OwnProvider::Openai)).unwrap();
     assert_eq!((held.version, held.state), (2, KeyState::Ready));
-    assert!(ev!(meter.refuse("a", OwnProvider::Openai, &second)));
+    assert!(ev!(meter.refuse("a", OwnProvider::Openai, &second, 2)));
     let held = ev!(dir.get("a", OwnProvider::Openai)).unwrap();
     assert_eq!(held.state, KeyState::Refused);
     assert_eq!(held.models, entry(2, None).models);
+    // A forget ends the id; the next entry has a new one.
+    ev!(dir.remove("a", OwnProvider::Openai));
+    let third = put(&dir, "a", &entry(2, None)).await;
+    assert_ne!(first, third);
+}
+
+/// A call that began on the old key still counts after a check replaced the key by a new version: the corrections name the entry only.
+#[tokio::test]
+async fn a_call_that_began_on_the_old_key_still_counts_after_a_replacement() {
+    let Some((dir, meter)) = connect().await else {
+        return;
+    };
+    let eid = put(&dir, "a", &entry(1, None)).await;
+    ev!(meter.reserve("a", OwnProvider::Openai, DAY, 3, &eid));
+    put(&dir, "a", &entry(2, None)).await;
+    ev!(meter.adjust("a", OwnProvider::Openai, DAY, 147, &eid));
+    ev!(meter.served(
+        "a",
+        OwnProvider::Openai,
+        "own.openai.gpt-4.1",
+        "2026-12",
+        150,
+        &eid
+    ));
+    assert_eq!(ev!(dir.day_tokens("a", OwnProvider::Openai, DAY)), 150);
+    assert_eq!(ev!(dir.served("a", "2026-12"))["own.openai.gpt-4.1"], 150);
 }
 
 /// A forget leaves nothing of the call path behind: no booking, no counter, no meter, no use.

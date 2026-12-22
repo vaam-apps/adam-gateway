@@ -202,7 +202,7 @@ impl Converter {
                 self.closed = true;
             }
             Event::Failed { .. } => self.fail(ErrorClass::Provider, now, out),
-            Event::Other | Event::Progress { .. } => {}
+            Event::Other | Event::Progress { .. } | Event::Held { .. } => {}
         }
     }
 

@@ -111,8 +111,11 @@ It gives the booking back only when the provider refused it (401, 429) or the co
 
 * **the provider's count**, only when the answer came to a clean end (a completed or incomplete answer, not a failure) with a count that
   can be read: the larger of its total and its input plus its output;
-* **otherwise** the larger of the booking and the input the provider counted before the end (Anthropic's opening count), plus the text,
-  the reasoning and the tool-call arguments streamed, in bytes divided by 4. A cut, a failure, a caller who left and a provider that
+* **otherwise** the larger of the booking and the input the provider counted before the end (Anthropic's opening count), plus the
+  content the provider produced, in bytes divided by 4. Content is every `….delta` event the caller got (text, reasoning, refusal,
+  tool-call arguments, a custom tool's input, audio transcripts, and any kind not known yet: a new kind counts its bytes, not 0), the
+  arguments of a tool call that the gateway holds back until the call is complete, and, if larger, what the finished events say they
+  hold (the same bytes seen as deltas and as a finished item count once). `own_keys/watch.rs` lists the kinds in one place. A cut, a failure, a caller who left and a provider that
   never counts are all this: a provider that does not count must not make the cap meaningless.
 
 A count is read strictly: negative, too large, not a whole number, or zero is no count. The adapters say so (`Usage::unreadable`, and
@@ -147,6 +150,10 @@ for the reconciler, and no balance is asked.
 - **No resolved-address check of the provider host.** The host is fixed in the code and a redirect is never followed, but the
   address the name resolves to is not checked (a rebinding of a provider's name is not caught here). The network policy limits what
   the pod may reach.
+- **An unstreamed answer that is cut, or whose caller leaves, keeps only its booking.** The answer of an unstreamed call is built by
+  the adapter at its end; when the stream behind it breaks first, what the provider had produced is not seen, so only the estimated
+  input is kept. The provider's own output limit bounds what one such call can produce; a call that streams is counted by what was
+  received.
 - **A count that is read from a translated wire** is the adapter's reading: an adapter says when a count it was given could not be
   read, and a wire whose adapter does not say so is counted by the numbers it gave.
 

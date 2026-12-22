@@ -637,7 +637,7 @@ impl Assembler {
                 "The gateway could not read the provider's answer.",
                 out,
             ),
-            Event::Created { .. } | Event::Progress { .. } | Event::Other => {}
+            Event::Created { .. } | Event::Progress { .. } | Event::Held { .. } | Event::Other => {}
         }
     }
 

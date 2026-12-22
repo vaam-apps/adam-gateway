@@ -673,7 +673,7 @@ impl<A: ChatAdapter> ChatDecoder<A> {
         }
         if let Some(delta) = first_choice(&chunk).and_then(|c| c.get("delta")) {
             self.adapter.delta_text(delta, &mut events);
-            self.tool_calls(delta);
+            self.tool_calls(delta, &mut events);
         }
         if let Some(reason) = self.adapter.finish_reason(&chunk) {
             self.finish = Some(reason);
@@ -681,7 +681,7 @@ impl<A: ChatAdapter> ChatDecoder<A> {
         events
     }
 
-    fn tool_calls(&mut self, delta: &Value) {
+    fn tool_calls(&mut self, delta: &Value, events: &mut Vec<Event>) {
         let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) else {
             return;
         };
@@ -714,6 +714,9 @@ impl<A: ChatAdapter> ChatDecoder<A> {
                 match function.get("arguments") {
                     Some(Value::String(arguments)) if !pending.whole => {
                         pending.arguments.push_str(arguments);
+                        events.push(Event::Held {
+                            bytes: arguments.len() as u64,
+                        });
                     }
                     // Mistral's schema allows the arguments as a JSON object, not a string. It is taken only as the
                     // first piece of a call, so it never replaces string pieces already held, and string pieces after
@@ -1187,7 +1190,7 @@ impl ResponsesRenderer {
                 self.final_response = Some(response.clone());
                 self.emit(&mut out, "response.failed", json!({"response": response}));
             }
-            Event::Malformed | Event::Other | Event::Progress { .. } => {}
+            Event::Malformed | Event::Other | Event::Progress { .. } | Event::Held { .. } => {}
         }
         out
     }

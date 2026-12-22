@@ -53,9 +53,10 @@ pub struct DirEntry {
     pub cap: Option<u64>,
     /// The last use, unix seconds.
     pub last_used_at: Option<i64>,
-    /// A random id the directory writes each time a check stores the entry: a key that is forgotten and stored again at the very same
-    /// version is another entry. The call path ties its corrections and a late refusal to it, never to the version alone. What a
-    /// check hands in here is ignored; empty on an entry that was never stored.
+    /// A random id the directory writes when the entry is first stored, and keeps through every later check (a new version of the same
+    /// key included); a forget ends it, and the next entry has a new one: a key that is forgotten and stored again at the very same
+    /// version is another entry. The call path ties its corrections to it, and a late refusal to it and the version. What a check
+    /// hands in here is ignored; empty on an entry that was never stored.
     #[serde(default)]
     pub eid: String,
 }
@@ -207,12 +208,14 @@ pub trait OwnKeyDirectory: Send + Sync {
         tokens: u64,
         eid: &str,
     ) -> Result<(), StoreError>;
-    /// Set the state of this very entry (`eid`). `false`, and nothing changed, when the person holds another entry or none.
+    /// Set the state of this very entry (`eid`) at this vault `version`. `false`, and nothing changed, when the person holds another
+    /// entry, none, or the same entry at another version (a check replaced the key since).
     async fn set_state_of(
         &self,
         person: &str,
         provider: OwnProvider,
         eid: &str,
+        version: u64,
         state: KeyState,
     ) -> Result<bool, StoreError>;
     /// The tokens counted on one key on `day` (`YYYYMMDD`).
@@ -299,10 +302,19 @@ impl MemoryDirectory {
             .entries
             .get(&(person.to_owned(), provider))
             .map_or(0, |(_, g)| *g);
-        inner.entries.insert(
-            (person.to_owned(), provider),
-            (entry.clone(), generation + 1),
-        );
+        let mut stored = entry.clone();
+        // An entry has an id, as one that a check stored: the one it had, else a new one.
+        if stored.eid.is_empty() {
+            stored.eid = inner
+                .entries
+                .get(&(person.to_owned(), provider))
+                .map(|(e, _)| e.eid.clone())
+                .filter(|eid| !eid.is_empty())
+                .unwrap_or_else(fresh_epoch);
+        }
+        inner
+            .entries
+            .insert((person.to_owned(), provider), (stored, generation + 1));
         Ok(())
     }
 
@@ -399,7 +411,11 @@ impl OwnKeyDirectory for MemoryDirectory {
         }
         let mut next = entry.clone();
         next.last_used_at = held.and_then(|(e, _)| e.last_used_at);
-        next.eid = fresh_epoch();
+        // A check keeps the entry's id; only an entry that is stored after a forget gets a new one.
+        next.eid = held
+            .map(|(e, _)| e.eid.clone())
+            .filter(|eid| !eid.is_empty())
+            .unwrap_or_else(fresh_epoch);
         inner.entries.insert(slot, (next, stamp.generation + 1));
         Ok(true)
     }
@@ -595,6 +611,7 @@ impl OwnKeyDirectory for MemoryDirectory {
         person: &str,
         provider: OwnProvider,
         eid: &str,
+        version: u64,
         state: KeyState,
     ) -> Result<bool, StoreError> {
         self.check()?;
@@ -602,7 +619,7 @@ impl OwnKeyDirectory for MemoryDirectory {
         Ok(inner
             .entries
             .get_mut(&(person.to_owned(), provider))
-            .filter(|(e, _)| e.eid == eid)
+            .filter(|(e, _)| e.eid == eid && e.version == version)
             .map(|(e, g)| {
                 e.state = state;
                 *g += 1;
@@ -655,7 +672,9 @@ local epoch = redis.call('GET', KEYS[1]) or ''
 if epoch ~= ARGV[1] then return 0 end
 local gen = tonumber(redis.call('HGET', KEYS[2], 'gen') or '0')
 if gen ~= tonumber(ARGV[2]) then return 0 end
-redis.call('HSET', KEYS[2], 'vault_id', ARGV[3], 'version', ARGV[4], 'models', ARGV[5], 'state', ARGV[6], 'cap', ARGV[7], 'eid', ARGV[8], 'gen', gen + 1)
+local eid = redis.call('HGET', KEYS[2], 'eid')
+if not eid or eid == '' then eid = ARGV[8] end
+redis.call('HSET', KEYS[2], 'vault_id', ARGV[3], 'version', ARGV[4], 'models', ARGV[5], 'state', ARGV[6], 'cap', ARGV[7], 'eid', eid, 'gen', gen + 1)
 return 1
 ";
 
@@ -761,11 +780,12 @@ redis.call('HINCRBY', KEYS[3], ARGV[2], ARGV[3])
 return 1
 ";
 
-/// Set the state of this very entry. Keys: the entry. Arguments: the entry's id, the state.
+/// Set the state of this very entry at this version. Keys: the entry. Arguments: the entry's id, the version, the state.
 const SET_STATE_OF: &str = r"
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
 if (redis.call('HGET', KEYS[1], 'eid') or '') ~= ARGV[1] then return 0 end
-redis.call('HSET', KEYS[1], 'state', ARGV[2])
+if redis.call('HGET', KEYS[1], 'version') ~= ARGV[2] then return 0 end
+redis.call('HSET', KEYS[1], 'state', ARGV[3])
 redis.call('HINCRBY', KEYS[1], 'gen', 1)
 return 1
 ";
@@ -1189,6 +1209,7 @@ impl OwnKeyDirectory for RedisDirectory {
         person: &str,
         provider: OwnProvider,
         eid: &str,
+        version: u64,
         state: KeyState,
     ) -> Result<bool, StoreError> {
         let word = match state {
@@ -1199,7 +1220,7 @@ impl OwnKeyDirectory for RedisDirectory {
             .run(
                 SET_STATE_OF,
                 &[self.entry_key(person, provider)],
-                &[eid.to_owned(), word.to_owned()],
+                &[eid.to_owned(), version.to_string(), word.to_owned()],
             )
             .await?;
         Ok(set == 1)

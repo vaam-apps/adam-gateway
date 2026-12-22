@@ -108,6 +108,7 @@ pub trait OwnMeter: Send + Sync {
         person: &str,
         provider: OwnProvider,
         eid: &str,
+        version: u64,
     ) -> Result<bool, StoreError>;
 }
 
@@ -182,10 +183,11 @@ impl OwnMeter for DirectoryMeter {
         person: &str,
         provider: OwnProvider,
         eid: &str,
+        version: u64,
     ) -> Result<bool, StoreError> {
-        // One step, tied to the entry itself.
+        // One step, tied to the entry itself and to the version the call used.
         self.dir
-            .set_state_of(person, provider, eid, KeyState::Refused)
+            .set_state_of(person, provider, eid, version, KeyState::Refused)
             .await
     }
 }
@@ -312,6 +314,7 @@ impl OwnCalls {
                 day,
                 month: now.format("%Y-%m").to_string(),
                 eid: resolved.entry.eid.clone(),
+                version: resolved.entry.version,
                 booked: 0,
                 now,
             },
@@ -403,6 +406,7 @@ pub struct OwnCall {
     day: String,
     month: String,
     eid: String,
+    version: u64,
     booked: u64,
     now: DateTime<Utc>,
 }
@@ -530,7 +534,7 @@ impl OwnCall {
     pub async fn refused(&self) {
         if self
             .meter
-            .refuse(&self.person, self.provider, &self.eid)
+            .refuse(&self.person, self.provider, &self.eid, self.version)
             .await
             .is_err()
         {
@@ -559,8 +563,9 @@ fn decoded_len(text: &str) -> u64 {
 ///   and the model's name are not text sent to it.
 /// * A file (`input_file`) counts the bytes of its content divided by 4: a PDF of 1 MB is 262,144 tokens, which is the more that a
 ///   model may read of it, never the less. A file given by address only counts as an image.
-/// * An image (`input_image`) counts [`IMAGE_TOKENS`].
-/// * Audio (`input_audio`) counts the bytes of its content divided by 4.
+/// * An image (`input_image`) with a reference (an address, a data URL, a file id) counts [`IMAGE_TOKENS`], and every other byte of its
+///   object counts as text.
+/// * Audio (`input_audio`, its `data` or its `input_audio.data`) counts the bytes of its content divided by 4.
 #[must_use]
 pub fn estimate_tokens(request: &Value) -> u64 {
     /// Bytes counted as text, and tokens added whole.
@@ -574,7 +579,18 @@ pub fn estimate_tokens(request: &Value) -> u64 {
             Value::String(text) => sum.bytes += text.len() as u64,
             Value::Array(items) => items.iter().for_each(|item| walk(item, sum)),
             Value::Object(map) => match map.get("type").and_then(Value::as_str) {
-                Some("input_image") => sum.tokens += IMAGE_TOKENS,
+                // The flat amount is for a real image reference (an address, a data URL, a file id); every other byte of the object
+                // is text and counts.
+                Some("input_image") => {
+                    if map.contains_key("image_url") || map.contains_key("file_id") {
+                        sum.tokens += IMAGE_TOKENS;
+                    }
+                    for (key, member) in map {
+                        if !["image_url", "file_id", "type"].contains(&key.as_str()) {
+                            walk(member, sum);
+                        }
+                    }
+                }
                 Some("input_file") => {
                     match map.get("file_data").and_then(Value::as_str) {
                         Some(data) => sum.bytes += decoded_len(data),
@@ -587,9 +603,25 @@ pub fn estimate_tokens(request: &Value) -> u64 {
                         }
                     }
                 }
+                // Audio is `data` on the object, or `input_audio: {data, format}` (Chat Completions' shape): its bytes count, and every
+                // other member is text.
                 Some("input_audio") => {
-                    if let Some(data) = map.get("data").and_then(Value::as_str) {
-                        sum.bytes += decoded_len(data);
+                    for (key, member) in map {
+                        match (key.as_str(), member) {
+                            ("type", _) => {}
+                            ("data", Value::String(data)) => sum.bytes += decoded_len(data),
+                            ("input_audio", Value::Object(inner)) => {
+                                for (inner_key, inner_member) in inner {
+                                    match (inner_key.as_str(), inner_member) {
+                                        ("data", Value::String(data)) => {
+                                            sum.bytes += decoded_len(data);
+                                        }
+                                        _ => walk(inner_member, sum),
+                                    }
+                                }
+                            }
+                            _ => walk(member, sum),
+                        }
                     }
                 }
                 _ => map.values().for_each(|member| walk(member, sum)),
@@ -653,6 +685,19 @@ mod tests {
         assert_eq!(estimate_tokens(&image), IMAGE_TOKENS);
         let audio = json!({"input": [{"type": "input_audio", "data": "A".repeat(400)}]});
         assert_eq!(estimate_tokens(&audio), 75);
+
+        // Audio nested as `input_audio: {data}` counts its bytes, not 1 token.
+        let nested = json!({"input": [{"type": "input_audio", "input_audio": {"data": "A".repeat(4_000_000), "format": "wav"}}]});
+        assert!(estimate_tokens(&nested) >= 700_000);
+        // The flat amount is for a real image reference only: any other byte of the object counts.
+        let sneaky = json!({"input": [{"type": "input_image", "text": "x".repeat(40_000)}]});
+        assert!(
+            estimate_tokens(&sneaky) >= 10_000,
+            "{}",
+            estimate_tokens(&sneaky)
+        );
+        let image = json!({"input": [{"type": "input_image", "image_url": "https://example.invalid/a.png", "detail": "high"}]});
+        assert!(estimate_tokens(&image) >= IMAGE_TOKENS);
     }
 
     #[test]

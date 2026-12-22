@@ -1092,7 +1092,7 @@ async fn proxy(
     })
     .await?;
     // A background response runs after the request has ended, where nobody is left to be told a cap or a refused key.
-    if background && admitted.is_own() {
+    if permit.is_some() && admitted.is_own() {
         return Err(GatewayError::OwnModelUnsupported);
     }
     if let Some(permit) = permit {

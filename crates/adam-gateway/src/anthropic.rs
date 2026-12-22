@@ -533,6 +533,9 @@ impl WireDecoder for MessagesDecoder {
                             delta.get("partial_json").and_then(Value::as_str),
                         ) {
                             block.arguments.push_str(part);
+                            events.push(Event::Held {
+                                bytes: part.len() as u64,
+                            });
                         }
                     }
                     // `signature_delta` and the kinds not known yet: Anthropic says new ones may be added.

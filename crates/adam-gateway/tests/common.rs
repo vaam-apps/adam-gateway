@@ -427,6 +427,19 @@ async fn chat_completions(
                 done,
             ],
         )
+    } else if model.starts_with("badusage") {
+        // A provider whose counts cannot be read: a negative count.
+        let bad = data(
+            json!({"id": "chatcmpl-1", "model": format!("{model}-0731"), "choices": [],
+                "usage": {"prompt_tokens": -5, "completion_tokens": 7, "total_tokens": 2}}),
+        );
+        (
+            vec![chunk(
+                json!({"role": "assistant", "content": "the answer"}),
+                Value::Null,
+            )],
+            vec![chunk(json!({}), json!("stop")), bad, done],
+        )
     } else if model.starts_with("cut") {
         (
             vec![chunk(
