@@ -1248,3 +1248,163 @@ async fn a_caller_of_the_stream_gets_its_error_item_and_any_other_the_compact_fo
         }
     }
 }
+
+// --- the own keys: the internal API's signature, and the person of a signed call -------------------------------------------
+
+#[path = "own_common.rs"]
+mod own_common;
+
+/// A signed request to the internal API of the own keys: a `Request-Signature` over the method, the path and the body.
+fn internal_request(
+    signer: &Signer,
+    audience: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> axum::http::Request<axum::body::Body> {
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(
+            "request-signature",
+            signer.request_signature(audience, method, path, None, body, NOW),
+        );
+    if !body.is_empty() {
+        request = request.header("content-type", "application/json");
+    }
+    request
+        .body(axum::body::Body::from(body.to_vec()))
+        .unwrap()
+}
+
+/// The internal API admits the orchestrator's workload signature and nothing else: another kind of workload, a person's key,
+/// a signature for another audience, a replay, and a call with no signature are all refused.
+#[tokio::test]
+async fn the_internal_api_of_the_own_keys_admits_only_the_orchestrators_workload_signature() {
+    use tower::ServiceExt as _;
+    let mut shared = None;
+    let world = world_built(None, Limits::default(), |options| {
+        shared = options.signed_agents.clone();
+    })
+    .await;
+    let signed = shared.expect("the signed path");
+    let own = own_common::world().await;
+    let router = adam_gateway::own_keys::internal::router(own.keys.clone(), signed);
+    let path = "/internal/own-keys/person-1";
+
+    let leaf = world.workload("orchestrator:ns/sa", "ns/sa", "orchestrator").await;
+    let request = internal_request(&leaf, AUDIENCE, "GET", path, b"");
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200, "the orchestrator's leaf is admitted");
+    let body = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+    let answered: Value = ciborium::from_reader(body.as_ref()).unwrap();
+    assert_eq!(answered, json!({"providers": []}));
+
+    // Another kind of workload, even a valid one, is a 403 `forbidden`.
+    for (name, kind) in [("workload-adam", "agent"), ("someone", "phone"), ("x", "web")] {
+        let other = world.workload(&format!("{kind}:{name}"), "chat", kind).await;
+        let response = router
+            .clone()
+            .oneshot(internal_request(&other, AUDIENCE, "GET", path, b""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{kind}");
+    }
+    // A signature for another audience, a signature for another path, none at all: 401.
+    let again = world.workload("orchestrator:ns/sa", "ns/sa", "orchestrator").await;
+    for request in [
+        internal_request(&again, "another-service", "GET", path, b""),
+        {
+            let mut request = internal_request(&again, AUDIENCE, "GET", "/internal/own-keys/other", b"");
+            *request.uri_mut() = path.parse().unwrap();
+            request
+        },
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(path)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    ] {
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 401);
+    }
+    // The same signed request twice is a replay.
+    let once = internal_request(&leaf, AUDIENCE, "DELETE", "/internal/own-keys/person-1", b"");
+    let (parts, _) = once.into_parts();
+    let first = axum::http::Request::from_parts(parts.clone(), axum::body::Body::empty());
+    let second = axum::http::Request::from_parts(parts, axum::body::Body::empty());
+    assert_eq!(router.clone().oneshot(first).await.unwrap().status(), 204);
+    assert_eq!(router.clone().oneshot(second).await.unwrap().status(), 401, "a replay");
+    // The edge's own stamp opens nothing here.
+    let response = router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(path)
+                .header("x-edge-verified", "1")
+                .header("x-account-id", "person-1")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+}
+
+/// A signed agent call names the person by the `sub` of the prompt record the gateway verified: the person's own models are in
+/// the list that call reads, and nobody else's are.
+#[tokio::test]
+async fn a_signed_calls_person_is_the_sub_of_the_verified_prompt_record() {
+    use adam_gateway::own_keys::OwnProvider;
+    use adam_gateway::own_keys::directory::{DirEntry, KeyState, OwnKeyDirectory};
+    use adam_gateway::own_keys::name::OwnModel;
+    let own = own_common::world().await;
+    let entry = DirEntry {
+        vault_id: own_common::VID.to_owned(),
+        version: 1,
+        models: vec![OwnModel {
+            name: "own.openai.gpt-4.1".into(),
+            id: "gpt-4.1".into(),
+            label: "GPT".into(),
+        }],
+        state: KeyState::Ready,
+        cap: None,
+        last_used_at: None,
+    };
+    own.dir.put(PERSON, OwnProvider::Openai, &entry).await.unwrap();
+    own.dir.put("somebody-else", OwnProvider::Mistral, &entry).await.unwrap();
+    let keys = own.keys.clone();
+    let world = world_built(None, Limits::default(), |options| {
+        options.own_keys = Some(keys);
+    })
+    .await;
+    let agent = world.key("workload-adam", "agent").await;
+    let device = world.device("phone").await;
+    let list = |path: &'static str| {
+        let signature = agent.request_signature(AUDIENCE, "GET", path, None, b"", NOW);
+        with(
+            world
+                .harness
+                .client
+                .get(format!("{}{path}", world.harness.base))
+                .header("request-signature", signature),
+            &prompt(&device, NOW - 30),
+        )
+        // What the agent makes up is nothing on this path.
+        .header("x-edge-verified", "1")
+        .header("x-account-id", "acc_victim")
+        .header("x-edge-sub", "acc_victim")
+    };
+    let response = list("/openai/v1/models").send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"own.openai.gpt-4.1"), "{ids:?}");
+    assert!(!ids.iter().any(|id| id.contains("mistral")), "{ids:?}");
+}

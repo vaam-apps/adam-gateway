@@ -197,7 +197,7 @@ pub(crate) fn rules(file: &FileConfig) -> Vec<FileError> {
     }
     if file.identity.signed_agents.is_none() {
         errors.push(FileError::rule(
-            format!("{key}"),
+            key,
             "the internal API admits the orchestrator's workload signature: turn on identity.signedAgents",
         ));
     }
