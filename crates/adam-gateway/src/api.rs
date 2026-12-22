@@ -1155,6 +1155,8 @@ async fn proxy(
                     chunks
                         .stamping_raw()
                         .map_ok(|chunk| chunk.raw)
+                        // An empty piece is no frame of the answer: over HTTP/2 it would leave as an empty DATA frame.
+                        .try_filter(|raw| futures_util::future::ready(!raw.is_empty()))
                         .map_err(io::Error::other),
                 ))
             };
@@ -1474,7 +1476,17 @@ impl Stream for Tapped {
         if self.done {
             return Poll::Ready(None);
         }
-        match self.inner.as_mut().poll_next(cx) {
+        // What the gateway only counts (held-back bytes of a tool call) is fed to the counters and stops here: not a chunk for a front
+        // door, not an end for the stamper, and not a frame on the wire. The next chunk is read at once.
+        let polled = loop {
+            match self.inner.as_mut().poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) if chunk.is_internal_only() => {
+                    self.tap.feed(&chunk.events);
+                }
+                other => break other,
+            }
+        };
+        match polled {
             Poll::Ready(Some(Ok(mut chunk))) => {
                 if let Some(recorder) = self.recorder.as_mut() {
                     recorder.obs.first_chunk();
@@ -1541,5 +1553,82 @@ impl Drop for Tapped {
             };
             recorder.finish(meta, error);
         }
+    }
+}
+
+#[cfg(test)]
+mod tapped_tests {
+    use super::*;
+    use crate::event::Event;
+
+    fn held() -> Chunk {
+        Chunk {
+            raw: Bytes::new(),
+            events: vec![Event::Held { bytes: 7 }],
+        }
+    }
+
+    fn bytes(raw: &'static str) -> Chunk {
+        Chunk {
+            raw: Bytes::from_static(raw.as_bytes()),
+            events: Vec::new(),
+        }
+    }
+
+    fn tapped(chunks: Vec<Chunk>, billing: Option<Billing>) -> Tapped {
+        Tapped {
+            inner: futures_util::stream::iter(chunks.into_iter().map(Ok)).boxed(),
+            tap: UsageTap::new(),
+            recorder: None,
+            capture: None,
+            billing,
+            error: None,
+            done: false,
+        }
+    }
+
+    /// A chunk that carries only internal events (the bytes of a tool call's arguments, held back) has no bytes for the caller: it never
+    /// leaves `Tapped`, so no front door, stamper or wire sees it.
+    #[tokio::test]
+    async fn a_chunk_of_internal_events_alone_does_not_reach_a_front_door() {
+        let out: Vec<_> = tapped(
+            vec![held(), bytes("a"), held(), held(), bytes("b"), held()],
+            None,
+        )
+        .collect()
+        .await;
+        let raws: Vec<_> = out
+            .iter()
+            .map(|c| c.as_ref().unwrap().raw.clone())
+            .collect();
+        assert_eq!(
+            raws,
+            vec![Bytes::from_static(b"a"), Bytes::from_static(b"b")]
+        );
+    }
+
+    /// The stamper takes a chunk with no bytes but events for the end of the stream and sends everything it holds. A chunk of internal
+    /// events must not end an event that is still half way.
+    #[tokio::test]
+    async fn an_internal_chunk_does_not_cut_an_event_the_stamper_holds() {
+        let billing = Billing {
+            id: "bid".to_owned(),
+            raw: Some(crate::billing_id::Stamper::new("bid".to_owned())),
+        };
+        let out: Vec<_> = tapped(
+            vec![bytes("event: a\ndata: {\"x\":"), held(), bytes("1}\n\n")],
+            Some(billing),
+        )
+        .collect()
+        .await;
+        let raws: Vec<_> = out
+            .iter()
+            .map(|c| c.as_ref().unwrap().raw.clone())
+            .filter(|raw| !raw.is_empty())
+            .collect();
+        assert_eq!(
+            raws,
+            vec![Bytes::from_static(b"event: a\ndata: {\"x\":1}\n\n")]
+        );
     }
 }

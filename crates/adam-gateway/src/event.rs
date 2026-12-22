@@ -91,6 +91,14 @@ impl Event {
     }
 }
 
+impl Event {
+    /// Whether the event is for the gateway's own counting and nothing else: no front door, and no byte on the wire, is made from it.
+    #[must_use]
+    pub fn is_internal(&self) -> bool {
+        matches!(self, Self::Held { .. })
+    }
+}
+
 /// What an adapter hands on at once: the provider's bytes, and the events they hold.
 #[derive(Clone, Debug)]
 pub struct Chunk {
@@ -98,6 +106,15 @@ pub struct Chunk {
     pub raw: Bytes,
     /// The events this chunk completes (it may complete none).
     pub events: Vec<Event>,
+}
+
+impl Chunk {
+    /// Whether the chunk has nothing for a caller: no bytes, and only internal events. It is read by the counters and goes no
+    /// further (a front door, the billing-id stamper and the wire never see it, and it is never the end of a stream).
+    #[must_use]
+    pub fn is_internal_only(&self) -> bool {
+        self.raw.is_empty() && !self.events.is_empty() && self.events.iter().all(Event::is_internal)
+    }
 }
 
 /// Reads one provider wire's SSE `data:` payloads into [`Event`]s. Each adapter has one; the gateway's
