@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.14.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.13.2...adam-gateway-v6.14.0) (2026-12-22)
+
+
+### Features
+
+* **own-keys:** the gateway knows a person's own model keys, switched off by default ([#148](https://github.com/vaam-apps/adam-gateway/issues/148)) ([a2462c4](https://github.com/vaam-apps/adam-gateway/commit/a2462c44f977ff58041165a41bddd1a099983463))
+
+
+### Bug Fixes
+
+* **gateway:** decide on the parsed request, not on a peek at the body ([#151](https://github.com/vaam-apps/adam-gateway/issues/151)) ([f2eaa99](https://github.com/vaam-apps/adam-gateway/commit/f2eaa9916e897b23a18a6dda35d40d06a09f0a30))
+
 ## [6.13.2](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.13.1...adam-gateway-v6.13.2) (2026-12-18)
 
 
