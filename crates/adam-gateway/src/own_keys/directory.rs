@@ -98,6 +98,17 @@ pub struct Stamp {
     generation: u64,
 }
 
+/// What [`OwnKeyDirectory::reserve_day`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reserve {
+    /// The tokens are on the counter.
+    Booked,
+    /// The counter is at or over the cap: nothing was booked.
+    CapReached,
+    /// The person holds no key for the provider (a forget came first): nothing was booked.
+    NoKey,
+}
+
 /// The directory port.
 #[async_trait]
 pub trait OwnKeyDirectory: Send + Sync {
@@ -151,6 +162,34 @@ pub trait OwnKeyDirectory: Send + Sync {
         provider: OwnProvider,
         name: &str,
         day: &str,
+        month: &str,
+        tokens: u64,
+    ) -> Result<(), StoreError>;
+    /// Book `tokens` on the day's counter of one key, in one step with the cap: when the counter is already at or over `cap` nothing
+    /// is booked. Only while the person holds a key for the provider.
+    async fn reserve_day(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        tokens: u64,
+        cap: Option<u64>,
+    ) -> Result<Reserve, StoreError>;
+    /// Move the day's counter by `delta` (negative to give back), never below 0, while the entry exists.
+    async fn adjust_day(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        delta: i64,
+    ) -> Result<(), StoreError>;
+    /// Add tokens the provider counted to the month's meter of the model `name`, while the entry exists. The day's counter is not
+    /// touched.
+    async fn add_served(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        name: &str,
         month: &str,
         tokens: u64,
     ) -> Result<(), StoreError>;
@@ -422,6 +461,76 @@ impl OwnKeyDirectory for MemoryDirectory {
         Ok(())
     }
 
+    async fn reserve_day(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        tokens: u64,
+        cap: Option<u64>,
+    ) -> Result<Reserve, StoreError> {
+        self.check()?;
+        let mut inner = self.inner.lock().await;
+        if !inner.entries.contains_key(&(person.to_owned(), provider)) {
+            return Ok(Reserve::NoKey);
+        }
+        let counter = inner
+            .day
+            .entry((person.to_owned(), provider, day.to_owned()))
+            .or_default();
+        if cap.is_some_and(|cap| *counter >= cap) {
+            return Ok(Reserve::CapReached);
+        }
+        *counter = counter.saturating_add(tokens);
+        Ok(Reserve::Booked)
+    }
+
+    async fn adjust_day(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        delta: i64,
+    ) -> Result<(), StoreError> {
+        self.check()?;
+        let mut inner = self.inner.lock().await;
+        if !inner.entries.contains_key(&(person.to_owned(), provider)) {
+            return Ok(());
+        }
+        let counter = inner
+            .day
+            .entry((person.to_owned(), provider, day.to_owned()))
+            .or_default();
+        *counter = if delta < 0 {
+            counter.saturating_sub(delta.unsigned_abs())
+        } else {
+            counter.saturating_add(delta.unsigned_abs())
+        };
+        Ok(())
+    }
+
+    async fn add_served(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        name: &str,
+        month: &str,
+        tokens: u64,
+    ) -> Result<(), StoreError> {
+        self.check()?;
+        let mut inner = self.inner.lock().await;
+        if !inner.entries.contains_key(&(person.to_owned(), provider)) {
+            return Ok(());
+        }
+        *inner
+            .month
+            .entry((person.to_owned(), month.to_owned()))
+            .or_default()
+            .entry(name.to_owned())
+            .or_default() += tokens;
+        Ok(())
+    }
+
     async fn day_tokens(
         &self,
         person: &str,
@@ -516,6 +625,38 @@ redis.call('SADD', KEYS[3], ARGV[3])
 redis.call('HINCRBY', KEYS[4], ARGV[4], ARGV[2])
 redis.call('HINCRBY', KEYS[2], ARGV[1], ARGV[2])
 redis.call('EXPIRE', KEYS[2], ARGV[5])
+return 1
+";
+
+/// Book tokens on the day's counter in one step with the cap. Keys: the entry, the day's counters. Arguments: the day, the tokens, the cap
+/// (empty: none), the counters' time to live. Answers 0 for a person with no key, 1 booked, 2 at or over the cap.
+const RESERVE_DAY: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local used = tonumber(redis.call('HGET', KEYS[2], ARGV[1]) or '0')
+if ARGV[3] ~= '' and used >= tonumber(ARGV[3]) then return 2 end
+redis.call('HINCRBY', KEYS[2], ARGV[1], ARGV[2])
+redis.call('EXPIRE', KEYS[2], ARGV[4])
+return 1
+";
+
+/// Move the day's counter by a signed amount, never below 0, while the entry exists. Keys: the entry, the day's counters. Arguments: the
+/// day, the delta, the counters' time to live.
+const ADJUST_DAY: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local used = tonumber(redis.call('HGET', KEYS[2], ARGV[1]) or '0')
+local now = used + tonumber(ARGV[2])
+if now < 0 then now = 0 end
+redis.call('HSET', KEYS[2], ARGV[1], now)
+redis.call('EXPIRE', KEYS[2], ARGV[3])
+return 1
+";
+
+/// Add to the month's meter, with the month in the set `forget all` reads, while the entry exists. Keys: the entry, the set of months,
+/// the month's meter. Arguments: the month, the name, the tokens.
+const ADD_SERVED: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('SADD', KEYS[2], ARGV[1])
+redis.call('HINCRBY', KEYS[3], ARGV[2], ARGV[3])
 return 1
 ";
 
@@ -838,6 +979,78 @@ impl OwnKeyDirectory for RedisDirectory {
                     name.to_owned(),
                     (2 * 86_400).to_string(),
                 ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn reserve_day(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        tokens: u64,
+        cap: Option<u64>,
+    ) -> Result<Reserve, StoreError> {
+        let done: u64 = self
+            .run(
+                RESERVE_DAY,
+                &[
+                    self.entry_key(person, provider),
+                    self.day_key(person, provider),
+                ],
+                &[
+                    day.to_owned(),
+                    tokens.to_string(),
+                    cap.map(|c| c.to_string()).unwrap_or_default(),
+                    (2 * 86_400).to_string(),
+                ],
+            )
+            .await?;
+        Ok(match done {
+            1 => Reserve::Booked,
+            2 => Reserve::CapReached,
+            _ => Reserve::NoKey,
+        })
+    }
+
+    async fn adjust_day(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        delta: i64,
+    ) -> Result<(), StoreError> {
+        let _: u64 = self
+            .run(
+                ADJUST_DAY,
+                &[
+                    self.entry_key(person, provider),
+                    self.day_key(person, provider),
+                ],
+                &[day.to_owned(), delta.to_string(), (2 * 86_400).to_string()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn add_served(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        name: &str,
+        month: &str,
+        tokens: u64,
+    ) -> Result<(), StoreError> {
+        let _: u64 = self
+            .run(
+                ADD_SERVED,
+                &[
+                    self.entry_key(person, provider),
+                    self.months_key(person),
+                    self.month_key(person, month),
+                ],
+                &[month.to_owned(), name.to_owned(), tokens.to_string()],
             )
             .await?;
         Ok(())

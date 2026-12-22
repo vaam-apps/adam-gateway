@@ -544,17 +544,6 @@ impl RedisStore {
         .map_err(|_| StoreError)
     }
 
-    /// Run a script that the caller prepared.
-    ///
-    /// # Errors
-    /// [`StoreError`].
-    pub async fn run_script<T: redis::FromRedisValue>(
-        &self,
-        invocation: &redis::ScriptInvocation<'_>,
-    ) -> Result<T, StoreError> {
-        self.script(invocation).await
-    }
-
     async fn script<T: redis::FromRedisValue>(
         &self,
         invocation: &redis::ScriptInvocation<'_>,

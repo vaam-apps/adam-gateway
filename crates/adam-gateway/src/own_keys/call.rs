@@ -1,19 +1,19 @@
 //! A call on a person's own model (ADR 0137, amendment 2: "what a run sees" and "the daily cap").
 //!
-//! [`OwnCalls`] is what the call path asks, in this order, for a name that [`super::catalogue::OwnKeyCatalogue`] found:
+//! [`OwnCalls`] is what the call path asks, in this order, for a name that the directory holds for the caller:
 //!
-//! 1. the entry of the key again, by person, so a `forget` that came after the lookup wins;
-//! 2. the daily cap: at or over it, the call is refused **before** the key is read and before the provider is asked. A cap or
-//!    a counter that cannot be read refuses the call (`503 own_key_unavailable`); it never means "no cap";
-//! 3. the key, from the cache or the vault by id and version;
-//! 4. a provider adapter for that key, built for this call at the provider's fixed host.
+//! 1. the daily cap: at or over it, the call is refused **before** the key is read and before the provider is asked. A cap or a
+//!    counter that cannot be read refuses the call (`503 own_key_unavailable`); it never means "no cap";
+//! 2. the key, from the cache or the vault by id and version;
+//! 3. an adapter for that key, built for this call at the provider's fixed host.
+//!
+//! The call then books its estimated input on the day's counter in one atomic step with the cap ([`OwnCall::book`]), before the
+//! provider is asked. A call that ends in any way keeps at least that booking; [`OwnCall::settle`] corrects it to the real count
+//! (never below 0) and adds what the provider counted to the month's meter. Only a call the provider refused or never took
+//! ([`OwnCall::give_back`]) gets its booking back.
 //!
 //! It never falls back: every failure is an error of the call, and none leads to a platform key or a platform model. The key is
 //! only ever in the [`OwnKey`] and in the adapter of the one call; it is in no log, span, error or answer.
-//!
-//! What a call used is counted in [`OwnMeter`] by [`OwnCall::settle`]: the provider's reported total, else the estimate
-//! ([`estimate_tokens`]). Every write of the meter is one atomic step that does nothing when the person no longer holds the key,
-//! so a call that ends after a `forget` brings nothing back and never overwrites a cap.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -23,11 +23,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::Value;
 
-use super::directory::{KeyState, OwnKeyDirectory, StoreError};
+use super::directory::{KeyState, OwnKeyDirectory, Reserve, StoreError};
 use super::provider::OwnProvider;
 use super::secret::OwnKey;
-use super::service::OwnKeys;
-use crate::catalogue::ModelEntry;
+use super::service::{OwnKeys, Resolved};
 use crate::error::GatewayError;
 use crate::provider::{ModelProvider, OpenAiCompatible};
 use crate::provider_anthropic::AnthropicMessages;
@@ -56,7 +55,8 @@ pub const fn display_name(provider: OwnProvider) -> &'static str {
     }
 }
 
-/// The counters and the use of a person's keys, as the call path writes them. Each write is one atomic step.
+/// The counters and the use of a person's keys, as the call path writes them. Each write is one atomic step that does nothing when
+/// the person no longer holds the key, so a call that ends after a `forget` brings nothing back.
 #[async_trait]
 pub trait OwnMeter: Send + Sync {
     /// The tokens counted today on one key.
@@ -67,18 +67,40 @@ pub trait OwnMeter: Send + Sync {
         day: &str,
     ) -> Result<u64, StoreError>;
 
-    /// Add `tokens` to the day's counter and to the month's meter of the model `name`, and move "last used" forward to `at`
-    /// (unix seconds), only while the person holds a key for the provider: a call that ends after a `forget` brings no counter
-    /// back.
-    async fn record_use(
+    /// Book `tokens` on the day's counter, in one step with the cap.
+    async fn reserve(
         &self,
         person: &str,
         provider: OwnProvider,
-        use_of: &Use<'_>,
+        day: &str,
+        tokens: u64,
+        cap: Option<u64>,
+    ) -> Result<Reserve, StoreError>;
+
+    /// Move the day's counter by `delta`, never below 0.
+    async fn adjust(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        delta: i64,
     ) -> Result<(), StoreError>;
 
-    /// Mark the key refused, only when the version that serves is still `version`: a 401 to an old version never refuses a
-    /// newer one. `true` when it did.
+    /// Add what the provider counted to the month's meter of the model `name`.
+    async fn served(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        name: &str,
+        month: &str,
+        tokens: u64,
+    ) -> Result<(), StoreError>;
+
+    /// Move "last used" forward to `at` (unix seconds).
+    async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError>;
+
+    /// Mark the key refused, for the vault version the call used: a late refusal of an old version never touches a newer one.
+    /// `true` when it did.
     async fn refuse(
         &self,
         person: &str,
@@ -87,28 +109,7 @@ pub trait OwnMeter: Send + Sync {
     ) -> Result<bool, StoreError>;
 }
 
-/// What one call used.
-#[derive(Clone, Copy, Debug)]
-pub struct Use<'a> {
-    /// The chat name of the model.
-    pub name: &'a str,
-    /// `YYYYMMDD` of the day the call began.
-    pub day: &'a str,
-    /// `YYYY-MM` of that day.
-    pub month: &'a str,
-    /// The tokens counted.
-    pub tokens: u64,
-    /// When, unix seconds.
-    pub at: i64,
-}
-
-/// The meter over the directory's own atomic writes. Each of its writes is one step of the directory ([`OwnKeyDirectory::add_tokens`]
-/// and [`OwnKeyDirectory::touch`] do nothing while the person holds no key, so a call that ends after a `forget` brings nothing
-/// back, and neither rewrites the cap or the state).
-///
-/// The refusal is the one write that is two steps: the directory has no "refuse if the version is still N", so a check that
-/// installs a newer version between the read and the write can be refused with it. That is the safe way to be wrong: the person
-/// adds the key again.
+/// The meter over the directory's own atomic writes.
 pub struct DirectoryMeter {
     dir: Arc<dyn OwnKeyDirectory>,
 }
@@ -132,16 +133,44 @@ impl OwnMeter for DirectoryMeter {
         self.dir.day_tokens(person, provider, day).await
     }
 
-    async fn record_use(
+    async fn reserve(
         &self,
         person: &str,
         provider: OwnProvider,
-        u: &Use<'_>,
+        day: &str,
+        tokens: u64,
+        cap: Option<u64>,
+    ) -> Result<Reserve, StoreError> {
+        self.dir
+            .reserve_day(person, provider, day, tokens, cap)
+            .await
+    }
+
+    async fn adjust(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        delta: i64,
+    ) -> Result<(), StoreError> {
+        self.dir.adjust_day(person, provider, day, delta).await
+    }
+
+    async fn served(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        name: &str,
+        month: &str,
+        tokens: u64,
     ) -> Result<(), StoreError> {
         self.dir
-            .add_tokens(person, provider, u.name, u.day, u.month, u.tokens)
-            .await?;
-        self.dir.touch(person, provider, u.at).await
+            .add_served(person, provider, name, month, tokens)
+            .await
+    }
+
+    async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError> {
+        self.dir.touch(person, provider, at).await
     }
 
     async fn refuse(
@@ -150,6 +179,7 @@ impl OwnMeter for DirectoryMeter {
         provider: OwnProvider,
         version: u64,
     ) -> Result<bool, StoreError> {
+        // Until the directory's `set_state` names the version, the version is read first.
         match self.dir.get(person, provider).await? {
             Some(entry) if entry.version == version => {
                 self.dir
@@ -239,26 +269,17 @@ impl OwnCalls {
         &self.keys
     }
 
-    /// The model `entry`, found by the catalogue for `person`, ready to be called: every check of a call, in order, and the
-    /// adapter that carries the key to the provider's fixed host.
+    /// The model of `resolved`, which the directory holds for `person`, ready to be called: the cap, then the key and an adapter
+    /// that carries it to the provider's fixed host.
     ///
     /// # Errors
-    /// [`GatewayError::ModelNotFound`] when the person no longer holds the model (a `forget` came after the lookup),
     /// [`GatewayError::OwnKeyCapReached`], [`GatewayError::OwnKeyUnavailable`] for a store or a vault that did not answer.
     pub async fn admit(
         &self,
         person: &str,
-        entry: &ModelEntry,
-        request: &Value,
+        resolved: &Resolved,
     ) -> Result<Admission, GatewayError> {
-        let not_found = || GatewayError::ModelNotFound(entry.id.clone());
         let unavailable = |_| GatewayError::OwnKeyUnavailable;
-        let resolved = self
-            .keys
-            .resolve(person, &entry.id)
-            .await
-            .map_err(unavailable)?
-            .ok_or_else(not_found)?;
         let provider = resolved.provider;
         let now = (self.clock)();
         let day = now.format("%Y%m%d").to_string();
@@ -289,11 +310,12 @@ impl OwnCalls {
                 person: person.to_owned(),
                 provider,
                 version: resolved.entry.version,
-                name: entry.id.clone(),
+                name: resolved.model.name.clone(),
                 day,
                 month: now.format("%Y-%m").to_string(),
-                estimate: estimate_tokens(request),
-                clock: Arc::clone(&self.clock),
+                cap: resolved.entry.cap,
+                booked: 0,
+                now,
             },
         })
     }
@@ -381,8 +403,9 @@ pub struct OwnCall {
     name: String,
     day: String,
     month: String,
-    estimate: u64,
-    clock: Clock,
+    cap: Option<u64>,
+    booked: u64,
+    now: DateTime<Utc>,
 }
 
 impl std::fmt::Debug for OwnCall {
@@ -391,41 +414,103 @@ impl std::fmt::Debug for OwnCall {
     }
 }
 
+/// How a call ended, as far as the gateway could see.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Outcome {
+    /// What the provider counted, when it gave a count that can be read: the larger of its total and its input plus its output.
+    pub reported: Option<u64>,
+    /// The bytes of text that were streamed before the call ended.
+    pub text_bytes: u64,
+    /// Whether the answer came to its end. A call that did not is counted by its input and the text it streamed.
+    pub ended: bool,
+}
+
 impl OwnCall {
-    /// The tokens a call without a reported count is counted at: the request's input.
-    #[must_use]
-    pub fn estimate(&self) -> u64 {
-        self.estimate
-    }
-
-    /// The tokens to count for a call that ended with `reported` (the provider's total, or the partial total it gave before the
-    /// call was cut), else the estimate.
-    #[must_use]
-    pub fn tokens(&self, reported: Option<u64>) -> u64 {
-        reported.unwrap_or(self.estimate)
-    }
-
-    /// Count the call. A store that does not answer is logged without a value and the call stays counted by nobody: the
-    /// next call's cap check reads the store again and refuses when it cannot.
-    pub async fn settle(self, reported: Option<u64>) {
-        let tokens = self.tokens(reported);
-        let at = (self.clock)().timestamp();
-        let u = Use {
-            name: &self.name,
-            day: &self.day,
-            month: &self.month,
-            tokens,
-            at,
-        };
-        if self
+    /// Book the estimated input on the day's counter, in one step with the cap, before the provider is asked. The store that
+    /// cannot be written is a store that does not answer.
+    ///
+    /// # Errors
+    /// [`GatewayError::OwnKeyCapReached`], [`GatewayError::ModelNotFound`] (a `forget` came first),
+    /// [`GatewayError::OwnKeyUnavailable`].
+    pub async fn book(&mut self, estimate: u64) -> Result<(), GatewayError> {
+        match self
             .meter
-            .record_use(&self.person, self.provider, &u)
+            .reserve(&self.person, self.provider, &self.day, estimate, self.cap)
             .await
-            .is_err()
+        {
+            Ok(Reserve::Booked) => {
+                self.booked = estimate;
+                Ok(())
+            }
+            Ok(Reserve::CapReached) => Err(cap_reached(self.provider, self.now)),
+            Ok(Reserve::NoKey) => Err(GatewayError::ModelNotFound(self.name.clone())),
+            Err(_) => Err(GatewayError::OwnKeyUnavailable),
+        }
+    }
+
+    /// The call is over. The day's counter goes from the booking to what the call used (the provider's count, else the booking,
+    /// plus the text streamed when the answer did not come to its end), never below 0; the month's meter takes what the provider
+    /// counted and nothing else. A store that does not answer is logged without a value and leaves the booking, which is at least
+    /// the estimate.
+    pub async fn settle(self, outcome: Outcome) {
+        let used = match outcome.reported {
+            Some(counted) => counted,
+            None if outcome.ended => self.booked,
+            None => self.booked.saturating_add(outcome.text_bytes.div_ceil(4)),
+        };
+        let delta = i64::try_from(used).unwrap_or(i64::MAX)
+            - i64::try_from(self.booked).unwrap_or(i64::MAX);
+        let mut failed = false;
+        if delta != 0 {
+            failed |= self
+                .meter
+                .adjust(&self.person, self.provider, &self.day, delta)
+                .await
+                .is_err();
+        }
+        if let Some(counted) = outcome.reported {
+            failed |= self
+                .meter
+                .served(
+                    &self.person,
+                    self.provider,
+                    &self.name,
+                    &self.month,
+                    counted,
+                )
+                .await
+                .is_err();
+        }
+        failed |= self
+            .meter
+            .touch(&self.person, self.provider, Utc::now().timestamp())
+            .await
+            .is_err();
+        if failed {
+            tracing::error!(
+                provider = self.provider.id(),
+                "a call on an own key was not fully counted: the store did not answer"
+            );
+        }
+    }
+
+    /// The provider refused the call or never took it (a 401, a 429, no connection): the booking goes back.
+    pub async fn give_back(&self) {
+        if self.booked > 0
+            && self
+                .meter
+                .adjust(
+                    &self.person,
+                    self.provider,
+                    &self.day,
+                    -i64::try_from(self.booked).unwrap_or(i64::MAX),
+                )
+                .await
+                .is_err()
         {
             tracing::error!(
                 provider = self.provider.id(),
-                "the tokens of a call on an own key were not counted: the store did not answer"
+                "a booking on an own key could not be given back: the store did not answer"
             );
         }
     }
@@ -448,20 +533,40 @@ impl OwnCall {
 }
 
 /// The input of a request, counted without a tokenizer: the bytes of its text divided by 4, rounded up. The tokenizer of the
-/// contract's second step does not apply: a person's own model names none. A `data:` URL (an image, a file) is not text and is
-/// left out. Object keys are not counted.
+/// contract's second step does not apply: a person's own model names none. An image or a file given as a `data:` URL is not text and
+/// is left out; a text that happens to start with `data:` is counted. Object keys are not counted.
 #[must_use]
 pub fn estimate_tokens(request: &Value) -> u64 {
+    /// The members that hold an image or a file, whose `data:` URL is bytes and not words.
+    const MEDIA: [&str; 4] = ["image_url", "file_data", "file_url", "url"];
     fn bytes(value: &Value) -> u64 {
         match value {
-            Value::String(text) if text.starts_with("data:") => 0,
             Value::String(text) => text.len() as u64,
             Value::Array(items) => items.iter().map(bytes).sum(),
-            Value::Object(map) => map.values().map(bytes).sum(),
+            Value::Object(map) => map
+                .iter()
+                .map(|(key, value)| match value {
+                    Value::String(text)
+                        if MEDIA.contains(&key.as_str()) && text.starts_with("data:") =>
+                    {
+                        0
+                    }
+                    other => bytes(other),
+                })
+                .sum(),
             _ => 0,
         }
     }
-    bytes(request).div_ceil(4)
+    // The model's name is not text sent to it.
+    let total = match request {
+        Value::Object(map) => map
+            .iter()
+            .filter(|(key, _)| key.as_str() != "model")
+            .map(|(_, value)| bytes(value))
+            .sum(),
+        other => bytes(other),
+    };
+    total.div_ceil(4)
 }
 
 /// The tokens served on a person's keys, for a test to read.
@@ -492,7 +597,9 @@ mod tests {
             3
         );
         assert_eq!(
-            estimate_tokens(&json!({"i": "data:image/png;base64,AAAAAAAAAAAAAAAA", "t": "abcd"})),
+            estimate_tokens(
+                &json!({"i": {"image_url": "data:image/png;base64,AAAAAAAAAAAAAAAA"}, "t": "abcd"})
+            ),
             1
         );
     }

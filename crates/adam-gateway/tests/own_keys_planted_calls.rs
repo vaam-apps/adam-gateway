@@ -24,7 +24,8 @@ async fn the_key_is_in_nothing_a_call_writes_or_shows() {
     *r.fake.location.lock().await = format!("{}/v1/responses", elsewhere.base);
     let mut seen = Vec::new();
     for id in [
-        "ok", "e401", "e429", "e500", "e402", "e302", "slow", "nocount", "cut",
+        "ok", "e401", "e429", "e500", "e402", "e302", "e403", "e400", "slow", "nocount", "cut",
+        "ejson200", "efailed", "eerror",
     ] {
         r.dir
             .set_state(ALICE, OwnProvider::Openai, KeyState::Ready)

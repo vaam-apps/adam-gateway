@@ -1494,8 +1494,20 @@ mod isolation {
             .await
             .unwrap();
         let shared = keys.clone();
+        // The calls on own models are served on the signed path, which this rig is on.
+        let calls = Arc::new(
+            adam_gateway::own_keys::call::OwnCalls::for_stub_servers_only(
+                keys.clone(),
+                Arc::new(adam_gateway::own_keys::call::DirectoryMeter::new(
+                    own.dir.clone(),
+                )),
+                Default::default(),
+                Duration::from_secs(1),
+            ),
+        );
         let world = world_built(None, Limits::default(), |options| {
             options.own_keys = Some(shared);
+            options.own_calls = Some(calls);
         })
         .await;
         let agent = world.key("workload-adam", "agent").await;

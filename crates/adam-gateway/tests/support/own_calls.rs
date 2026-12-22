@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use adam_billing::FakeBilling;
 use adam_gateway::debit::{DebitQueue, DebitSettings, DebitingSink};
-use adam_gateway::own_keys::call::{DirectoryMeter, OwnCalls, OwnMeter, Use};
+use adam_gateway::own_keys::call::{DirectoryMeter, OwnCalls, OwnMeter};
 use adam_gateway::own_keys::checker::Checker;
 use adam_gateway::own_keys::directory::{
-    DirEntry, KeyState, MemoryDirectory, OwnKeyDirectory, StoreError,
+    DirEntry, KeyState, MemoryDirectory, OwnKeyDirectory, Reserve, StoreError,
 };
 use adam_gateway::own_keys::name::OwnModel;
 use adam_gateway::own_keys::vault::MemoryVault;
@@ -70,6 +70,8 @@ pub struct Fake {
     pub retry_after: Arc<Mutex<Option<String>>>,
     /// The usage `ok` reports: input and output tokens.
     pub usage: Arc<Mutex<(u64, u64)>>,
+    /// The `usage` object `ok` reports on the Responses wire, in place of the two numbers above.
+    pub usage_raw: Arc<Mutex<Option<Value>>>,
 }
 
 #[derive(Clone)]
@@ -80,6 +82,7 @@ struct FakeState {
     location: Arc<Mutex<String>>,
     retry_after: Arc<Mutex<Option<String>>>,
     usage: Arc<Mutex<(u64, u64)>>,
+    usage_raw: Arc<Mutex<Option<Value>>>,
 }
 
 fn sse(events: Vec<String>) -> Response {
@@ -161,18 +164,47 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
     let with_usage = model != "nocount";
     let streaming = body["stream"] == json!(true);
     if path.ends_with("/messages") {
-        return messages(&state, &model, input, output, with_usage).await;
+        return messages(&state, &model, input, output, &echoed).await;
     }
     if path.ends_with("/chat/completions") {
-        return chat(&state, &model, input, output, with_usage).await;
+        return chat(&state, &model, input, output, with_usage, &echoed).await;
     }
     // The Responses wire.
-    let usage =
-        json!({"input_tokens": input, "output_tokens": output, "total_tokens": input + output});
+    let usage = state.usage_raw.lock().await.clone().unwrap_or(
+        json!({"input_tokens": input, "output_tokens": output, "total_tokens": input + output}),
+    );
     let mut done = json!({"id": "resp_1", "object": "response", "model": model, "status": "completed",
         "output": [{"type": "message", "content": [{"type": "output_text", "text": "the answer"}]}]});
     if with_usage {
         done["usage"] = usage;
+    }
+    if model == "gatejson" {
+        let mut gate = state.gate.clone();
+        let _ = gate.wait_for(|open| *open).await;
+    }
+    if model == "cutjson" {
+        let text = done.to_string();
+        let half = text.len() / 2;
+        let body = async_stream::stream! {
+            yield Ok::<_, io::Error>(Bytes::from(text[..half].to_owned()));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            yield Err(io::Error::other("cut"));
+        };
+        let mut response = Response::new(Body::from_stream(body));
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        return response;
+    }
+    if model == "ejson200" {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            json!({"id": "resp_1", "object": "response", "status": "failed",
+                "error": {"code": "invalid_api_key", "message": format!("Incorrect API key provided: {echoed}")}})
+            .to_string(),
+        )
+            .into_response();
     }
     if !streaming {
         return (
@@ -194,7 +226,19 @@ async fn handler(State(state): State<FakeState>, request: Request<Body>) -> Resp
         "response.completed",
         &json!({"type": "response.completed", "response": done}),
     );
+    let failed = event(
+        "response.failed",
+        &json!({"type": "response.failed", "response": {"id": "resp_1", "status": "failed",
+            "error": {"code": "invalid_api_key", "message": format!("Incorrect API key provided: {echoed}")}}}),
+    );
+    let error = event(
+        "error",
+        &json!({"type": "error", "code": "invalid_api_key", "message": format!("Incorrect API key provided: {echoed}")}),
+    );
     match model.as_str() {
+        "efailed" => sse(vec![created, delta, failed]),
+        "eerror" => sse(vec![created, delta, error]),
+        "gate2" => gated_after(state.gate.clone(), vec![created, delta, completed]),
         "cut" => cut(vec![created, delta]),
         "gate" => gated(state.gate.clone(), vec![created, delta], vec![completed]),
         _ => sse(vec![created, delta, completed]),
@@ -210,6 +254,22 @@ fn cut(before: Vec<String>) -> Response {
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
         yield Err(io::Error::other("cut"));
+    };
+    let mut response = Response::new(Body::from_stream(body));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, "text/event-stream".parse().unwrap());
+    response
+}
+
+/// A stream that sends `events`, and then waits for the gate before it ends.
+fn gated_after(gate: watch::Receiver<bool>, events: Vec<String>) -> Response {
+    let body = async_stream::stream! {
+        for e in events {
+            yield Ok::<_, io::Error>(Bytes::from(e));
+        }
+        let mut gate = gate;
+        let _ = gate.wait_for(|open| *open).await;
     };
     let mut response = Response::new(Body::from_stream(body));
     response
@@ -242,7 +302,7 @@ async fn messages(
     model: &str,
     input: u64,
     output: u64,
-    usage: bool,
+    echoed: &str,
 ) -> Response {
     let start = event(
         "message_start",
@@ -267,8 +327,16 @@ async fn messages(
             "usage": {"output_tokens": output}}),
     );
     let last = event("message_stop", &json!({"type": "message_stop"}));
-    let _ = usage;
     match model {
+        "err" => sse(vec![
+            start,
+            block,
+            delta,
+            event(
+                "error",
+                &json!({"type": "error", "error": {"type": "overloaded_error", "message": format!("Incorrect API key provided: {echoed}")}}),
+            ),
+        ]),
         "cut" => cut(vec![start, block, delta]),
         "gate" => gated(
             state.gate.clone(),
@@ -279,7 +347,14 @@ async fn messages(
     }
 }
 
-async fn chat(state: &FakeState, model: &str, input: u64, output: u64, usage: bool) -> Response {
+async fn chat(
+    state: &FakeState,
+    model: &str,
+    input: u64,
+    output: u64,
+    usage: bool,
+    echoed: &str,
+) -> Response {
     let chunk = |delta: Value, finish: Value| {
         format!(
             "data: {}\n\n",
@@ -299,6 +374,13 @@ async fn chat(state: &FakeState, model: &str, input: u64, output: u64, usage: bo
         vec![finish, done]
     };
     match model {
+        "err" => sse(vec![
+            first,
+            format!(
+                "data: {}\n\n",
+                json!({"error": {"message": format!("Incorrect API key provided: {echoed}"), "type": "x"}})
+            ),
+        ]),
         "cut" => cut(vec![first]),
         "gate" => gated(state.gate.clone(), vec![first], tail),
         _ => sse([vec![first], tail].concat()),
@@ -322,6 +404,7 @@ impl Fake {
             location: Arc::new(Mutex::new("http://127.0.0.1:1/elsewhere".to_owned())),
             retry_after: Arc::default(),
             usage: Arc::new(Mutex::new((100, 50))),
+            usage_raw: Arc::default(),
         };
         let app = Router::new().fallback(handler).with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -335,6 +418,7 @@ impl Fake {
             location: state.location,
             retry_after: state.retry_after,
             usage: state.usage,
+            usage_raw: state.usage_raw,
         }
     }
 
@@ -357,6 +441,8 @@ impl Fake {
 pub struct ToggleMeter {
     inner: DirectoryMeter,
     pub day_down: std::sync::atomic::AtomicBool,
+    /// The counters can be read and cannot be written (a full or read-only Redis).
+    pub write_down: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -372,13 +458,48 @@ impl OwnMeter for ToggleMeter {
         }
         self.inner.day_tokens(person, provider, day).await
     }
-    async fn record_use(
+    async fn reserve(
         &self,
         person: &str,
         provider: OwnProvider,
-        u: &Use<'_>,
+        day: &str,
+        tokens: u64,
+        cap: Option<u64>,
+    ) -> Result<Reserve, StoreError> {
+        if self.write_down.load(Ordering::SeqCst) {
+            return Err(StoreError);
+        }
+        self.inner.reserve(person, provider, day, tokens, cap).await
+    }
+    async fn adjust(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        day: &str,
+        delta: i64,
     ) -> Result<(), StoreError> {
-        self.inner.record_use(person, provider, u).await
+        if self.write_down.load(Ordering::SeqCst) {
+            return Err(StoreError);
+        }
+        self.inner.adjust(person, provider, day, delta).await
+    }
+    async fn served(
+        &self,
+        person: &str,
+        provider: OwnProvider,
+        name: &str,
+        month: &str,
+        tokens: u64,
+    ) -> Result<(), StoreError> {
+        if self.write_down.load(Ordering::SeqCst) {
+            return Err(StoreError);
+        }
+        self.inner
+            .served(person, provider, name, month, tokens)
+            .await
+    }
+    async fn touch(&self, person: &str, provider: OwnProvider, at: i64) -> Result<(), StoreError> {
+        self.inner.touch(person, provider, at).await
     }
     async fn refuse(
         &self,
@@ -425,6 +546,8 @@ pub struct Rig {
     pub queue: DebitQueue,
     pub log: Arc<MemoryUsageSink>,
     pub meter: Arc<ToggleMeter>,
+    /// What the gateway's metrics recorded.
+    pub metrics: InMemoryMetricExporter,
     /// The test's clock, in unix seconds.
     pub clock: Arc<std::sync::atomic::AtomicI64>,
 }
@@ -465,6 +588,7 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
     let meter = Arc::new(ToggleMeter {
         inner: DirectoryMeter::new(dir.clone()),
         day_down: std::sync::atomic::AtomicBool::new(false),
+        write_down: std::sync::atomic::AtomicBool::new(false),
     });
     let calls = Arc::new(
         OwnCalls::for_stub_servers_only(keys.clone(), meter.clone(), bases, read_timeout)
@@ -472,10 +596,11 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
                 chrono::DateTime::from_timestamp(at.load(Ordering::SeqCst), 0).unwrap()
             })),
     );
+    let metrics = InMemoryMetricExporter::default();
     let pipelines = Pipelines::with_exporters(
         "test",
         InMemorySpanExporter::default(),
-        InMemoryMetricExporter::default(),
+        metrics.clone(),
         InMemoryLogExporter::default(),
     );
     let billing = Arc::new(FakeBilling::new());
@@ -496,8 +621,9 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
         &entry(
             OwnProvider::Openai,
             &[
-                "ok", "cut", "gate", "g401", "nocount", "slow", "e401", "e429", "e500", "e402",
-                "e302",
+                "ok", "cut", "gate", "g401", "gatejson", "cutjson", "ejson200", "efailed",
+                "eerror", "gate2", "err", "e400", "e403", "e404", "e422", "nocount", "slow",
+                "e401", "e429", "e500", "e402", "e302",
             ],
             1,
             None,
@@ -525,6 +651,7 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
         queue,
         log,
         meter,
+        metrics,
         clock,
     }
 }
@@ -608,5 +735,34 @@ impl Rig {
         // The queue sends from a task of its own, a moment after the answer.
         tokio::time::sleep(Duration::from_millis(150)).await;
         self.billing.calls().await.len()
+    }
+}
+
+/// An identity that wrongly gives the edge's `x-edge-sub` as a person. The gateway's own identity does not; this one is here so that
+/// the rule "own models on the signed path only" is held by the call path itself and not only by the identity.
+pub struct PersonOnEdge;
+
+#[async_trait::async_trait]
+impl adam_gateway::identity::CallerIdentity for PersonOnEdge {
+    async fn caller(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<adam_gateway::identity::Caller, adam_gateway::identity::IdentityError> {
+        let read = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        match (read("x-edge-verified").as_deref(), read("x-account-id")) {
+            (Some("1"), Some(account_id)) => Ok(adam_gateway::identity::Caller {
+                account_id,
+                person_id: read("x-edge-sub"),
+                azp: None,
+                thread_id: None,
+                message_id: None,
+            }),
+            _ => Err(adam_gateway::identity::IdentityError::Missing),
+        }
     }
 }

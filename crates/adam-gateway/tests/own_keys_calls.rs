@@ -324,7 +324,16 @@ async fn the_other_front_doors_serve_or_refuse_clearly() {
 #[tokio::test]
 async fn nobody_else_can_call_the_name_on_any_door() {
     let signed = rig().await;
-    let edge = rig_with(Duration::from_secs(60), Options::default(), false).await;
+    // The edge's path, on an identity that even gives the person: the call path itself refuses.
+    let edge = rig_with(
+        Duration::from_secs(60),
+        Options {
+            identity: Some(std::sync::Arc::new(PersonOnEdge)),
+            ..Options::default()
+        },
+        false,
+    )
+    .await;
     let model = name(OwnProvider::Openai, "ok");
     let unknown = name(OwnProvider::Openai, "nothing");
     let shape = |door: &str, model: &str| match door {
@@ -396,7 +405,7 @@ async fn no_failure_falls_back_to_a_platform_key_or_model() {
     let dated = ask("e429").await;
     assert!(dated.headers.get("retry-after").is_none());
 
-    for id in ["e500", "e402", "e302"] {
+    for id in ["e500", "e302"] {
         let reply = ask(id).await;
         assert_eq!(reply.status, 502, "{id}: {}", reply.text);
         assert_eq!(reply.json()["error"]["code"], "provider_unavailable");
@@ -590,22 +599,22 @@ async fn a_call_is_counted_by_the_providers_report_else_the_partial_else_the_est
     let name_of = name(OwnProvider::Openai, "nocount");
     let reply = r.responses(&name_of, false).await;
     assert_eq!(reply.status, 200);
-    let estimate = (name_of.len() + "hello there".len()).div_ceil(4) as u64;
+    let estimate = "hello there".len().div_ceil(4) as u64;
     assert_eq!(
         r.wait_day_tokens(OwnProvider::Openai, estimate).await,
         estimate
     );
-    assert_eq!(
-        r.dir.served(ALICE, "2026-12").await.unwrap()[&name_of],
-        estimate
+    assert!(
+        r.dir.served(ALICE, "2026-12").await.unwrap().is_empty(),
+        "served holds only what the provider counted"
     );
     assert!(r.log.events().await.is_empty(), "no count, no event");
 
-    // A stream cut before any count: the estimate again.
+    // A stream cut before any count: the estimate and the text streamed ("the answer": 3 tokens).
     let before = r.day_tokens(OwnProvider::Openai).await;
     let cut = name(OwnProvider::Openai, "cut");
     let _ = r.responses(&cut, true).await;
-    let estimate = (cut.len() + "hello there".len()).div_ceil(4) as u64;
+    let estimate = "hello there".len().div_ceil(4) as u64 + 3;
     assert_eq!(
         r.wait_day_tokens(OwnProvider::Openai, before + estimate)
             .await,
@@ -919,6 +928,7 @@ async fn the_call_errors_are_the_golden_files() {
     against_golden(&r, "call-400-own_model_unsupported", ALICE, ALICE).await;
     against_golden(&r, "call-429-provider_limited", ALICE, ALICE).await;
     against_golden(&r, "call-502-provider_unavailable", ALICE, ALICE).await;
+    against_golden(&r, "call-400-provider_rejected_request", ALICE, ALICE).await;
     against_golden(&r, "call-403-own_key_refused", ALICE, ALICE).await;
     // The refused key is served again after a check passes.
     r.dir

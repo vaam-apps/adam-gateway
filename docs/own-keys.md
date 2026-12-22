@@ -1,7 +1,10 @@
 # A person's own model keys
 
-This page is the reference for the gateway's half of the own keys: what it knows, what it never holds and which doors it opens.
-A call that spends a key on a provider is a later change; this one lists, checks and forgets.
+This page is the reference for the gateway's half of the own keys: what it knows, what it never holds, which doors it opens and
+how a call on a person's key is made, counted and kept free of charge.
+
+**Before own keys are switched on, update the reconciler.** A call on an own key writes a usage event marked `billing: none`; a
+reconciler that does not read the mark would debit it. Roll the reconciler out first.
 
 ## What the gateway holds
 
@@ -81,18 +84,33 @@ redirect is followed; no header of the caller and no trace id goes to the provid
 |---|---|
 | `403 own_key_refused` | The provider said 401. The key is `refused` at that version only. |
 | `429 provider_limited` | The provider said 429. Its `Retry-After` passes when it is a whole number of seconds. |
+| `400 provider_rejected_request` | The provider answered another 4xx (a 403 included): the caller's request. Our sentence and the provider's status. |
 | `502 provider_unavailable` | Any other failure of the provider, a timeout, a redirect. The provider's words never leave. |
 | `429 own_key_cap_reached` | The day's tokens are at or over the cap. The provider is not asked. `provider`, `resetsAt`, `Retry-After`. |
 | `503 own_key_unavailable` | The vault is down and the cache is cold, or the directory, the cap or the counters cannot be read. |
 
 No answer leads to a platform key or a platform model. The golden files are the `call-*` files.
 
-**The cap** counts the provider's reported total of each call, per person, provider and UTC day, and resets at 00:00:00 UTC. A
-call that began under the cap finishes, so a run may pass it by the calls in flight. A call that ends without a count is counted
-by the partial usage the provider reported so far, else by the estimate: the request's text in bytes divided by 4, rounded up (a
-person's own model names no tokenizer, so the contract's second step does not apply). The served meter takes the same figure. A
-call with no reported count writes no usage event. A stream is counted when it ends, so the next call of a run that does not
-wait for the end of the answer may not see it yet.
+**The cap and the count.** The cap counts tokens per person, provider and UTC day, and resets at 00:00:00 UTC. The estimated input
+(the request's text in bytes divided by 4, rounded up, taken after the history of `previous_response_id` and the files are in; an image
+or a file given as a `data:` URL is not text, a text that starts with `data:` is) is booked on the counter in one step with the cap,
+before the provider is asked. A booking that cannot be written is a `503`. A call that begins under the cap finishes, so a run may pass
+it by the calls in flight.
+
+A call that ends keeps at least its booking, whatever ended it (the caller leaving, the provider's timeout, a cut answer, a restart).
+It gives the booking back only when the provider refused it (401, 429) or the connection was never made. When the answer ends, the
+counter goes to what the provider counted: the larger of its total and its input plus its output; a usage that is zero, negative or too
+large to be a count is no count, and the booking stands. A stream that is cut counts its input and the text streamed so far (bytes
+divided by 4), or the partial usage the provider gave. A stream is settled at its last event, and when the caller leaves or the stream
+breaks, not when the connection is dropped.
+
+**`served`** (the month's meter) holds only tokens the provider counted. An estimate goes to the day's counter alone. A call with no
+count writes no usage event.
+
+**The provider's words never leave.** An error the provider sends in a success (a `200` with an error body, `response.failed`, an
+`error` event) is replaced, whole events at a time, by one sentence, before it reaches the caller or the response store. A provider
+4xx other than 401 and 429 (a 403 included) is `400 provider_rejected_request` with the provider's status and no more; only a 401
+marks the key refused. Metrics, warnings and spans name an own model `own`.
 
 **No charge.** `ModelEntry.billing` has no default: the file's models say `Priced`, the own-key catalogue says `NoCharge`. A usage
 event carries it (`"billing": "none"`, written only then); `Batch::for_call` makes no batch for such a call, for the live debit and

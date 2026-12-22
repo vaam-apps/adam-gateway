@@ -32,6 +32,7 @@ pub mod provider;
 pub mod secret;
 pub mod service;
 pub mod vault;
+pub mod watch;
 
 pub use provider::OwnProvider;
 pub use service::OwnKeys;

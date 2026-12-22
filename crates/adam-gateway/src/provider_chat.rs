@@ -32,7 +32,7 @@ pub struct ChatUpstream<A> {
     id: String,
     base_url: String,
     wires: Vec<Wire>,
-    key: Option<String>,
+    key: Option<zeroize::Zeroizing<String>>,
     adapter: A,
     target: ProviderTarget,
     client: reqwest::Client,
@@ -104,7 +104,7 @@ impl<A: ChatAdapter> ChatUpstream<A> {
             id,
             base_url: base_url.trim_end_matches('/').to_owned(),
             wires,
-            key,
+            key: key.map(zeroize::Zeroizing::new),
             adapter,
             target,
             client,
@@ -254,7 +254,7 @@ impl<A: ChatAdapter> ModelProvider for ChatUpstream<A> {
             call = call.header(name, value);
         }
         if let Some(key) = &self.key {
-            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", key.as_str()))
                 .map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);
             call = call.header(axum::http::header::AUTHORIZATION, value);

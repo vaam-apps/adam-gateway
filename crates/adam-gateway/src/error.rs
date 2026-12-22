@@ -78,6 +78,13 @@ pub enum GatewayError {
         /// Seconds until then.
         retry_after: u64,
     },
+    /// The provider answered a 4xx that is not 401 or 429 (a bad request, a model it will not run, a moderation): the caller's request.
+    /// Our own sentence and the provider's status; never the provider's words.
+    #[error("own provider rejected the request")]
+    OwnProviderRejected {
+        /// The provider's status.
+        status: u16,
+    },
     /// This door does not serve a person's own models.
     #[error("own models are not served on this endpoint")]
     OwnModelUnsupported,
@@ -344,6 +351,13 @@ impl GatewayError {
                 "own_key_cap_reached",
                 None,
                 format!("Your daily cap on your {name} key is reached. It resets at 00:00 UTC."),
+            ),
+            Self::OwnProviderRejected { status } => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "provider_rejected_request",
+                None,
+                format!("The provider rejected the request (HTTP {status})."),
             ),
             Self::OwnModelUnsupported => (
                 StatusCode::BAD_REQUEST,

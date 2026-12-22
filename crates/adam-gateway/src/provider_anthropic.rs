@@ -31,7 +31,7 @@ pub struct AnthropicMessages {
     id: String,
     base_url: String,
     wires: Vec<Wire>,
-    key: Option<String>,
+    key: Option<zeroize::Zeroizing<String>>,
     settings: AnthropicSettings,
     target: ProviderTarget,
     client: reqwest::Client,
@@ -74,7 +74,7 @@ impl AnthropicMessages {
             id,
             base_url: base_url.trim_end_matches('/').to_owned(),
             wires,
-            key,
+            key: key.map(zeroize::Zeroizing::new),
             settings,
             target,
             client,
@@ -126,8 +126,8 @@ impl ModelProvider for AnthropicMessages {
         }
         if let Some(key) = &self.key {
             let (name, text) = match self.settings.auth {
-                Auth::XApiKey => ("x-api-key", key.clone()),
-                Auth::Bearer => ("authorization", format!("Bearer {key}")),
+                Auth::XApiKey => ("x-api-key", key.to_string()),
+                Auth::Bearer => ("authorization", format!("Bearer {}", key.as_str())),
             };
             let mut value = HeaderValue::from_str(&text).map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);
@@ -179,8 +179,8 @@ impl ModelProvider for AnthropicMessages {
         }
         if let Some(key) = &self.key {
             let (name, text) = match self.settings.auth {
-                Auth::XApiKey => ("x-api-key", key.clone()),
-                Auth::Bearer => ("authorization", format!("Bearer {key}")),
+                Auth::XApiKey => ("x-api-key", key.to_string()),
+                Auth::Bearer => ("authorization", format!("Bearer {}", key.as_str())),
             };
             let mut value = HeaderValue::from_str(&text).map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);

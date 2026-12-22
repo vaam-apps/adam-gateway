@@ -84,7 +84,32 @@ impl ModelLimits {
     /// # Errors
     /// [`GatewayError::RateLimited`] over a limit; [`GatewayError::LimitUnavailable`] when a counter cannot be read.
     pub async fn admit(&self, caller: &Caller, model: &str) -> Result<(), GatewayError> {
-        let limit = self.limit_of(model);
+        self.admit_scoped(caller, model, true).await
+    }
+
+    /// As [`Self::admit`], with the person's own limit alone: the limit that all callers share is not counted. For a name that
+    /// anybody can make up, so that no caller can use up what everybody shares.
+    ///
+    /// # Errors
+    /// As [`Self::admit`].
+    pub async fn admit_account_only(
+        &self,
+        caller: &Caller,
+        model: &str,
+    ) -> Result<(), GatewayError> {
+        self.admit_scoped(caller, model, false).await
+    }
+
+    async fn admit_scoped(
+        &self,
+        caller: &Caller,
+        model: &str,
+        with_total: bool,
+    ) -> Result<(), GatewayError> {
+        let mut limit = self.limit_of(model);
+        if !with_total {
+            limit.total = None;
+        }
         if limit.per_account.is_none() && limit.total.is_none() {
             return Ok(());
         }

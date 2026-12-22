@@ -338,7 +338,7 @@ pub struct OpenAiCompatible {
     id: String,
     base_url: String,
     wires: Vec<Wire>,
-    key: Option<String>,
+    key: Option<zeroize::Zeroizing<String>>,
     target: ProviderTarget,
     client: reqwest::Client,
     supports: Vec<ResponsesEndpoint>,
@@ -386,7 +386,7 @@ impl OpenAiCompatible {
             id,
             base_url: base_url.trim_end_matches('/').to_owned(),
             wires,
-            key,
+            key: key.map(zeroize::Zeroizing::new),
             target,
             client,
             supports: Vec::new(),
@@ -434,7 +434,13 @@ impl ModelProvider for OpenAiCompatible {
     }
 
     async fn delete_response(&self, id: &str) -> Result<(), ProviderError> {
-        delete_upstream(&self.client, &self.base_url, self.key.as_deref(), id).await
+        delete_upstream(
+            &self.client,
+            &self.base_url,
+            self.key.as_ref().map(|k| k.as_str()),
+            id,
+        )
+        .await
     }
 
     async fn send(
@@ -451,7 +457,7 @@ impl ModelProvider for OpenAiCompatible {
             call = call.header(name, value);
         }
         if let Some(key) = &self.key {
-            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", key.as_str()))
                 .map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);
             call = call.header(axum::http::header::AUTHORIZATION, value);
@@ -501,7 +507,7 @@ impl ModelProvider for OpenAiCompatible {
             call = call.header(name, value);
         }
         if let Some(key) = &self.key {
-            let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", key.as_str()))
                 .map_err(|_| ProviderError::Unreachable)?;
             value.set_sensitive(true);
             call = call.header(axum::http::header::AUTHORIZATION, value);

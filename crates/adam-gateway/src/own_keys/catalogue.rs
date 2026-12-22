@@ -20,7 +20,7 @@ use crate::identity::Caller;
 pub const PROVIDER_PREFIX: &str = "own:";
 
 /// The catalogue entry of an own model. Display only: no price (billing is none), no window the gateway does not know.
-fn entry_of(resolved: &Resolved) -> ModelEntry {
+pub(crate) fn entry_of(resolved: &Resolved) -> ModelEntry {
     ModelEntry {
         id: resolved.model.name.clone(),
         name: resolved.model.label.clone(),
