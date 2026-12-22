@@ -183,16 +183,19 @@ impl Drop for Permit {
     }
 }
 
-/// Whether the body of a create says `background: true`. A body that is not JSON says no: the create refuses it itself.
-pub(crate) fn asks_for(body: &[u8]) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Peek {
-        background: Option<bool>,
+/// Whether the create, as parsed and as it will be sent, says `background: true`. Absent, `null` and `false` say no;
+/// anything that is not a boolean is refused, so no spelling the gateway does not read reaches a provider.
+///
+/// # Errors
+/// [`GatewayError::InvalidRequest`] when `background` is neither a boolean nor `null`.
+pub(crate) fn asks_for(request: &Value) -> Result<bool, GatewayError> {
+    match request.get("background") {
+        None | Some(Value::Null | Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true)) => Ok(true),
+        Some(_) => Err(GatewayError::InvalidRequest(
+            "`background` must be true or false",
+        )),
     }
-    serde_json::from_slice::<Peek>(body)
-        .ok()
-        .and_then(|peek| peek.background)
-        == Some(true)
 }
 
 /// The front check of a background create, run after the caller is known: the gateway keeps responses, the create is not

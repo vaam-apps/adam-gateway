@@ -530,3 +530,21 @@ async fn sockets_and_refused_frames_are_counted_without_their_content() {
         [("invalid_json".to_owned(), 1)]
     );
 }
+
+#[tokio::test]
+async fn background_that_is_not_a_boolean_is_refused_on_the_socket_too() {
+    let harness = start(Options::default()).await;
+    let mut socket = connect(&harness).await;
+    for value in [json!("true"), json!(1), json!({})] {
+        send(
+            &mut socket,
+            &json!({"type": "response.create", "model": "m-json", "input": "hi", "background": value}),
+        )
+        .await;
+        let refused = next(&mut socket).await;
+        assert_eq!(refused["type"], "error");
+        assert_eq!(refused["status"], 400);
+        assert_eq!(refused["error"]["param"], "background");
+    }
+    assert!(harness.stub.seen.lock().await.is_empty());
+}

@@ -430,7 +430,23 @@ async fn create(
     body.remove("type");
     // The mode is a stream: the field is implicit, whatever the client wrote.
     body.remove("stream");
-    if body.get("background").and_then(Value::as_bool) == Some(true) {
+    let background = body.get("background");
+    // A value that is not a boolean is refused, so no spelling of it reaches a provider.
+    if background.is_some_and(|v| !v.is_null() && !v.is_boolean()) {
+        gateway.telemetry.websocket_frame_refused("invalid_request");
+        return emit(
+            sink,
+            &error_event(
+                400,
+                "invalid_request_error",
+                "invalid_request",
+                "`background` must be true or false.",
+                Some("background"),
+            ),
+        )
+        .await;
+    }
+    if background == Some(&Value::Bool(true)) {
         gateway
             .telemetry
             .websocket_frame_refused("background_not_supported");

@@ -916,11 +916,11 @@ async fn proxy(
     // the compact stream gets it, so the call goes upstream streamed whatever `stream` says.
     let compact = wants_compact(headers);
     // A background create (ADR-AG-0001, decision 7) takes its place on this replica before anything else is asked.
-    let background = crate::background::asks_for(&body);
     let mut permit = None;
     let admitted = admit(gateway, headers, signed, Stateful::Yes, || {
         let request = parse_expanded(&body)?;
-        if background {
+        // Decided on the request that is parsed here and sent on, never on a second reading of the bytes.
+        if crate::background::asks_for(&request)? {
             permit = Some(crate::background::admit(gateway, &request)?);
         }
         Ok(request.into())
