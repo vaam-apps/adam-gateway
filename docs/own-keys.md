@@ -157,8 +157,14 @@ caller, and what had arrived is counted. A platform model is called as before.
 moved, not copied. One event may be up to 16 MiB (the final answer holds the whole text); above it the caller gets the same error as
 for an unreachable provider and what arrived is counted. A streamed call passes events of up to 8 MiB. There is no limit on the total.
 The search for an event's end resumes where the last piece stopped, so the work grows with the size of the event and not with its
-square. **Before `ownKeys` is switched on:** there is no limit on the memory of the assembled answers per replica (an answer of 16 MiB
-is held about three times while it is read); add one first.
+square. *The memory limit of a replica* is below.
+
+*The memory limit of a replica.* `ownKeys.maxMemoryBytes` (default 512 MiB, at least 128 MiB) bounds what the calls on own models hold
+at once. Each call counts three times its request as it is sent (the body can be 32 MiB), 1 MiB, and 16 MiB more when the caller did
+not ask for a stream. A call that does not fit is `429 model_busy` with `Retry-After: 5`, before the provider is asked, and its booking
+is given back; a call larger than the whole limit runs alone. Platform calls are not counted. This is an account of what a call can
+hold, not a measurement, and it does not cover the moment in which a request is read and parsed before the call is admitted. The share
+is given back when the call is settled.
 
 *A model that refuses streaming* cannot be used on a person's own key: the call to the provider is always streamed for an unstreamed
 caller, and a `400` stays a `400` with its fixed class (`provider_rejected_request`). It is not sent again.

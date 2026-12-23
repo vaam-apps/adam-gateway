@@ -28,6 +28,8 @@ use crate::config::{FileConfig, RedisMode};
 
 /// The default port of the internal listener.
 pub const DEFAULT_INTERNAL_PORT: u16 = 3011;
+/// The least `ownKeys.maxMemoryBytes`.
+pub const MIN_MEMORY_BYTES: u64 = 128 << 20;
 /// The default path of the service-account token of a pod.
 pub const DEFAULT_SA_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
@@ -47,6 +49,9 @@ pub struct OwnKeysSection {
     pub redis: OwnKeysRedisSection,
     /// How long a key stays in memory, seconds (1 to 60, default 60).
     pub cache_secs: Option<u64>,
+    /// The most that calls on own models may hold in memory at once on one replica, bytes (at least 128 MiB, default 512 MiB). A
+    /// call that does not fit is `429 model_busy`.
+    pub max_memory_bytes: Option<u64>,
 }
 
 /// `ownKeys.internal`.
@@ -137,6 +142,8 @@ pub struct OwnKeysSettings {
     pub redis_timeout: Duration,
     /// How long a key stays in memory.
     pub cache_ttl: Duration,
+    /// What the calls on own models may hold at once on this replica, bytes.
+    pub max_memory_bytes: usize,
 }
 
 fn is_name(raw: &str) -> bool {
@@ -218,6 +225,15 @@ pub(crate) fn rules(file: &FileConfig) -> Vec<FileError> {
         errors.push(FileError::rule(
             format!("{key}.internal.port"),
             "the internal API listens on a port of its own: the edge must never reach it",
+        ));
+    }
+    if section
+        .max_memory_bytes
+        .is_some_and(|b| b < MIN_MEMORY_BYTES)
+    {
+        errors.push(FileError::rule(
+            format!("{key}.maxMemoryBytes"),
+            "at least 134217728 (128 MiB): one unstreamed call with a full request holds about that much",
         ));
     }
     if section.cache_secs.is_some_and(|s| s == 0 || s > 60) {
@@ -357,5 +373,10 @@ pub(crate) fn resolve(file: &FileConfig, errors: &mut Vec<FileError>) -> Option<
             .unwrap_or_else(|| "llm:".to_owned()),
         redis_timeout: Duration::from_millis(section.redis.timeout_ms.unwrap_or(150)),
         cache_ttl: Duration::from_secs(section.cache_secs.unwrap_or(60)),
+        max_memory_bytes: section
+            .max_memory_bytes
+            .map_or(crate::own_keys::call::DEFAULT_MEMORY_BYTES, |b| {
+                usize::try_from(b).unwrap_or(usize::MAX)
+            }),
     })
 }

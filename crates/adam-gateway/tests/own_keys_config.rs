@@ -101,6 +101,7 @@ fn it_reads_its_defaults() {
     assert_eq!(own.vault.path_prefix, "people");
     assert!(!own.vault.allow_insecure);
     assert_eq!(own.redis_prefix, "llm:");
+    assert_eq!(own.max_memory_bytes, 512 << 20);
 }
 
 #[test]
@@ -135,6 +136,7 @@ fn it_refuses_what_could_send_a_key_somewhere_else_or_widen_the_list() {
     assert!(with(&OWN.replace("https://bao", "http://bao")).contains("https://"));
     assert!(with(&format!("{OWN}  cacheSecs: 61\n")).contains("cacheSecs"));
     assert!(with(&format!("{OWN}  cacheSecs: 0\n")).contains("cacheSecs"));
+    assert!(with(&format!("{OWN}  maxMemoryBytes: 1048576\n")).contains("maxMemoryBytes"));
     assert!(with(&format!("{OWN}  internal: {{ port: 3010 }}\n")).contains("internal.port"));
     assert!(
         with(&OWN.replace(

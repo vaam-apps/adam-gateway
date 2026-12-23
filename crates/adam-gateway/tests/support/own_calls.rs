@@ -848,6 +848,16 @@ pub async fn rig() -> Rig {
 
 /// `signed`: the calls are signed calls (the stand-in of `common`); without it they come on the edge's identity headers.
 pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) -> Rig {
+    rig_full(read_timeout, options, signed, None).await
+}
+
+/// `memory`: the bytes that the calls on own models may hold at once on this replica, `None` for the gateway's default.
+pub async fn rig_full(
+    read_timeout: Duration,
+    options: Options,
+    signed: bool,
+    memory: Option<usize>,
+) -> Rig {
     let fake = Fake::start().await;
     let dir = Arc::new(MemoryDirectory::new());
     let vault = Arc::new(MemoryVault::new());
@@ -875,12 +885,15 @@ pub async fn rig_with(read_timeout: Duration, options: Options, signed: bool) ->
         day_down: std::sync::atomic::AtomicBool::new(false),
         write_down: std::sync::atomic::AtomicBool::new(false),
     });
-    let calls = Arc::new(
+    let mut calls =
         OwnCalls::for_stub_servers_only(keys.clone(), meter.clone(), bases, read_timeout)
             .with_clock(Arc::new(move || {
                 chrono::DateTime::from_timestamp(at.load(Ordering::SeqCst), 0).unwrap()
-            })),
-    );
+            }));
+    if let Some(bytes) = memory {
+        calls = calls.with_memory_limit(bytes);
+    }
+    let calls = Arc::new(calls);
     let metrics = InMemoryMetricExporter::default();
     let pipelines = Pipelines::with_exporters(
         "test",

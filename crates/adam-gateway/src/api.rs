@@ -41,6 +41,8 @@ use crate::wire::Wire;
 
 /// The largest request body: a long conversation with images is megabytes, not hundreds.
 pub const MAX_BODY: usize = 32 << 20;
+/// The `Retry-After` of an own call refused by the replica's memory limit, seconds.
+const OWN_BUSY_RETRY_SECS: u64 = 5;
 
 /// The request headers worth passing to a provider. Nothing else goes: not `Authorization` (the
 /// provider's key replaces it), not an identity header, not a cookie, not `Accept` (the gateway always
@@ -879,6 +881,17 @@ pub(crate) async fn dispatch(
     }
     let upstream_body = serde_json::to_vec(&request)
         .map_err(|_| GatewayError::InvalidRequest("the body could not be re-encoded"))?;
+    // The calls on own models hold their request and, unstreamed, their answer: this replica holds only so much of it at once. A call
+    // that does not fit is refused before the provider is asked, its booking given back.
+    if let Some(call) = own.as_mut()
+        && !call.hold_memory(upstream_body.len(), assemble)
+    {
+        call.give_back().await;
+        return Err(GatewayError::ModelBusy {
+            model: entry.id.clone(),
+            retry_after: OWN_BUSY_RETRY_SECS,
+        });
+    }
     let mut forwarded: Vec<_> = FORWARDED
         .iter()
         .filter_map(|name| headers.get(name).map(|value| (name.clone(), value.clone())))
