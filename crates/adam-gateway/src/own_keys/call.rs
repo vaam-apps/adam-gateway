@@ -22,6 +22,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::Value;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::directory::{KeyState, OwnKeyDirectory, Reserve, StoreError};
 use super::provider::OwnProvider;
@@ -196,6 +197,47 @@ impl OwnMeter for DirectoryMeter {
 /// The clock of the calls: the day and the month of a cap and a meter.
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
+/// The default of `ownKeys.maxMemoryBytes`: what the calls on own models may hold at once on one replica.
+pub const DEFAULT_MEMORY_BYTES: usize = 512 << 20;
+
+/// What one assembled answer can hold: the last event of the stream, at most [`crate::own_keys::watch::MAX_ASSEMBLED_EVENT`].
+const ASSEMBLED_ANSWER_BYTES: usize = crate::own_keys::watch::MAX_ASSEMBLED_EVENT;
+/// What a call holds besides its request and an assembled answer: the buffers of its stream.
+const STREAM_BYTES: usize = 1 << 20;
+/// The copies of the request that live while it is sent: as it came, as it is read, and as it goes out.
+const REQUEST_COPIES: usize = 3;
+/// The limit is counted in KiB, so that it fits a semaphore's permits.
+const MEMORY_UNIT: usize = 1 << 10;
+
+/// The limit on the memory that calls on own models hold at once on this replica. It counts what a call can hold, by the size of its
+/// request and whether it assembles the answer, not what it measured.
+#[derive(Clone)]
+struct MemoryGate {
+    free: Arc<Semaphore>,
+    units: u32,
+}
+
+impl MemoryGate {
+    fn new(bytes: usize) -> Self {
+        let units = u32::try_from(bytes / MEMORY_UNIT)
+            .unwrap_or(u32::MAX)
+            .clamp(1, u32::try_from(Semaphore::MAX_PERMITS).unwrap_or(u32::MAX));
+        Self {
+            free: Arc::new(Semaphore::new(units as usize)),
+            units,
+        }
+    }
+
+    /// A share for a call that holds `bytes`; `None` when the calls in flight leave no room. A call larger than the whole limit takes
+    /// all of it, so it can still run, alone.
+    fn take(&self, bytes: usize) -> Option<OwnedSemaphorePermit> {
+        let units = u32::try_from(bytes.div_ceil(MEMORY_UNIT))
+            .unwrap_or(u32::MAX)
+            .min(self.units);
+        Arc::clone(&self.free).try_acquire_many_owned(units).ok()
+    }
+}
+
 /// The calls on a person's own models.
 pub struct OwnCalls {
     keys: Arc<OwnKeys>,
@@ -203,6 +245,7 @@ pub struct OwnCalls {
     bases: HashMap<OwnProvider, String>,
     clock: Clock,
     read_timeout: Duration,
+    memory: MemoryGate,
 }
 
 impl std::fmt::Debug for OwnCalls {
@@ -237,6 +280,7 @@ impl OwnCalls {
                 .collect(),
             clock: Arc::new(Utc::now),
             read_timeout: READ_TIMEOUT,
+            memory: MemoryGate::new(DEFAULT_MEMORY_BYTES),
         }
     }
 
@@ -255,6 +299,7 @@ impl OwnCalls {
             bases,
             clock: Arc::new(Utc::now),
             read_timeout,
+            memory: MemoryGate::new(DEFAULT_MEMORY_BYTES),
         }
     }
 
@@ -262,6 +307,13 @@ impl OwnCalls {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// The same calls with another limit on the memory they hold at once on this replica ([`DEFAULT_MEMORY_BYTES`] otherwise).
+    #[must_use]
+    pub fn with_memory_limit(mut self, bytes: usize) -> Self {
+        self.memory = MemoryGate::new(bytes);
         self
     }
 
@@ -319,6 +371,8 @@ impl OwnCalls {
                 cid: String::new(),
                 booked: 0,
                 now,
+                gate: self.memory.clone(),
+                memory: None,
             },
         })
     }
@@ -412,6 +466,9 @@ pub struct OwnCall {
     /// The id of the counter that the booking is on.
     cid: String,
     booked: u64,
+    /// The replica's limit on what own calls hold at once, and this call's share of it, given back when the call is dropped.
+    gate: MemoryGate,
+    memory: Option<OwnedSemaphorePermit>,
     now: DateTime<Utc>,
 }
 
@@ -434,6 +491,20 @@ pub struct Outcome {
 }
 
 impl OwnCall {
+    /// Take this call's share of the replica's memory limit, for a request of `request` bytes as it is sent, and the assembled answer
+    /// when the caller did not ask for a stream. `false` when it does not fit: the call is then refused. The share is given back when
+    /// the call is settled or dropped.
+    #[must_use]
+    pub fn hold_memory(&mut self, request: usize, assembled: bool) -> bool {
+        let answer = if assembled { ASSEMBLED_ANSWER_BYTES } else { 0 };
+        let bytes = request
+            .saturating_mul(REQUEST_COPIES)
+            .saturating_add(answer)
+            .saturating_add(STREAM_BYTES);
+        self.memory = self.gate.take(bytes);
+        self.memory.is_some()
+    }
+
     /// Book the estimated input on the day's counter, in one step with the cap, before the provider is asked. The store that
     /// cannot be written is a store that does not answer.
     ///

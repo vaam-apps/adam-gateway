@@ -569,3 +569,4 @@ models:
 #     address: https://vault.example.invalid:8200
 #     auth: { kubernetes: { role: gateway } }
 #   redis: { url: { file: /secrets/own-keys-redis/url } }
+#   maxMemoryBytes: 536870912   # what own-model calls hold at once per replica (default 512 MiB, at least 128 MiB)

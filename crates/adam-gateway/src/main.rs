@@ -436,10 +436,10 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
             let keys = Arc::new(keys);
             // Calls on own models are served on the signed path only; without it the keys are listed by nobody and called by nobody.
             let calls = signed_agents.is_some().then(|| {
-                Arc::new(adam_gateway::own_keys::call::OwnCalls::fixed(
-                    Arc::clone(&keys),
-                    meter,
-                ))
+                Arc::new(
+                    adam_gateway::own_keys::call::OwnCalls::fixed(Arc::clone(&keys), meter)
+                        .with_memory_limit(settings.max_memory_bytes),
+                )
             });
             (Some(keys), calls)
         }
