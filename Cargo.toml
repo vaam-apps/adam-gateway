@@ -58,7 +58,7 @@ jsonschema = { version = "0.64", default-features = false }
 jsonwebtoken = "12"
 # The ledger's client, by git as another repository of ours: it is no longer on crates.io. Pinned to one full sha; it moves to a
 # release tag once the budgets (its ADR 0020) are in one.
-adam-treasury-sdk = { git = "https://github.com/vaam-apps/adam-treasury", rev = "c6dcabf7edb2eca4c57f0ba261780fdf16a3af33" }
+adam-treasury-sdk = { git = "https://github.com/vaam-apps/adam-treasury", rev = "7bf74094d2226d68ac2fae94553d87fb039c9216" }
 # The live dictation session (docs/speech.md) decodes the Opus packets of a client in the gateway (speech_opus.rs). 0.1.1 of 2026-03-12, MIT OR Apache-2.0; pure Rust,
 # `#![forbid(unsafe_code)]`, no FFI, so the static musl and distroless image is unchanged, and its one dependency (thiserror 2)
 # is already here. A single maintainer (TadeuszWolfGang), on crates.io since 2026-03-12, 285k downloads; it passes the
