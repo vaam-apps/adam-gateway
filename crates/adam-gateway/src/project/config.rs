@@ -5,6 +5,7 @@
 //!   access: { url: "http://orchestrator.example.invalid:8081", token: { file: /secrets/projects-token } }
 //!   internal: { port: 3012 }     # the listener of the internal API (default 3012)
 //!   maxInFlight: 8               # the calls one project runs at once (default 8)
+//!   ledgerSubject: adam-gateway  # the gateway's name on adam-treasury's `auth.budget_subjects` (default adam-gateway)
 //! ```
 //!
 //! It needs everything that makes a charge whole: `identity.signedAgents` (who signed), `budget.mode: enforce` with
@@ -22,6 +23,8 @@ use crate::in_flight::MAX_IN_FLIGHT_LIMIT;
 
 /// The default port of the internal listener.
 pub const DEFAULT_INTERNAL_PORT: u16 = 3012;
+/// The default of `projects.ledgerSubject`.
+pub const DEFAULT_LEDGER_SUBJECT: &str = "adam-gateway";
 /// The default of `projects.maxInFlight`.
 pub const DEFAULT_MAX_IN_FLIGHT: u64 = 8;
 /// The default of `projects.access.timeoutMs`.
@@ -39,6 +42,9 @@ pub struct ProjectsSection {
     /// The most metered calls one project has in flight, all its members together (1 to 1000, default 8). The limit of a month
     /// is passed by at most what these cost.
     pub max_in_flight: Option<u64>,
+    /// The name the gateway sets a budget under, listed in adam-treasury's `auth.budget_subjects`. No person may have it. Default
+    /// `adam-gateway`.
+    pub ledger_subject: Option<String>,
 }
 
 /// `projects.access`.
@@ -76,6 +82,8 @@ pub struct ProjectsSettings {
     pub internal: SocketAddr,
     /// The calls one project runs at once.
     pub max_in_flight: u64,
+    /// The gateway's name in the ledger.
+    pub ledger_subject: String,
 }
 
 fn listener(section: &ProjectsInternalSection) -> Option<SocketAddr> {
@@ -143,6 +151,14 @@ pub(crate) fn rules(file: &FileConfig) -> Vec<FileError> {
     {
         rule(".maxInFlight", "expected a whole number from 1 to 1000");
     }
+    if section.ledger_subject.as_deref().is_some_and(|name| {
+        name.is_empty() || name.len() > 255 || !name.bytes().all(|b| b.is_ascii_graphic())
+    }) {
+        rule(
+            ".ledgerSubject",
+            "expected 1 to 255 visible ASCII characters",
+        );
+    }
     if listener(&section.internal).is_none() {
         rule(".internal.host", "expected an IP address");
     }
@@ -189,5 +205,9 @@ pub(crate) fn resolve(file: &FileConfig, errors: &mut Vec<FileError>) -> Option<
         ),
         internal: listener(&section.internal)?,
         max_in_flight: section.max_in_flight.unwrap_or(DEFAULT_MAX_IN_FLIGHT),
+        ledger_subject: section
+            .ledger_subject
+            .clone()
+            .unwrap_or_else(|| DEFAULT_LEDGER_SUBJECT.to_owned()),
     })
 }

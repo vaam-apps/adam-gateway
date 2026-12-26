@@ -580,4 +580,5 @@ models:
 #     token: { file: /secrets/projects/token }
 #     timeoutMs: 1000
 #   internal: { port: 3012 }
-#   maxInFlight: 8              # the calls one project runs at once, all its members together
+#   maxInFlight: 8              # the calls one project runs at once, all its members together; above budget.maxInFlight, or one member can fill it
+#   ledgerSubject: adam-gateway # the gateway's name on adam-treasury's auth.budget_subjects; no person may have it

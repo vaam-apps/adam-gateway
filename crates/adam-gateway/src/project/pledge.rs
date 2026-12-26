@@ -21,9 +21,10 @@ pub const USE_PLEDGE: i64 = 7;
 pub const VERSION: &str = "project-pledge/v1";
 /// The longest statement read (base64url characters). One is about 330.
 pub const MAX_STATEMENT_B64: usize = 1024;
-/// How far a revision may be ahead of the statement's own time, seconds. A revision is the time of signing; one far ahead would
-/// refuse every later statement of the project.
-const REVISION_AHEAD_SECS: i64 = 86_400;
+/// How far a revision may be ahead of the statement's own time, seconds: as far as that time may be ahead of the gateway's clock. A
+/// revision is the time of signing, and every later statement has to be above it, so an owner who hands the project over must not be
+/// able to leave one the next owner cannot pass.
+const REVISION_AHEAD_SECS: i64 = 60;
 
 /// A statement that reads. **Its signature is not checked**: [`PledgeVerifier`] does that.
 #[derive(Clone, Debug, PartialEq, Eq)]

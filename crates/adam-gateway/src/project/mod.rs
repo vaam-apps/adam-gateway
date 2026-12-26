@@ -25,11 +25,27 @@ pub mod config;
 pub mod internal;
 pub mod pledge;
 
+use axum::extract::Request;
+use axum::middleware::Next;
+use axum::response::{IntoResponse as _, Response};
+
+use crate::error::GatewayError;
+use crate::signed_agents::SignedRefusal;
 use access::{AccessQuestion, ProjectAccess};
 use pledge::Pledge;
 
 /// The header that carries the owner's signed statement, base64url without padding.
 pub const PROJECT_PLEDGE: &str = "project-pledge";
+
+/// Refuse a call that names a project and is not on the signed-agent path, whether that path is on or off: nobody signed for it,
+/// and going on would charge the caller's own account.
+pub async fn refuse_outside_the_signed_path(request: Request, next: Next) -> Response {
+    if request.headers().contains_key(PROJECT_PLEDGE) {
+        tracing::info!(reason = "unsigned", "a project call was refused");
+        return GatewayError::Signed(SignedRefusal::ProjectRefused).into_response();
+    }
+    next.run(request).await
+}
 
 /// The project a call counts for, and who pays for it. Only [`resolve`] makes one for a real call.
 #[derive(Clone, Debug, PartialEq, Eq)]

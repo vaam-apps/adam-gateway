@@ -188,7 +188,7 @@ async fn world_with(projects_on: bool, project_max: u64) -> World {
     }
     let signed = Arc::new(signed);
     let billing = Arc::new(FakeBilling::new());
-    let ledger = ProjectLedger::new(billing.clone(), signed.clone());
+    let ledger = ProjectLedger::new(billing.clone(), signed.clone(), "svc-gateway");
     let timeout = Duration::from_secs(5);
     let person = Arc::new(TreasuryBudget::new(billing.clone(), timeout));
     let queue = DebitQueue::spawn(
@@ -371,6 +371,11 @@ async fn the_owner_pays_for_a_members_message_and_the_ledger_knows_who_sent_it()
         .filter(|c| matches!(c, Call::SetBudget(..)))
         .count();
     assert_eq!(set, 1);
+    // It is set under the gateway's own name: the ledger takes a budget from no person.
+    assert!(
+        calls.iter().any(|c| matches!(c,
+        Call::SetBudget(_, Some(stamp)) if stamp.owner == OWNER && stamp.subject == "svc-gateway"))
+    );
     // It is asked as the member, for the owner.
     assert!(calls.iter().any(|c| matches!(c,
         Call::BudgetAllowed(q, Some(stamp)) if q.member == MEMBER && stamp.owner == OWNER && stamp.subject == MEMBER)));
@@ -453,6 +458,36 @@ async fn with_projects_off_a_project_call_is_refused() {
     world
         .assert_nobody_pays(world.ask_in_project(), 403, "project_refused")
         .await;
+}
+
+/// The edge's callers have no signed prompt, so nobody says who sent the message: the header alone must not make it their own call.
+#[tokio::test]
+async fn a_project_call_outside_the_signed_path_is_refused_with_the_path_on_or_off() {
+    let world = world().await;
+    let off = start(Options::default()).await;
+    let statement = world.owner.pledge(&TERMS);
+    for harness in [&world.harness, &off] {
+        for path in [
+            PATH,
+            "/openai/v1/chat/completions",
+            "/openai/v1/audio/speech",
+            "/anthropic/v1/messages",
+        ] {
+            let response = harness
+                .post(path, &json!({"model": "m-json", "input": "hi"}))
+                .header("project-pledge", &statement)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 403, "{path}");
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["error"]["code"], "project_refused", "{path}");
+        }
+        assert!(harness.stub.seen.lock().await.is_empty());
+    }
+    world.queue.flush().await;
+    assert!(world.billing.recorded().await.is_empty());
+    assert_eq!(world.access.asked().await, 0);
 }
 
 #[tokio::test]
@@ -860,8 +895,8 @@ async fn a_statement_reads_only_in_its_one_form() {
         (NOW, 5_000_000, Some(7))
     );
     assert_eq!(good.currency, "EXA");
-    // A day ahead of its own time is the most a revision may be.
-    assert!(read(fields(Some((3, int(NOW + 86_400))))).is_some());
+    // A minute ahead of its own time is the most a revision may be.
+    assert!(read(fields(Some((3, int(NOW + 60))))).is_some());
     for (at, value) in [
         (0, text("project-pledge/v2")),
         (1, text(&PROJECT.replace('-', ""))),
@@ -869,7 +904,7 @@ async fn a_statement_reads_only_in_its_one_form() {
         (2, text("someone")),
         (3, int(0)),
         (3, int(-1)),
-        (3, int(NOW + 86_401)),
+        (3, int(NOW + 61)),
         (3, text("1")),
         (4, int(-1)),
         (5, int(-1)),

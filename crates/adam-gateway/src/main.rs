@@ -410,9 +410,10 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         }
     };
     let project_ledger = match (&config.projects, &signed_agents, &config.treasury) {
-        (Some(_), Some(signed), Some(settings)) => Some(ProjectLedger::new(
+        (Some(projects), Some(signed), Some(settings)) => Some(ProjectLedger::new(
             Arc::new(treasury_client(settings)?),
             signed.clone(),
+            &projects.ledger_subject,
         )),
         _ => None,
     };

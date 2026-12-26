@@ -160,6 +160,10 @@ pub fn router_under(base: &BasePath, surfaces: &Surfaces, gateway: Arc<Gateway>)
         )
         // The live dictation session: a WebSocket upgrade, read like the Responses mode's (the stamp before any frame).
         .merge(under(&surfaces.speech).nest(speech_surface(gateway)));
+    // Under the signed path, which takes the header off every call it reads: one still here is no signed call.
+    let calls = calls.layer(axum::middleware::from_fn(
+        crate::project::refuse_outside_the_signed_path,
+    ));
     // The signed-agent path sees the path as the signer signed it: outside the nests, before any prefix is taken off.
     let calls = match signed {
         Some(signed) => calls.layer(axum::middleware::from_fn_with_state(

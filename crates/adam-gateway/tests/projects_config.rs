@@ -57,6 +57,7 @@ fn it_is_off_when_absent_and_has_its_defaults_when_there() {
     let on = load(&file(dir.path(), PROJECTS)).unwrap().projects.unwrap();
     assert_eq!(on.internal.port(), 3012);
     assert_eq!(on.max_in_flight, 8);
+    assert_eq!(on.ledger_subject, "adam-gateway");
     assert_eq!(on.access_timeout.as_millis(), 1000);
     assert_eq!(on.access_url, "http://orchestrator.example.invalid:8081");
     assert!(!format!("{on:?}").contains("redis://"), "the token shows");
@@ -109,6 +110,7 @@ fn it_refuses_a_wrong_value_and_a_shared_port() {
         ("  internal: { host: gateway }\n", "projects.internal.host"),
         ("  maxInFlight: 0\n", "projects.maxInFlight"),
         ("  maxInFlight: 1001\n", "projects.maxInFlight"),
+        ("  ledgerSubject: \"a b\"\n", "projects.ledgerSubject"),
         ("  owner: someone\n", "projects"),
     ] {
         let errors = errors_of(&file(dir.path(), &format!("{PROJECTS}{more}")));

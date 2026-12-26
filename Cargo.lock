@@ -170,7 +170,7 @@ dependencies = [
 [[package]]
 name = "adam-treasury-sdk"
 version = "0.18.1"
-source = "git+https://github.com/vaam-apps/adam-treasury?rev=43de2c2666e38dcbdc6233e04e2d603d5b3c55c7#43de2c2666e38dcbdc6233e04e2d603d5b3c55c7"
+source = "git+https://github.com/vaam-apps/adam-treasury?rev=c6dcabf7edb2eca4c57f0ba261780fdf16a3af33#c6dcabf7edb2eca4c57f0ba261780fdf16a3af33"
 dependencies = [
  "async-trait",
  "cratestack-client",

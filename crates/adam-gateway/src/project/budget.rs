@@ -30,6 +30,7 @@ pub enum KeepError {
 pub struct ProjectLedger {
     billing: Arc<dyn Billing>,
     verifier: Arc<dyn PledgeVerifier>,
+    subject: Arc<str>,
 }
 
 fn stamp(owner: &str, subject: &str) -> BillingCaller {
@@ -40,10 +41,19 @@ fn stamp(owner: &str, subject: &str) -> BillingCaller {
 }
 
 impl ProjectLedger {
-    /// Budgets in `billing`, from statements `verifier` names the signer of.
+    /// Budgets in `billing`, from statements `verifier` names the signer of. `subject` is the gateway's own name in the ledger, which
+    /// takes a budget from the services it lists and from nobody else.
     #[must_use]
-    pub fn new(billing: Arc<dyn Billing>, verifier: Arc<dyn PledgeVerifier>) -> Self {
-        Self { billing, verifier }
+    pub fn new(
+        billing: Arc<dyn Billing>,
+        verifier: Arc<dyn PledgeVerifier>,
+        subject: &str,
+    ) -> Self {
+        Self {
+            billing,
+            verifier,
+            subject: subject.into(),
+        }
     }
 
     /// Check the statement and set the project's budget from it. `owner` is who the orchestrator says owns the project; the
@@ -76,7 +86,7 @@ impl ProjectLedger {
         };
         match self
             .billing
-            .set_budget(&stamp(&signer, &signer), &terms)
+            .set_budget(&stamp(&signer, &self.subject), &terms)
             .await
         {
             Ok(_replayed) => Ok(()),

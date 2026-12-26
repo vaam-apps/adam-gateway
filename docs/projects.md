@@ -74,7 +74,7 @@ passes for the other. The payload is deterministic CBOR:
 | Field | Rule |
 | --- | --- |
 | The two ids | UUIDs, 36 characters, lower case |
-| `revision` | At least 1, higher than every one before it, and at most a day ahead of the statement's own time |
+| `revision` | At least 1, higher than every one before it, and at most 60 seconds ahead of the statement's own time |
 | The limits | Millionths of the currency. A person limit of 0 is none; a monthly limit of 0 ends the statement |
 | `currency` | Three capital letters |
 
@@ -90,12 +90,21 @@ while the device's certificate is known, so the orchestrator sends it to the int
 | 402 | `project_person_limit_reached` | The month's limit of this person in the project is reached |
 | 402 | `project_owner_exhausted` | The owner's own balance or debt limit |
 | 402 | `project_pledge_required` | No statement, an ended one, or one the owner did not sign |
-| 403 | `project_refused` | The header does not read, the person or the chat is not of the project, a socket, or projects are off |
+| 403 | `project_refused` | The header does not read, the call is not signed, the person or the chat is not of the project, a socket, or projects are off |
 | 429 | `project_too_many_in_flight` | The project runs `projects.maxInFlight` calls, all its members together |
 | 503 | `project_unavailable` | The orchestrator did not answer |
 | 503 | `budget_unavailable` | The ledger did not answer, or holds a newer statement than the orchestrator |
 
-A limit counts what is booked, and a call is booked when it ends. A project can pass its limit by at most the calls it had in flight.
+**What can pass a limit.** A limit counts what the ledger has booked. A call is debited when it ends, and its slot is free once the
+debit is queued. So a project can pass its limit by the calls in flight, and by what waits in the debit queue, the outbox or the
+ledger's own queue: watch their age. A debit the ledger refuses, such as a model with no price in the project's currency, costs
+nothing and counts for nothing: price every model in every currency a project may have.
+
+**After a hand-over** the former owner still pays for the calls that had started. Until the next owner signs, the ledger holds the
+former owner's terms, and only the orchestrator's word says that they no longer apply. A monthly limit of zero, signed by the former
+owner, ends that too.
+
+**One member can fill the project's slots** when `budget.maxInFlight` is as high as `projects.maxInFlight`. Keep the second higher.
 
 ## What changes for a project call
 
@@ -120,5 +129,13 @@ On its own port (`projects.internal.port`, default 3012), for the orchestrator's
 ## Settings
 
 See `projects` in `config.example.yaml`. It needs `identity.signedAgents`, `budget.mode: enforce` with `budget.treasury` and its
-`debit`, and `limits`. adam-treasury must have the budget procedures (`setBudget`, `getBudgetAllowed`, `getBudgetUsage`): update it
-first.
+`debit`, and `limits`. adam-treasury must have the budget procedures (`setBudget`, `getBudgetAllowed`, `getBudgetUsage`).
+
+Switch it on in this order. An older version of any of them drops the project from a debit and says nothing, so the owner would be
+debited past the limits.
+
+1. Update every replica of adam-treasury, and list `projects.ledgerSubject` in its `auth.budget_subjects`.
+2. Update every replica of the gateway **and the reconcile job**.
+3. Add the `projects` section.
+
+To go back to an older version: remove the section first, then wait until the outbox is empty.
