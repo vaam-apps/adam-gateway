@@ -1,4 +1,4 @@
-//! Shared projects: the project's owner pays for what every member sends in it (ADR-AG-0013, proposed). Off when the file has
+//! Shared projects: the project's owner pays for what every member sends in it (ADR-AG-0013). Off when the file has
 //! no `projects` section: a call that names a project is then refused, and never charged to its sender instead.
 //!
 //! A project call is a call of the signed-agent path ([`crate::signed_agents`]) that also carries `Project-Pledge`: a
