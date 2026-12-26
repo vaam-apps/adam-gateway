@@ -1,5 +1,18 @@
 # Changelog
 
+## [6.16.0](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.15.1...adam-gateway-v6.16.0) (2026-12-26)
+
+
+### Features
+
+* **own-keys:** bound the memory that own-model calls hold on a replica ([#156](https://github.com/vaam-apps/adam-gateway/issues/156)) ([f4bea28](https://github.com/vaam-apps/adam-gateway/commit/f4bea283734d17601d6e5dc43bcb630079e5f6e8))
+* the owner of a shared project pays for its calls ([#164](https://github.com/vaam-apps/adam-gateway/issues/164)) ([90c89ab](https://github.com/vaam-apps/adam-gateway/commit/90c89ab25235833388f1f9404e997397ca052bc3))
+
+
+### Documentation
+
+* ADR-AG-0013, shared projects, is accepted ([#165](https://github.com/vaam-apps/adam-gateway/issues/165)) ([3b0fc3e](https://github.com/vaam-apps/adam-gateway/commit/3b0fc3e7952f903e0e312609d01fb530c5e83c22))
+
 ## [6.15.1](https://github.com/vaam-apps/adam-gateway/compare/adam-gateway-v6.15.0...adam-gateway-v6.15.1) (2026-12-22)
 
 
