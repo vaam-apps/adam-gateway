@@ -127,6 +127,7 @@ async fn the_owners_call_runs_on_their_key_and_the_platform_charges_nothing() {
 async fn a_call_that_costs_nothing_has_no_debit_batch_and_no_reconciled_debit() {
     use adam_gateway::debit::{Batch, Call};
     let call = |billing| Call {
+        project: None,
         event_id: "e",
         account_id: "a",
         model: "m",

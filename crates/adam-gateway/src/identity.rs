@@ -35,7 +35,76 @@ pub struct Caller {
     pub thread_id: Option<String>,
     /// The message the person's signed prompt names. Same use as `thread_id`.
     pub message_id: Option<String>,
+    /// The shared project the call counts for ([`crate::project`]). Its owner then pays, and never `account_id`, which stays
+    /// the person who sent it. Only the signed path sets one.
+    pub project: Option<crate::project::ProjectCall>,
 }
+
+/// Whose spend a call is, for the usage record and the debit: what [`Caller::billed`] answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Billed {
+    /// The account that pays.
+    pub account_id: String,
+    /// The project it is spent in, and who spent it there.
+    pub project: Option<crate::usage::ProjectUse>,
+    /// The kind of client that signed.
+    pub azp: Option<String>,
+    /// The thread; never for a project.
+    pub thread_id: Option<String>,
+    /// The message; never for a project.
+    pub message_id: Option<String>,
+}
+
+impl Caller {
+    /// Under what the gateway keeps this call's state (stored responses, background runs, the routing key): the person, or the
+    /// person in one project. So a response of a project is not found from the person's own chats, nor the other way round,
+    /// and it stays theirs when the project changes owner.
+    #[must_use]
+    pub fn scope(&self) -> String {
+        match &self.project {
+            None => self.account_id.clone(),
+            Some(call) => format!("{}:{PROJECT_SCOPE}{}", self.account_id, call.pledge.project),
+        }
+    }
+
+    /// The person whose own model keys this call may use: the verified person who spends their own account. In a project
+    /// everything counts for its owner, so nobody's own key is used there.
+    #[must_use]
+    pub fn own_person(&self) -> Option<&str> {
+        self.person_id
+            .as_deref()
+            .filter(|person| self.project.is_none() && *person == self.account_id)
+    }
+
+    /// Whose spend the call is. A project's owner sees what each person spent and never in which chat, and a usage record is
+    /// filed under the account that pays: so the record of a project call names neither the thread nor the message.
+    #[must_use]
+    pub fn billed(self) -> Billed {
+        match self.project {
+            None => Billed {
+                account_id: self.account_id,
+                project: None,
+                azp: self.azp,
+                thread_id: self.thread_id,
+                message_id: self.message_id,
+            },
+            Some(call) => Billed {
+                account_id: call.owner,
+                project: Some(crate::usage::ProjectUse {
+                    project_id: call.pledge.project,
+                    member_id: self.account_id,
+                    currency: call.pledge.currency,
+                }),
+                azp: self.azp,
+                thread_id: None,
+                message_id: None,
+            },
+        }
+    }
+}
+
+/// What stands between a person and a project's id in [`Caller::scope`].
+pub const PROJECT_SCOPE: &str = "project:";
 
 /// Why no caller could be read. Carries nothing the request held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -129,6 +198,7 @@ impl CallerIdentity for EdgeHeaders {
             azp,
             thread_id: None,
             message_id: None,
+            project: None,
         })
     }
 }
@@ -161,6 +231,7 @@ impl CallerIdentity for OpenForDevelopment {
             azp: None,
             thread_id: None,
             message_id: None,
+            project: None,
         }))
     }
 }

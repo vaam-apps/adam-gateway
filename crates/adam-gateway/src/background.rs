@@ -812,7 +812,8 @@ async fn cancel_inner(
     id: &str,
 ) -> Result<Value, GatewayError> {
     let (caller, store) = reader(gateway, headers, signed).await?;
-    let account = caller.account_id.as_str();
+    let account = caller.scope();
+    let account = account.as_str();
     let unavailable = |operation: &'static str| {
         gateway.telemetry.response_store_failure(operation);
         GatewayError::ResponseStoreUnavailable

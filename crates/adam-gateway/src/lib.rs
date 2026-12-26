@@ -69,6 +69,7 @@ pub mod matrix;
 pub mod messages;
 pub mod multipart;
 pub mod own_keys;
+pub mod project;
 pub mod provider;
 pub mod provider_anthropic;
 pub mod provider_bedrock;

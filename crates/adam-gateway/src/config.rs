@@ -133,6 +133,8 @@ pub struct FileConfig {
     pub speech: SpeechSection,
     /// A person's own model keys (ADR 0137). Off when absent.
     pub own_keys: Option<crate::own_keys::config::OwnKeysSection>,
+    /// Shared projects, paid by their owner (ADR-AG-0013, proposed). Off when absent.
+    pub projects: Option<crate::project::config::ProjectsSection>,
 }
 
 /// `speech`: what the speech doors accept.
@@ -2122,6 +2124,7 @@ impl Rules for FileConfig {
         errors.extend(self.responses.websocket.rules());
         errors.extend(self.responses.background.rules());
         errors.extend(crate::own_keys::config::rules(self));
+        errors.extend(crate::project::config::rules(self));
         if self.listen.port == Some(0) {
             errors.push(FileError::rule(
                 "listen.port",
@@ -3065,6 +3068,8 @@ pub struct Config {
     pub speech: crate::transcriptions::SpeechSettings,
     /// A person's own model keys (`ownKeys`), when the file turns them on.
     pub own_keys: Option<crate::own_keys::config::OwnKeysSettings>,
+    /// Shared projects (`projects`), when the file turns them on.
+    pub projects: Option<crate::project::config::ProjectsSettings>,
     /// The limits of the speech synthesis door (`speech.synthesis`).
     pub synthesis: crate::synthesis::SynthesisSettings,
     /// The live dictation session's limits and timings (`speech.stream`).
@@ -3567,6 +3572,7 @@ impl Config {
         let base_path =
             BasePath::parse(file.listen.base_path.as_deref().unwrap_or("/")).unwrap_or_default();
         let own_keys = crate::own_keys::config::resolve(file, &mut errors);
+        let projects = crate::project::config::resolve(file, &mut errors);
         let catalog = match base_path.catalog(&file.catalog).build() {
             Ok(catalog) => Some(catalog),
             Err(faults) => {
@@ -3629,6 +3635,7 @@ impl Config {
             ),
             signed_agents,
             own_keys,
+            projects,
             limits,
             responses,
             budget_mode: match BudgetModeSetting::parse(file.budget.mode.as_deref())

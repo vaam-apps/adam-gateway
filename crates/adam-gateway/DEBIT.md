@@ -17,6 +17,7 @@ After each metered answer, whole or streamed, on both surfaces, the gateway puts
 - **On a stop.** The gateway waits up to `flushSecs` for the queue. What is still queued then, and a debit a worker holds between two retries, goes to the outbox before the process exits (up to 5 seconds more). A crash still loses what the queue held at that moment. The usage log has it, and the reconciler below (or an operator) can send it again, because adam-treasury takes an event once by its id.
 - **What is not debited.** Only what the usage log meters. A provider error and a stream the provider cut are not (ADR-0058 decision 6); a stream the caller left is, because the provider billed it.
 - **Calls in flight.** A debit lands after its call, so the balance check cannot see the cost of the calls a person still has running. `budget.maxInFlight` (ADR-AG-0004) caps those calls per person, and a call holds its slot until its debit is on the queue. The cap bounds what a person can spend before their debits land to the cost of that many calls. See the README, "The balance check".
+- **A shared project.** A call in a project is debited from the project's owner, with the person who made it as `member` and the project as the budget, so both limits of the project count it ([projects](../../docs/projects.md)).
 
 ## The outbox
 

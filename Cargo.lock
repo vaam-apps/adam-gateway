@@ -6,10 +6,10 @@ version = 4
 name = "adam-billing"
 version = "3.0.0"
 dependencies = [
+ "adam-treasury-sdk",
  "async-trait",
  "axum",
  "chrono",
- "openbilling-sdk",
  "serde_json",
  "thiserror",
  "tokio",
@@ -165,6 +165,19 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "adam-treasury-sdk"
+version = "0.18.1"
+source = "git+https://github.com/vaam-apps/adam-treasury?rev=7bf74094d2226d68ac2fae94553d87fb039c9216#7bf74094d2226d68ac2fae94553d87fb039c9216"
+dependencies = [
+ "async-trait",
+ "cratestack-client",
+ "serde",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -771,11 +784,10 @@ dependencies = [
 
 [[package]]
 name = "cratestack-client"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d600d74045ebd805bea49b70aaf3b3d05ed2dad4c2d8b85997a7cc59874a790"
+checksum = "933440b83f0c04e7e7247fc2bc307e04b8e175f5b7f7f120d364d1a6736c5160"
 dependencies = [
- "chrono",
  "cratestack-client-rust",
  "cratestack-core",
  "cratestack-macros",
@@ -787,18 +799,18 @@ dependencies = [
 
 [[package]]
 name = "cratestack-client-rust"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce810c4c93432ae74915e569846698ed9b451ca6ab6aaff8b93ce957bcbdbde1"
+checksum = "7e912e0434100e6a11ac2d535019e6567c2e714daa6e41d5d89198ad3f80e689"
 dependencies = [
  "async-trait",
  "bytes",
- "chrono",
  "cratestack-codec-cbor",
  "cratestack-codec-json",
  "cratestack-core",
  "cratestack-webtransport",
  "futures-util",
+ "http",
  "minicbor",
  "minicbor-serde",
  "reqwest",
@@ -815,9 +827,9 @@ dependencies = [
 
 [[package]]
 name = "cratestack-codec-cbor"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "655768c5550176f3c8c855a1c97ef60472c331a1884220e2856663c71ce8b5fb"
+checksum = "e249f6e3e6f32b4846747fa6a91472de3e5a89468baf871ba5d516ec513fe143"
 dependencies = [
  "cratestack-core",
  "minicbor",
@@ -828,9 +840,9 @@ dependencies = [
 
 [[package]]
 name = "cratestack-codec-json"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "055589717b858e6698c189576760156b977adb86886f2a70ec0008e6ebcc575b"
+checksum = "56165d04974a337a7e11cba63f392a0a47c8b2e5224927ce9533991c2ce077fc"
 dependencies = [
  "cratestack-core",
  "serde",
@@ -840,17 +852,17 @@ dependencies = [
 
 [[package]]
 name = "cratestack-core"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19ff1f402322c5b3578644dd4b07c67dcb8826924ee97bdbbdbdcec7170f5b31"
+checksum = "880fda025747729597deb72418d9e4b49fd8c78fe3bee895b507d330f67d583b"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bytes",
- "chrono",
  "futures-core",
  "futures-util",
  "http",
+ "jiff",
  "minicbor",
  "rust_decimal",
  "serde",
@@ -865,9 +877,9 @@ dependencies = [
 
 [[package]]
 name = "cratestack-macros"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10dc14b031107484a4890dcff068382aa080124a2b1e7d63e18e0f497077d3c9"
+checksum = "0ec05e77e94c411806659c8047dc39b6cf59f6ffa162adf13e9224277759790c"
 dependencies = [
  "cratestack-core",
  "cratestack-parser",
@@ -880,9 +892,9 @@ dependencies = [
 
 [[package]]
 name = "cratestack-parser"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cae6b730878c62799c0b947c38d8ec9b7786d07efa64b8e1ca9eb915ba8c1ce6"
+checksum = "070057897cdd8bd0a3586b88a61a30b80debb026a66063c5569b623e35c5dd9e"
 dependencies = [
  "ariadne",
  "chumsky",
@@ -893,9 +905,9 @@ dependencies = [
 
 [[package]]
 name = "cratestack-policy"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7d91a15ecfd1d2b3955e3783a41caeb0754ca2ef6a2ba89776eca2b6cf2c4b7"
+checksum = "e53f66a4e0560ff49eebf37024b224bdc0d9348cbe3c9658efb91909709d5e2c"
 dependencies = [
  "cratestack-core",
  "serde",
@@ -903,11 +915,10 @@ dependencies = [
 
 [[package]]
 name = "cratestack-sql"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7ed3bc0c0dcc89369c67bbc2f120ca777fc1ddedf6d4a1c34e7a1339380be04"
+checksum = "0480f5f316bf842e8d819d8a941e9172c732df01dd356e2a68c3a285ccefa795"
 dependencies = [
- "chrono",
  "cratestack-core",
  "cratestack-policy",
  "rust_decimal",
@@ -918,9 +929,9 @@ dependencies = [
 
 [[package]]
 name = "cratestack-webtransport"
-version = "0.21.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12881c9151f4164bc255c92aa1e097b08b855e9160b2e3d6de7e77e00d178dd3"
+checksum = "ea015f1ef627b3306bf1e50d5d52169120510ca536215e5fef95deff4746fd97"
 dependencies = [
  "cratestack-codec-cbor",
  "cratestack-codec-json",
@@ -1943,6 +1954,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "js-sys",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "jni"
 version = "0.22.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2370,20 +2418,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "openbilling-sdk"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "298c7a5376259396d1d6a56659cedcff153802537444ad62f2dcba0a7ab61591"
-dependencies = [
- "async-trait",
- "cratestack-client",
- "serde",
- "thiserror",
- "tokio",
- "url",
-]
-
-[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2643,6 +2677,15 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "postscript"

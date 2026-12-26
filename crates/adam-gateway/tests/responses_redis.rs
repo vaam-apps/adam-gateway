@@ -391,6 +391,7 @@ async fn the_purge_account_command_removes_one_accounts_keys() {
             .unwrap();
         let now = chrono::Utc::now();
         let batch = Batch {
+            budget: None,
             event_id: format!("ev-{account}"),
             owner: account.to_owned(),
             member: account.to_owned(),

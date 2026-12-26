@@ -1,16 +1,16 @@
-//! [`Billing`] over adam-treasury's API, through the published `openbilling-sdk`.
+//! [`Billing`] over adam-treasury's API, through the `adam-treasury-sdk`.
 
 use std::future::Future;
 use std::time::Duration;
 
+use adam_treasury_sdk::generated::cratestack_schema::{procedures, types};
+use adam_treasury_sdk::{Client, Error as SdkError, ErrorClass as SdkClass, IdempotencyKey};
 use chrono::{DateTime, Utc};
-use openbilling_sdk::generated::cratestack_schema::{procedures, types};
-use openbilling_sdk::{Client, Error as SdkError, ErrorClass as SdkClass, IdempotencyKey};
 
 use crate::{
-    AccountBalance, Allowed, Balance, Billing, BillingError, Caller, Credit, CreditSource,
-    DayUsage, ErrorClass, EventAnswer, Lot, LotKind, MeteredUsage, Opened, Recorded, Settled,
-    Stamp, TopUp, rule_of,
+    AccountBalance, Allowed, Balance, Billing, BillingError, BudgetMonth, BudgetQuestion,
+    BudgetTerms, Caller, Credit, CreditSource, DayUsage, ErrorClass, EventAnswer, Lot, LotKind,
+    MemberSpend, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp, rule_of,
 };
 
 /// How many lots one page asks for. An account holds a handful.
@@ -191,7 +191,7 @@ fn fresh_key(kind: &str) -> Result<IdempotencyKey, BillingError> {
 }
 
 fn fail(error: &SdkError) -> BillingError {
-    use openbilling_sdk::Classify as _;
+    use adam_treasury_sdk::Classify as _;
     let class = match (error.status(), error.class()) {
         (Some(401 | 403), _) => ErrorClass::Refused,
         (Some(409), _) => ErrorClass::Conflict,
@@ -228,6 +228,20 @@ fn fail(error: &SdkError) -> BillingError {
             BillingError::Failed(class)
         }
     }
+}
+
+/// An instant as the SDK takes it. Its type is CrateStack's own, and RFC 3339 is the form both sides write and read exactly.
+fn to_wire<T: std::str::FromStr>(at: DateTime<Utc>) -> Result<T, BillingError> {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+        .parse()
+        .map_err(|_| BillingError::BadValue("an instant the ledger cannot hold"))
+}
+
+/// An instant as the SDK gives it.
+fn from_wire(at: impl std::fmt::Display) -> Result<DateTime<Utc>, BillingError> {
+    DateTime::parse_from_rfc3339(&at.to_string())
+        .map(|at| at.with_timezone(&Utc))
+        .map_err(|_| BillingError::BadValue("an instant that is not one"))
 }
 
 fn micros<T: Into<i64>>(value: T) -> i64 {
@@ -307,8 +321,8 @@ impl Billing for Treasury {
                     credit_id: lot.creditId,
                     amount_micros: micros(lot.amount),
                     remaining_micros: micros(lot.remaining),
-                    expires_at: lot.expiresAt,
-                    opened_at: lot.openedAt,
+                    expires_at: lot.expiresAt.map(from_wire).transpose()?,
+                    opened_at: from_wire(lot.openedAt)?,
                 });
             }
         }
@@ -360,6 +374,82 @@ impl Billing for Treasury {
         }
     }
 
+    async fn set_budget(&self, who: &Caller, terms: &BudgetTerms) -> Result<bool, BillingError> {
+        let client = self.client(who).await?;
+        // The write is once-only by the revision, so a fresh key can never set twice, and a repeat after a lost answer is a replay.
+        let key = fresh_key("set-budget")?;
+        let set = bounded(
+            self.settings.timeout,
+            client.set_budget(
+                &procedures::set_budget::Args {
+                    args: types::BudgetInput {
+                        budget: terms.budget.clone(),
+                        owner: terms.owner.clone(),
+                        currency: terms.currency.clone(),
+                        revision: terms.revision.into(),
+                        capMicros: terms.cap_micros.into(),
+                        memberCapMicros: terms.member_cap_micros.map(Into::into),
+                        reference: terms.reference.clone(),
+                    },
+                },
+                &key,
+            ),
+        )
+        .await?;
+        Ok(set.replayed)
+    }
+
+    async fn budget_allowed(
+        &self,
+        who: &Caller,
+        question: &BudgetQuestion,
+    ) -> Result<Allowed, BillingError> {
+        let client = self.client(who).await?;
+        let row = bounded(
+            self.settings.timeout,
+            client.get_budget_allowed(&procedures::get_budget_allowed::Args {
+                args: types::BudgetAllowedInput {
+                    budget: question.budget.clone(),
+                    owner: question.owner.clone(),
+                    currency: question.currency.clone(),
+                    revision: question.revision.into(),
+                    reference: question.reference.clone(),
+                    member: question.member.clone(),
+                },
+            }),
+        )
+        .await?;
+        verdict(row.allowed, row.refused.as_deref())
+    }
+
+    async fn budget_usage(
+        &self,
+        who: &Caller,
+        month: &BudgetMonth,
+    ) -> Result<Vec<MemberSpend>, BillingError> {
+        let client = self.client(who).await?;
+        let rows = bounded(
+            self.settings.timeout,
+            client.get_budget_usage(&procedures::get_budget_usage::Args {
+                args: types::BudgetUsageInput {
+                    budget: month.budget.clone(),
+                    owner: month.owner.clone(),
+                    currency: month.currency.clone(),
+                    year: month.year.into(),
+                    month: month.month.into(),
+                },
+            }),
+        )
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| MemberSpend {
+                member: row.member,
+                amount_micros: micros(row.amountMicros),
+            })
+            .collect())
+    }
+
     async fn record_usage_keyed(
         &self,
         who: &Caller,
@@ -381,24 +471,27 @@ impl Billing for Treasury {
             .map_err(|_| BillingError::BadValue("an event id that is not a valid key"))?;
         let events = events
             .iter()
-            .map(|event| types::RawUsageEventInput {
-                eventId: event.event_id.clone(),
-                owner: event.owner.clone(),
-                member: event.member.clone(),
-                currency: None,
-                meter: event.meter.clone(),
-                quantity: event.quantity.into(),
-                dimensions: event
-                    .dimensions
-                    .iter()
-                    .map(|(key, value)| types::DimensionInput {
-                        key: key.clone(),
-                        value: value.clone(),
-                    })
-                    .collect(),
-                occurredAt: event.occurred_at,
+            .map(|event| {
+                Ok(types::RawUsageEventInput {
+                    eventId: event.event_id.clone(),
+                    owner: event.owner.clone(),
+                    member: event.member.clone(),
+                    budget: event.budget.as_ref().map(|b| b.budget.clone()),
+                    currency: event.budget.as_ref().map(|b| b.currency.clone()),
+                    meter: event.meter.clone(),
+                    quantity: event.quantity.into(),
+                    dimensions: event
+                        .dimensions
+                        .iter()
+                        .map(|(key, value)| types::DimensionInput {
+                            key: key.clone(),
+                            value: value.clone(),
+                        })
+                        .collect(),
+                    occurredAt: to_wire(event.occurred_at)?,
+                })
             })
-            .collect();
+            .collect::<Result<_, BillingError>>()?;
         let result = bounded(
             self.settings.timeout,
             client.record_raw_usage(
@@ -450,8 +543,8 @@ impl Billing for Treasury {
                     credit_id: row.creditId,
                     account_id: row.accountId,
                     amount_micros: micros(row.amountMicros),
-                    expires_at: row.expiresAt,
-                    booked_at: row.bookedAt,
+                    expires_at: row.expiresAt.map(from_wire).transpose()?,
+                    booked_at: from_wire(row.bookedAt)?,
                 })
             })
             .collect()
@@ -473,8 +566,8 @@ impl Billing for Treasury {
                 args: types::UsageSeriesInput {
                     owner: owner.to_owned(),
                     currency: currency.to_owned(),
-                    fromTime: from,
-                    toTime: to,
+                    fromTime: to_wire(from)?,
+                    toTime: to_wire(to)?,
                 },
             }),
         )

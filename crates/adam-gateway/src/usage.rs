@@ -36,6 +36,9 @@ pub struct UsageEvent {
     /// The message the person's signed prompt named, on a signed agent's call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// The shared project the call was made in, when there is one: `account_id` is then the project's owner, who pays.
+    #[serde(flatten)]
+    pub project: Option<ProjectUse>,
     /// The gateway's own id for the call: the key a consumer makes the event once-only by.
     pub event_id: String,
     /// When the call was metered: the `occurredAt` of its debit (ADR-AG-0008). The debit takes it from here, so the usage
@@ -102,6 +105,17 @@ pub struct UsageEvent {
     /// The voice of a speech call, an identifier (`[A-Za-z0-9_.-]`, at most 64) that the door has checked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
+}
+
+/// The project part of a usage record ([`crate::project`]). It never says in which chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProjectUse {
+    /// The project: the budget the debit is spent on.
+    pub project_id: String,
+    /// The person who sent the message.
+    pub member_id: String,
+    /// The currency of the project's budget.
+    pub currency: String,
 }
 
 impl UsageEvent {
@@ -303,6 +317,11 @@ impl UsageSink for OtelLogSink {
         if let Some(voice) = event.voice {
             attributes.push(("voice".into(), voice.into()));
         }
+        if let Some(project) = event.project {
+            attributes.push(("project_id".into(), project.project_id.into()));
+            attributes.push(("member_id".into(), project.member_id.into()));
+            attributes.push(("currency".into(), project.currency.into()));
+        }
         if let Some(azp) = event.azp {
             attributes.push(("azp".into(), azp.into()));
         }
@@ -335,6 +354,7 @@ mod tests {
             azp: None,
             thread_id: None,
             message_id: None,
+            project: None,
             event_id: "e".into(),
             occurred_at: Utc::now(),
             operation: "responses",

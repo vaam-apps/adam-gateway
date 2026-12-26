@@ -979,6 +979,7 @@ mod tests {
 
     fn empty_batch(id: &str) -> Batch {
         Batch {
+            budget: None,
             event_id: id.to_owned(),
             owner: String::new(),
             member: String::new(),

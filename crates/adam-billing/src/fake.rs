@@ -7,8 +7,9 @@ use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
 
 use crate::{
-    Allowed, Balance, Billing, BillingError, Caller, Credit, DayUsage, ErrorClass, MeteredUsage,
-    Opened, Recorded, Settled, Stamp, TopUp,
+    Allowed, Balance, Billing, BillingError, BudgetMonth, BudgetQuestion, BudgetTerms, Caller,
+    Credit, DayUsage, ErrorClass, MemberSpend, MeteredUsage, Opened, Recorded, Settled, Stamp,
+    TopUp,
 };
 
 /// One call that reached the fake, replays included, in order.
@@ -30,6 +31,12 @@ pub enum Call {
     Read(String, String, Option<String>, Option<Stamp>),
     /// `record_usage(events)`, replays included, and the stamp the call sent, if any.
     RecordUsage(Vec<MeteredUsage>, Option<Stamp>),
+    /// `set_budget(terms)`, replays included, and the stamp the call sent, if any.
+    SetBudget(BudgetTerms, Option<Stamp>),
+    /// `budget_allowed(question)`, and the stamp the call sent, if any.
+    BudgetAllowed(BudgetQuestion, Option<Stamp>),
+    /// `budget_usage(month)`, and the stamp the call sent, if any.
+    BudgetUsage(BudgetMonth, Option<Stamp>),
 }
 
 #[derive(Default)]
@@ -43,6 +50,9 @@ struct State {
     days: BTreeMap<(String, String), Vec<DayUsage>>,
     allowed: BTreeMap<(String, Option<String>), Allowed>,
     usage: BTreeMap<String, MeteredUsage>,
+    budgets: BTreeMap<String, BudgetTerms>,
+    budget_refusals: BTreeMap<String, String>,
+    spends: Vec<(BudgetMonth, Vec<MemberSpend>)>,
 }
 
 fn token_of(who: &Caller) -> Option<String> {
@@ -181,6 +191,28 @@ impl FakeBilling {
             .insert((owner.to_owned(), currency.map(str::to_owned)), answer);
     }
 
+    /// The terms a budget has now.
+    pub async fn budget(&self, budget: &str) -> Option<BudgetTerms> {
+        self.state().await.budgets.get(budget).cloned()
+    }
+
+    /// What refuses every member of `budget` from now on, once its terms are known (`budget_cap`, `balance`); `None` lets them
+    /// spend again. The fake adds nothing up: a test says when a cap is reached.
+    pub async fn refuse_budget(&self, budget: &str, check: Option<&str>) {
+        let mut state = self.state().await;
+        match check {
+            Some(check) => state
+                .budget_refusals
+                .insert(budget.to_owned(), check.to_owned()),
+            None => state.budget_refusals.remove(budget),
+        };
+    }
+
+    /// What `budget_usage` answers for `month`.
+    pub async fn set_budget_usage(&self, month: BudgetMonth, spends: Vec<MemberSpend>) {
+        self.state().await.spends.push((month, spends));
+    }
+
     /// The usage events adam-treasury took in, once each by id, in the order of their ids.
     #[must_use]
     pub async fn recorded(&self) -> Vec<MeteredUsage> {
@@ -297,6 +329,77 @@ impl Billing for FakeBilling {
             .get(&(owner.to_owned(), currency))
             .cloned()
             .unwrap_or_else(|| Allowed::Refused("balance".to_owned())))
+    }
+
+    async fn set_budget(&self, who: &Caller, terms: &BudgetTerms) -> Result<bool, BillingError> {
+        self.state()
+            .await
+            .calls
+            .push(Call::SetBudget(terms.clone(), stamp_of(who)));
+        self.check().await?;
+        let mut state = self.state().await;
+        match state.budgets.get(&terms.budget) {
+            Some(held) if held == terms => Ok(true),
+            Some(held) if held.revision >= terms.revision => Err(BillingError::Rejected {
+                class: ErrorClass::Conflict,
+                rule: "budget_revision".to_owned(),
+            }),
+            _ => {
+                state.budgets.insert(terms.budget.clone(), terms.clone());
+                Ok(false)
+            }
+        }
+    }
+
+    async fn budget_allowed(
+        &self,
+        who: &Caller,
+        question: &BudgetQuestion,
+    ) -> Result<Allowed, BillingError> {
+        self.state()
+            .await
+            .calls
+            .push(Call::BudgetAllowed(question.clone(), stamp_of(who)));
+        self.check().await?;
+        let state = self.state().await;
+        let refused = match state.budgets.get(&question.budget) {
+            None => Some("budget_unset"),
+            Some(held) if held.revision < question.revision => Some("budget_unset"),
+            Some(held)
+                if held.revision > question.revision
+                    || held.owner != question.owner
+                    || held.currency != question.currency
+                    || held.reference != question.reference =>
+            {
+                Some("budget_superseded")
+            }
+            Some(held) if held.cap_micros == 0 => Some("budget_cap"),
+            Some(_) => state
+                .budget_refusals
+                .get(&question.budget)
+                .map(String::as_str),
+        };
+        Ok(refused.map_or(Allowed::Yes, |check| Allowed::Refused(check.to_owned())))
+    }
+
+    async fn budget_usage(
+        &self,
+        who: &Caller,
+        month: &BudgetMonth,
+    ) -> Result<Vec<MemberSpend>, BillingError> {
+        self.state()
+            .await
+            .calls
+            .push(Call::BudgetUsage(month.clone(), stamp_of(who)));
+        self.check().await?;
+        Ok(self
+            .state()
+            .await
+            .spends
+            .iter()
+            .find(|(asked, _)| asked == month)
+            .map(|(_, spends)| spends.clone())
+            .unwrap_or_default())
     }
 
     async fn record_usage_keyed(

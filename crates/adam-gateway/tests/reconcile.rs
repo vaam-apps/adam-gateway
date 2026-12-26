@@ -759,7 +759,17 @@ async fn the_batch_rebuilt_from_a_live_record_is_the_one_the_live_debit_sent() {
     use adam_gateway::usage::{OtelLogSink, UsageEvent, UsageSink};
     use opentelemetry::logs::AnyValue;
 
-    for cache_write_meter in [false, true] {
+    let project = adam_gateway::usage::ProjectUse {
+        project_id: "00000000-0000-4000-8000-000000000001".into(),
+        member_id: "acc-member".into(),
+        currency: "EXA".into(),
+    };
+    for (cache_write_meter, project) in [
+        (false, None),
+        (true, None),
+        (false, Some(project.clone())),
+        (true, Some(project)),
+    ] {
         let logs = InMemoryLogExporter::default();
         let pipelines = Pipelines::with_exporters(
             "test",
@@ -788,6 +798,7 @@ async fn the_batch_rebuilt_from_a_live_record_is_the_one_the_live_debit_sent() {
             azp: None,
             thread_id: None,
             message_id: None,
+            project: project.clone(),
             event_id: "live-1".into(),
             occurred_at,
             operation: "responses",
@@ -818,6 +829,15 @@ async fn the_batch_rebuilt_from_a_live_record_is_the_one_the_live_debit_sent() {
         let mut sent = billing.recorded().await;
         sent.sort_by(|a, b| a.event_id.cmp(&b.event_id));
         assert!(!sent.is_empty());
+        // The owner is charged, for the member who spent.
+        let member = if project.is_some() {
+            "acc-member"
+        } else {
+            "acc-1"
+        };
+        assert!(sent.iter().all(|e| e.owner == "acc-1"
+            && e.member == member
+            && e.budget.is_some() == project.is_some()));
 
         // The record the collector would archive: the attributes of the emitted log record, as OTLP JSON.
         let emitted = logs.get_emitted_logs().unwrap();
@@ -857,6 +877,16 @@ async fn the_batch_rebuilt_from_a_live_record_is_the_one_the_live_debit_sent() {
             rebuilt.iter().any(|e| e.meter == "tokens.cache_write"),
             cache_write_meter
         );
+        // A record that lost a part of its project is not sent: it would charge the owner past the project's limits.
+        if project.is_some() {
+            let mut cut = document.clone();
+            cut["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|a| a["key"] != "currency");
+            let reads = read_records(cut.to_string().as_bytes()).unwrap();
+            assert!(!matches!(reads.first(), Some(Read::Usage(_))), "{reads:?}");
+        }
     }
 }
 

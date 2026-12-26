@@ -143,6 +143,12 @@ pub(crate) async fn upgrade(
         Ok(caller) => caller,
         Err(error) => return error.into_response(),
     };
+    // The orchestrator is asked once for each request, and a socket stays open for hours: a person who left the project would go
+    // on at its owner's cost. A project call is a request of its own.
+    if caller.project.is_some() {
+        return GatewayError::Signed(crate::signed_agents::SignedRefusal::ProjectRefused)
+            .into_response();
+    }
     // The calls of this socket are signed calls only when the upgrade was: otherwise the caller has no person, whatever the edge's
     // headers said, and a person's own model is an unknown name on every message.
     if !on_signed_path {

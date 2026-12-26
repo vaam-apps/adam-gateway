@@ -5,12 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The port to adam-treasury (ADR-0052): what the Another services ask of the billing service, an adapter over the published openbilling-sdk, and a fake for tests"
+description = "The port to adam-treasury (ADR-0052): what the Another services ask of the billing service, an adapter over the adam-treasury-sdk, and a fake for tests"
 
 [dependencies]
+adam-treasury-sdk.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
-openbilling-sdk.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

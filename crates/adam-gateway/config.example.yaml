@@ -570,3 +570,15 @@ models:
 #     auth: { kubernetes: { role: gateway } }
 #   redis: { url: { file: /secrets/own-keys-redis/url } }
 #   maxMemoryBytes: 536870912   # what own-model calls hold at once per replica (default 512 MiB, at least 128 MiB)
+
+# Shared projects: the project's owner pays for what its members send, by a statement the owner's device signed (off when absent;
+# docs/projects.md). It needs identity.signedAgents, budget.treasury with its debit, and limits. The internal API listens on a port
+# of its own that the edge must never reach.
+# projects:
+#   access:                     # where the orchestrator says who is of a project
+#     url: http://orchestrator.example.invalid:8081
+#     token: { file: /secrets/projects/token }
+#     timeoutMs: 1000
+#   internal: { port: 3012 }
+#   maxInFlight: 8              # the calls one project runs at once, all its members together; above budget.maxInFlight, or one member can fill it
+#   ledgerSubject: adam-gateway # the gateway's name on adam-treasury's auth.budget_subjects; no person may have it

@@ -1282,6 +1282,7 @@ async fn signed_stand_in(
                 azp: Some("test/agent".to_owned()),
                 thread_id: Some("thread-1".to_owned()),
                 message_id: None,
+                project: None,
             }),
             _ => None,
         }

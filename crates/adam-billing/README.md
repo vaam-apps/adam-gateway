@@ -2,13 +2,13 @@
 
 The port to adam-treasury (ADR-0052). The gateway keeps no ledger: the balance of a paying account, its credits, its debt
 and the once-only booking of a payment or a refund are
-[adam-treasury](https://github.com/vaam-apps/adam-treasury)'s (its own service; the SDK is pinned at 0.12.0). This crate is the only place that
+[adam-treasury](https://github.com/vaam-apps/adam-treasury)'s (its own service; the SDK is pinned by revision). This crate is the only place that
 knows how to ask it.
 
 | Item | What it is |
 |---|---|
-| `Billing` | The port: `balance`, `credits`, `usage_days` (reads, as a person or as the service), `allowed` (`getAllowed`, with a currency or with none, when adam-treasury chooses it: `Allowed::Yes` or `Allowed::Refused(check)`; an owner with no account asked with no currency is `Refused("unknown_account")`; an answer whose `allowed` and `refused` disagree is a `BadValue`), `open_account`, `settle_payment`, `settle_refund` (writes, as the service). Amounts are micro-units of the configured currency, `i64`, never floats |
-| `Treasury` | The adapter over the published `openbilling-sdk` (`=0.12.0`). One fresh idempotency key per write; every call bounded by `Settings::timeout` (10 s); a person's token or headers never touch the shared client |
+| `Billing` | The port: `balance`, `credits`, `usage_days` (reads, as a person or as the service), `allowed` (`getAllowed`, with a currency or with none, when adam-treasury chooses it: `Allowed::Yes` or `Allowed::Refused(check)`; an owner with no account asked with no currency is `Refused("unknown_account")`; an answer whose `allowed` and `refused` disagree is a `BadValue`), `open_account`, `settle_payment`, `settle_refund` (writes, as the service); and the budget of a shared project, which its owner pays: `set_budget` (the owner's terms, once by revision), `budget_allowed` (may this member spend now) and `budget_usage` (a month's spend per member). Amounts are micro-units of the configured currency, `i64`, never floats |
+| `Treasury` | The adapter over `adam-treasury-sdk`, pinned by its git revision in the workspace's `Cargo.toml`. One fresh idempotency key per write; every call bounded by `Settings::timeout` (10 s); a person's token or headers never touch the shared client |
 | `Settings` | `url`, `currencies` (the ones offered, default `USD`), `label` (`main`), `timeout` (default 10 s; a service sets it from its file's `billing.timeoutSecs`, 1 to 120, through `timeout_from_secs`) |
 | `Stamp` | The person a call is for: `owner` and `subject`, sent as `x-account-id` and `x-edge-sub` (`OWNER_HEADER`, `SUBJECT_HEADER`) to an adam-treasury in its headers mode (`auth.mode: headers`, adam-treasury ADR 0016), which refuses an `owner` or `member` argument that differs from them. `Stamp::person(sub)` sets both to the person's `sub` |
 | `Caller` | Whose authority a call carries: `Service` (the service itself: no token and no stamp; a headers-mode adam-treasury reads no header for an operator's procedure and its NetworkPolicy names the callers), `Person { token, stamp }` (a person's token, passed through, and their stamp: either mode of adam-treasury accepts it), or `Edge(stamp)` (the stamp and no token, for a headers-mode adam-treasury). `start_top_up` takes a `Stamp` too: it sends the stamp of the person whose order it is, and no token |
@@ -25,7 +25,7 @@ caller answers a typed 503 or shows what it has, never an invented number.
 ## Tests
 
 `tests/adam-treasury.rs` runs the adapter against a stand-in of adam-treasury's HTTP surface: canned JSON in the shapes of its
-CrateStack schema at v0.12.0. It checks the token and the owner the adapter sends, a key on every write and every class of
+CrateStack schema at the pinned revision. It checks the token and the owner the adapter sends, a key on every write and every class of
 failure. It checks that a person's token stays off the service's client. A stamp goes with a person's token and with a top-up,
 never with a call no person started. It also covers the headers mode with no token and no currency, an
 owner adam-treasury has never seen read as zero, and the timeout. Run `cargo test -p adam-billing`: no database, no

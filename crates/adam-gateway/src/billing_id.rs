@@ -358,6 +358,7 @@ mod tests {
                                 azp: None,
                                 thread_id: None,
                                 message_id: None,
+                                project: None,
                                 event_id: "e".into(),
                                 operation: "responses",
                                 provider: "p".into(),

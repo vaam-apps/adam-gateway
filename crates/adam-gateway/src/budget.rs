@@ -37,6 +37,22 @@ pub enum BudgetDecision {
     Allowed,
     /// The account's balance is spent.
     Exhausted,
+    /// The call is of a shared project, and its owner does not pay for it now.
+    Project(ProjectStop),
+}
+
+/// Why a project's owner does not pay for a call now ([`crate::project`]). Each is a 402: the message waits until the owner
+/// raises a limit, adds credit or signs again, or the next month starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectStop {
+    /// The project's limit of the month is reached.
+    ProjectLimit,
+    /// The sender's limit of the month in this project is reached.
+    PersonLimit,
+    /// The owner's own balance is spent.
+    OwnerBalance,
+    /// No statement of the owner's holds: they have to sign one.
+    PledgeRequired,
 }
 
 /// The balance could not be read. Carries nothing the source answered.
@@ -94,18 +110,23 @@ impl BudgetGate {
     /// [`GatewayError::BudgetUnavailable`] (enforce, unreadable balance).
     pub async fn admit(&self, caller: &Caller) -> Result<(), GatewayError> {
         if self.mode == BudgetMode::Off {
-            return Ok(());
+            // Nobody asked the owner's budget, so nobody may say the owner pays. The file cannot have both.
+            return match caller.project {
+                None => Ok(()),
+                Some(_) => Err(GatewayError::BudgetUnavailable),
+            };
         }
         let decision = self.source.check(caller).await;
         let word = match decision {
             Ok(BudgetDecision::Allowed) => "allowed",
-            Ok(BudgetDecision::Exhausted) => "exhausted",
+            Ok(BudgetDecision::Exhausted | BudgetDecision::Project(_)) => "exhausted",
             Err(BudgetUnavailable) => "unknown",
         };
         self.telemetry.budget_decision(self.mode.word(), word);
         match decision {
             Ok(BudgetDecision::Allowed) => Ok(()),
             Ok(BudgetDecision::Exhausted) => Err(GatewayError::BudgetExhausted),
+            Ok(BudgetDecision::Project(stop)) => Err(GatewayError::ProjectStopped(stop)),
             Err(BudgetUnavailable) => Err(GatewayError::BudgetUnavailable),
         }
     }

@@ -191,7 +191,7 @@ pub(crate) async fn previous_of(
         return Err(GatewayError::ResponseNotFound(previous_id.to_owned()));
     }
     store
-        .get(&caller.account_id, previous_id)
+        .get(&caller.scope(), previous_id)
         .await
         .map_err(|_: StoreError| {
             telemetry.response_store_failure("get");
@@ -220,7 +220,7 @@ pub(crate) async fn continue_from(
     if same_responses_provider(&previous) {
         return Ok(Continuation::PassThrough);
     }
-    let ancestors = chain(store, telemetry, &caller.account_id, previous_id, previous).await?;
+    let ancestors = chain(store, telemetry, &caller.scope(), previous_id, previous).await?;
     let mut history: Vec<Value> = Vec::new();
     for (record, items) in ancestors.into_iter().rev() {
         history.extend(items);
@@ -400,13 +400,13 @@ async fn retrieve_inner(
         return Err(GatewayError::ResponseNotFound(id.to_owned()));
     }
     let stored = store
-        .get(&caller.account_id, id)
+        .get(&caller.scope(), id)
         .await
         .map_err(|_| unavailable(gateway, "get"))?
         .ok_or_else(|| GatewayError::ResponseNotFound(id.to_owned()))?;
     let settings = gateway.background.settings();
     let stored =
-        crate::background::current(store.as_ref(), settings, &caller.account_id, id, stored).await;
+        crate::background::current(store.as_ref(), settings, &caller.scope(), id, stored).await;
     if !stream {
         return Ok(Json(stored.response).into_response());
     }
@@ -417,7 +417,7 @@ async fn retrieve_inner(
         store,
         gateway.telemetry.clone(),
         settings,
-        caller.account_id,
+        caller.scope(),
         id.to_owned(),
         from,
     ))
@@ -448,12 +448,12 @@ async fn delete_inner(
         return Err(GatewayError::ResponseNotFound(id.to_owned()));
     }
     let stored = store
-        .get(&caller.account_id, id)
+        .get(&caller.scope(), id)
         .await
         .map_err(|_| unavailable(gateway, "get"))?
         .ok_or_else(|| GatewayError::ResponseNotFound(id.to_owned()))?;
     let existed = store
-        .delete(&caller.account_id, id)
+        .delete(&caller.scope(), id)
         .await
         .map_err(|_| unavailable(gateway, "delete"))?;
     if !existed {
@@ -534,7 +534,7 @@ async fn input_items_inner(
         return Err(GatewayError::ResponseNotFound(id.to_owned()));
     }
     let mut items = store
-        .input_items(&caller.account_id, id)
+        .input_items(&caller.scope(), id)
         .await
         .map_err(|_| unavailable(gateway, "get"))?
         .ok_or_else(|| GatewayError::ResponseNotFound(id.to_owned()))?;

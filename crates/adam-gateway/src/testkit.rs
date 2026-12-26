@@ -98,7 +98,7 @@ pub struct AllowedRequest {
 }
 
 /// A stand-in of adam-treasury's HTTP surface for the balance check: `POST /v1/$procs/getAllowed` answered as scripted, in the
-/// shape of adam-treasury's `AllowedRow` (openbilling-sdk 0.12.0's schema; amounts are decimal strings). It applies no rule
+/// shape of adam-treasury's `AllowedRow` (its SDK's schema; amounts are decimal strings). It applies no rule
 /// and checks no header. Any other path is a 404.
 pub struct FakeTreasury {
     /// Its root URL, for `adam_billing::Settings::new`.
@@ -595,6 +595,7 @@ pub fn caller(account_id: &str) -> Caller {
         azp: None,
         thread_id: None,
         message_id: None,
+        project: None,
     }
 }
 
@@ -712,6 +713,117 @@ macro_rules! file_source_conformance {
                     ($source).fetch(&caller($owner), $id, len - 1).await,
                     Err(FileSourceError::TooLarge)
                 );
+            }
+        }
+    };
+}
+
+/// A [`crate::project::access::ProjectAccess`] in memory: who may count which chat for which project. It can be taken down.
+#[derive(Debug, Default)]
+pub struct FakeProjectAccess {
+    grants: Mutex<
+        Vec<(
+            crate::project::access::AccessQuestion,
+            crate::project::access::Access,
+        )>,
+    >,
+    asked: Mutex<Vec<crate::project::access::AccessQuestion>>,
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl FakeProjectAccess {
+    /// Nobody is of any project.
+    #[must_use]
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::default())
+    }
+
+    /// Answer `question` with `access` from now on, or with "none" (`None`).
+    pub async fn answer(
+        &self,
+        question: crate::project::access::AccessQuestion,
+        access: Option<crate::project::access::Access>,
+    ) {
+        let mut grants = self.grants.lock().await;
+        grants.retain(|(asked, _)| *asked != question);
+        grants.extend(access.map(|access| (question, access)));
+    }
+
+    /// Make every call fail (`true`) or answer again (`false`).
+    pub fn set_down(&self, down: bool) {
+        self.down.store(down, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How often it was asked.
+    pub async fn asked(&self) -> usize {
+        self.asked.lock().await.len()
+    }
+}
+
+#[async_trait]
+impl crate::project::access::ProjectAccess for FakeProjectAccess {
+    async fn access(
+        &self,
+        question: &crate::project::access::AccessQuestion,
+    ) -> Result<Option<crate::project::access::Access>, crate::project::access::AccessUnavailable>
+    {
+        self.asked.lock().await.push(question.clone());
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::project::access::AccessUnavailable);
+        }
+        Ok(self
+            .grants
+            .lock()
+            .await
+            .iter()
+            .find(|(asked, _)| asked == question)
+            .map(|(_, access)| access.clone()))
+    }
+}
+
+/// The conformance suite of the [`crate::project::access::ProjectAccess`] port. Every adapter runs it:
+///
+/// ```ignore
+/// project_access_conformance!(
+///     my_access_conforms,
+///     access = make_access_that_grants(question(), granted()).await, // an async expression, once per test
+///     question = question(), granted = granted(),
+/// );
+/// ```
+///
+/// The adapter must grant exactly `question`. It checks that the grant comes back whole, and that another project, chat or
+/// person has no access, which is an answer and never an error.
+#[macro_export]
+macro_rules! project_access_conformance {
+    (
+        $name:ident,
+        access = $access:expr,
+        question = $question:expr,
+        granted = $granted:expr $(,)?
+    ) => {
+        mod $name {
+            #![allow(unused_imports)]
+            use super::*;
+            use $crate::project::access::ProjectAccess as _;
+
+            #[tokio::test]
+            async fn a_member_in_a_chat_of_the_project_has_access() {
+                let access = $access;
+                assert_eq!(access.access(&$question).await, Ok(Some($granted)));
+            }
+
+            #[tokio::test]
+            async fn another_project_chat_or_person_has_none() {
+                let access = $access;
+                let mut project = $question;
+                project.project = "00000000-0000-4000-8000-00000000ffff".to_owned();
+                let mut thread = $question;
+                thread.thread.push('x');
+                let mut subject = $question;
+                subject.subject.push('x');
+                for question in [project, thread, subject] {
+                    assert_eq!(access.access(&question).await, Ok(None), "{question:?}");
+                }
             }
         }
     };
