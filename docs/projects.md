@@ -1,7 +1,7 @@
 # Shared projects: the owner pays
 
 This page is the reference for a call made in a shared project: how the gateway decides that the project's owner pays for it, what
-it asks of the ledger, and what it answers when it refuses. It follows ADR-AG-0013 (proposed). It is **off when the file has no
+it asks of the ledger, and what it answers when it refuses. It follows ADR-AG-0013. It is **off when the file has no
 `projects` section**: a call that names a project is then refused with `403 project_refused`.
 
 One rule holds on every path: **a call that names a project is never charged to its sender.** What cannot be checked is refused.

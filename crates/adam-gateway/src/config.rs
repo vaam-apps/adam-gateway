@@ -133,7 +133,7 @@ pub struct FileConfig {
     pub speech: SpeechSection,
     /// A person's own model keys (ADR 0137). Off when absent.
     pub own_keys: Option<crate::own_keys::config::OwnKeysSection>,
-    /// Shared projects, paid by their owner (ADR-AG-0013, proposed). Off when absent.
+    /// Shared projects, paid by their owner (ADR-AG-0013). Off when absent.
     pub projects: Option<crate::project::config::ProjectsSection>,
 }
 

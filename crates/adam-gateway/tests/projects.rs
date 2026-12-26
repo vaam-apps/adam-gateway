@@ -1,4 +1,4 @@
-//! Shared projects (ADR-AG-0013, proposed): the project's owner pays for what a member sends, only by a statement the owner's
+//! Shared projects (ADR-AG-0013): the project's owner pays for what a member sends, only by a statement the owner's
 //! own device signed, up to the limits it names. Whatever is wrong, the sender is never charged instead.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

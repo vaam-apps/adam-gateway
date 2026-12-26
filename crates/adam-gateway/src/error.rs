@@ -32,7 +32,7 @@ pub enum GatewayError {
     /// The account's balance is spent (enforcing mode only).
     #[error("budget exhausted")]
     BudgetExhausted,
-    /// The call is of a shared project and its owner does not pay for it now ([`crate::project`], ADR-AG-0013, proposed).
+    /// The call is of a shared project and its owner does not pay for it now ([`crate::project`], ADR-AG-0013).
     #[error("the project's owner does not pay for this call now")]
     ProjectStopped(crate::budget::ProjectStop),
     /// The project already has `projects.maxInFlight` metered calls in flight.
