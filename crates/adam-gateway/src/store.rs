@@ -232,14 +232,19 @@ fn input_key(prefix: &str, account: &str, id: &str) -> String {
     format!("{}{INPUT_SUFFIX}", key(prefix, account, id))
 }
 
-/// Whether `rest` (a key without `{prefix}{account}:`) is one of this account's own keys. Another account whose id
+/// Whether `rest` (a key without `{prefix}{account}:`) is one of this account's own keys: a response of theirs, or one of theirs
+/// in a shared project (`project:{uuid}:{id}`, [`crate::identity::Caller::scope`]). Another account whose id
 /// starts with this one and a colon (`a` and `a:b`) leaves a `:` in the rest, so it is not matched.
 fn is_own(rest: &str) -> bool {
     let id = ALL_SUFFIXES
         .iter()
         .find_map(|suffix| rest.strip_suffix(suffix))
         .unwrap_or(rest);
-    valid_response_id(id)
+    let in_project = id
+        .strip_prefix(crate::identity::PROJECT_SCOPE)
+        .and_then(|rest| rest.split_once(':'))
+        .filter(|(project, _)| crate::project::pledge::is_uuid(project));
+    valid_response_id(in_project.map_or(id, |(_, id)| id))
 }
 
 /// A key of one of a response's sibling values (`suffix` is one of [`ALL_SUFFIXES`]).

@@ -40,7 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use adam_billing::{Billing, Caller, ErrorClass, MeteredUsage, Stamp};
+use adam_billing::{Billing, BudgetSpend, Caller, ErrorClass, MeteredUsage, Stamp};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
@@ -116,6 +116,8 @@ pub struct Call<'a> {
     pub event_id: &'a str,
     /// The account that pays.
     pub account_id: &'a str,
+    /// The project the call was made in, and who made it there. Without one the payer made the call.
+    pub project: Option<&'a crate::usage::ProjectUse>,
     /// The catalogue's model id.
     pub model: &'a str,
     /// Input tokens, cached and written ones included.
@@ -144,6 +146,7 @@ impl UsageEvent {
         Call {
             event_id: &self.event_id,
             account_id: &self.account_id,
+            project: self.project.as_ref(),
             model: &self.model,
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
@@ -169,6 +172,35 @@ pub struct Meter {
     pub quantity: i64,
 }
 
+/// The budget of a [`Batch`]: the project's id, and its currency.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchBudget {
+    /// The project.
+    pub id: String,
+    /// The currency of its limits.
+    pub currency: String,
+}
+
+/// Who a debit names: the payer, the person who spent, and the project's budget if there is one. The one place that reads them
+/// from a call, for a whole call and for a block of a live session.
+fn parties(
+    account_id: &str,
+    project: Option<&crate::usage::ProjectUse>,
+) -> (String, String, Option<BatchBudget>) {
+    match project {
+        None => (account_id.to_owned(), account_id.to_owned(), None),
+        Some(project) => (
+            account_id.to_owned(),
+            project.member_id.clone(),
+            Some(BatchBudget {
+                id: project.project_id.clone(),
+                currency: project.currency.clone(),
+            }),
+        ),
+    }
+}
+
 /// The debit of one metered call, as it is sent: who pays, the model, and the token counts with their event ids. No
 /// prompt, no answer, no price. The queue holds it, and the outbox holds it as JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +212,10 @@ pub struct Batch {
     pub owner: String,
     /// The person the use is booked to.
     pub member: String,
+    /// The project's budget it is spent on, when the call was made in a project. An entry of the outbox written before
+    /// projects has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BatchBudget>,
     /// The catalogue's model id.
     pub model: String,
     /// When the call was metered: the price book in force then rates it.
@@ -268,10 +304,12 @@ impl Batch {
                 quantity: i64::try_from(call.input_chars).unwrap_or(i64::MAX),
             });
         }
+        let (owner, member, budget) = parties(call.account_id, call.project);
         (!meters.is_empty()).then(|| Self {
             event_id: call.event_id.to_owned(),
-            owner: call.account_id.to_owned(),
-            member: call.account_id.to_owned(),
+            owner,
+            member,
+            budget,
             model: call.model.to_owned(),
             occurred_at,
             meters,
@@ -287,6 +325,10 @@ impl Batch {
                 event_id: m.event_id.clone(),
                 owner: self.owner.clone(),
                 member: self.member.clone(),
+                budget: self.budget.as_ref().map(|budget| BudgetSpend {
+                    budget: budget.id.clone(),
+                    currency: budget.currency.clone(),
+                }),
                 meter: m.meter.clone(),
                 quantity: m.quantity,
                 dimensions: vec![(DIMENSION_MODEL.to_owned(), self.model.clone())],
@@ -295,7 +337,7 @@ impl Batch {
             .collect()
     }
 
-    /// Who the batch is sent as: the paying person's stamp, for a headers-mode adam-treasury.
+    /// Who the batch is sent as: the payer's and the spender's stamp, for a headers-mode adam-treasury.
     #[must_use]
     pub fn caller(&self) -> Caller {
         Caller::Edge(Stamp {
@@ -509,10 +551,12 @@ impl DebitQueue {
             return;
         }
         let meter = block.meter(&event.event_id);
+        let (owner, member, budget) = parties(&event.account_id, event.project.as_ref());
         self.enqueue(Batch {
             event_id: meter.event_id.clone(),
-            owner: event.account_id.clone(),
-            member: event.account_id.clone(),
+            owner,
+            member,
+            budget,
             model: event.model.clone(),
             occurred_at: event.occurred_at,
             meters: vec![meter],
@@ -759,6 +803,7 @@ mod tests {
             azp: None,
             thread_id: None,
             message_id: None,
+            project: None,
             event_id: "e1".into(),
             occurred_at: Utc::now(),
             operation: "responses",

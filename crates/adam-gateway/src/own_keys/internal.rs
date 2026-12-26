@@ -81,7 +81,7 @@ struct State_ {
 }
 
 #[derive(Clone)]
-struct Inner(Option<String>);
+pub(crate) struct Inner(Option<String>);
 
 /// The router of the internal listener.
 pub fn router(keys: Arc<OwnKeys>, auth: Arc<dyn Authenticator>) -> Router {
@@ -113,6 +113,9 @@ fn message(class: &str) -> &'static str {
         "store_unavailable" => "The gateway's store did not answer.",
         "no_key" => "The gateway holds no key for that provider.",
         "bad_cap" => "The cap is not a whole number from 1 to 2^53-1, or null.",
+        "pledge_refused" => "The owner's statement does not hold, or is not the owner's.",
+        "stale_revision" => "The ledger holds a newer statement for this project.",
+        "ledger_unavailable" => "The ledger did not answer.",
         "auth" => "The provider did not accept the key.",
         "quota" => "The provider says the key has no credit.",
         "unreachable" => "The provider did not answer in time or answered with an error.",
@@ -123,7 +126,7 @@ fn message(class: &str) -> &'static str {
     }
 }
 
-fn cbor(status: StatusCode, value: &Value) -> Response {
+pub(crate) fn cbor(status: StatusCode, value: &Value) -> Response {
     let mut bytes = Vec::new();
     if ciborium::into_writer(value, &mut bytes).is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -140,7 +143,7 @@ fn cbor(status: StatusCode, value: &Value) -> Response {
     response
 }
 
-fn failure(status: StatusCode, class: &str) -> Response {
+pub(crate) fn failure(status: StatusCode, class: &str) -> Response {
     let mut response = cbor(status, &json!({"class": class, "message": message(class)}));
     if status == StatusCode::SERVICE_UNAVAILABLE {
         response.headers_mut().insert(
@@ -151,7 +154,7 @@ fn failure(status: StatusCode, class: &str) -> Response {
     response
 }
 
-fn no_content() -> Response {
+pub(crate) fn no_content() -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -173,8 +176,18 @@ fn refused(error: OwnKeyError) -> Response {
 
 /// The middleware: only the orchestrator's signature passes, and the body the handler reads is the signer's.
 async fn admit(State(state): State<State_>, request: Request, next: Next) -> Response {
+    admit_signed(state.auth.as_ref(), request, next).await
+}
+
+/// The step every internal API starts with: `auth` admits the request or it is refused, and the handler finds the signer's body
+/// and its content type ([`Inner`]).
+pub(crate) async fn admit_signed(
+    auth: &dyn Authenticator,
+    request: Request,
+    next: Next,
+) -> Response {
     let (mut parts, body) = request.into_parts();
-    match state.auth.admit(&parts, body).await {
+    match auth.admit(&parts, body).await {
         Ok((bytes, content_type)) => {
             parts.headers.remove(header::CONTENT_LENGTH);
             parts.extensions.insert(Inner(content_type));
@@ -199,7 +212,7 @@ fn person_ok(person: &str) -> bool {
 
 /// The body as a value: CBOR only. Our clients never send JSON on this API, and a signed JSON message is refused like any body that
 /// is not what the route reads.
-async fn read(content_type: &Inner, body: Body) -> Option<Value> {
+pub(crate) async fn read(content_type: &Inner, body: Body) -> Option<Value> {
     if content_type
         .0
         .as_deref()

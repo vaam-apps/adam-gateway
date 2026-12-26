@@ -55,7 +55,7 @@ async fn answer(
         return Err(GatewayError::ResponseNotFound(id.to_owned()));
     }
     let latest = store
-        .get(&caller.account_id, id)
+        .get(&caller.scope(), id)
         .await
         .map_err(|_| {
             gateway.telemetry.response_store_failure("get");
@@ -65,7 +65,7 @@ async fn answer(
     let latest = crate::background::current(
         store.as_ref(),
         gateway.background.settings(),
-        &caller.account_id,
+        &caller.scope(),
         id,
         latest,
     )
@@ -112,7 +112,7 @@ async fn answer(
     let links = chain(
         store.as_ref(),
         &gateway.telemetry,
-        &caller.account_id,
+        &caller.scope(),
         id,
         latest,
     )

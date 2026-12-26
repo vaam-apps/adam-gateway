@@ -38,6 +38,7 @@ The gateway serves no Gemini-compatible surface. It speaks that wire only to pro
 | `/openai/v1/models`, `/openai/v1/models/{id}`, `/anthropic/v1/models`, `/anthropic/v1/models/{id}` | |
 | Identity from the edge's headers: the verified mark and the account header; a request without them is a 401 | The verifier's realtime |
 | A cloud agent's signed call, checked here and billed to its run's account ([signed agents](#signed-agents), off by default) | |
+| A call in a shared project, billed to the project's owner by the owner's signed statement, up to the limits it names ([projects](../../docs/projects.md), off by default) | WebSockets in a project |
 | Usage facts (tokens, model, provider, account, timings) as an OpenTelemetry log record, from a JSON body and from the final stream event | The collector's price table, so a record has no cost yet |
 | `llm_streams_active`, `llm_flush_delay_seconds`, `llm_flush_late_total`, the GenAI metrics and spans; `/healthz`, `/readyz` | The load test of the study; key reload |
 | Stored responses ([stored responses](#stored-responses), off when `responses.store` is absent): retrieve, delete, input items, the context breakdown and `previous_response_id` on any upstream | Conversations (`conversation`) |
@@ -239,6 +240,8 @@ Each is a trait with a first adapter and a fake in `testkit`.
 | `UsageSink` | `usage` | `OtelLogSink`, `JsonLinesSink` |
 | `Billing` (`record_usage`) | `debit` | `DebitQueue` and `DebitingSink` over `adam-billing`; `FakeBilling` in tests |
 | `BudgetSource` | `budget`, `budget_treasury` | `TreasuryBudget`: adam-treasury's `getAllowed` through `adam-billing`. `Unwired` when the file names no source |
+| `ProjectAccess` | `project::access` | `HttpProjectAccess`: the orchestrator says who is of a shared project and who owns it, on every call. `FakeProjectAccess` and the `project_access_conformance!` macro in `testkit` ([projects](../../docs/projects.md)) |
+| `PledgeVerifier` | `project::pledge` | `SignedAgents`: who signed a project owner's statement |
 | `CallerIdentity` | `identity` | `EdgeHeaders`, `OpenForDevelopment` |
 | `ResponseStore` | `store` | `RedisResponseStore` (the limits' Redis client) and `MemoryResponseStore`; `FailingResponseStore` in `testkit` |
 | `DocumentText` | `document`, `document_pdf`, `files`, `input_files` | `PdfInChild`: a PDF's text through `pdf-extract` 0.12.1 in a child of this binary (see below). `PlainText` (a UTF-8 check and the 256 KiB cap) and `NoDocumentText` (refuses every call); `FakeDocumentText` and the `document_text_conformance!` macro in `testkit`. `StandardReader` sends a PDF to the PDF adapter and any other kind to `PlainText`. `files` checks an `input_file`: a `file_id` (through `FileSource`) or a base64 `data:` URL, at most 10 MiB, type read from the bytes; a `file_url` is refused and the marked text that replaces it (ADR-AG-0009). `input_files` calls them for a provider whose `files` is `extract` ([a person's files](#a-persons-files)) |

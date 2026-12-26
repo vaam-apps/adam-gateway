@@ -820,6 +820,7 @@ mod tests {
             azp: None,
             thread_id: None,
             message_id: None,
+            project: None,
         }
     }
 

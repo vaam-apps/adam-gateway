@@ -277,11 +277,7 @@ pub(crate) async fn own_gate(
     let (Some(keys), Some(caller)) = (&gateway.own_keys, caller) else {
         return Ok(());
     };
-    let Some(person) = caller
-        .person_id
-        .as_deref()
-        .filter(|p| *p == caller.account_id)
-    else {
+    let Some(person) = caller.own_person() else {
         return Ok(());
     };
     keys.resolve(person, name)
@@ -540,7 +536,7 @@ pub(crate) async fn admit(
             limits.admit_account_only(&caller, "own").await?;
         }
         if let Some(cap) = &gateway.in_flight {
-            slot.push(cap.admit(&caller).await?);
+            slot.extend(cap.admit(&caller).await?);
         }
     }
     // A name that starts with `own.` is the directory's alone, read once: on the signed path, for the person who spends their own
@@ -550,10 +546,7 @@ pub(crate) async fn admit(
         let (Some(calls), true, Some(person)) = (
             gateway.own_calls.as_ref(),
             on_signed_path,
-            caller
-                .person_id
-                .as_deref()
-                .filter(|p| *p == caller.account_id),
+            caller.own_person(),
         ) else {
             return Err(GatewayError::ModelNotFound(asked));
         };
@@ -593,7 +586,7 @@ pub(crate) async fn admit(
                 let cache_key = cache_key
                     .as_deref()
                     .or_else(|| request.get("prompt_cache_key").and_then(Value::as_str));
-                let key = RouteKey::of(&caller.account_id, &asked, &request, cache_key);
+                let key = RouteKey::of(&caller.scope(), &asked, &request, cache_key);
                 let (entry, reason) = shared.pick(&Routing { chain, key });
                 gateway
                     .telemetry
@@ -635,8 +628,7 @@ pub(crate) async fn admit(
     // file is looked up, so no error of this branch can end at a platform key or a platform model.
     let mut own = None;
     let provider = if let Some(resolved) = &own_resolved {
-        let (Some(calls), Some(person)) = (gateway.own_calls.as_ref(), caller.person_id.as_deref())
-        else {
+        let (Some(calls), Some(person)) = (gateway.own_calls.as_ref(), caller.own_person()) else {
             return Err(GatewayError::ModelNotFound(entry.id.clone()));
         };
         let admission = calls.admit(person, resolved).await?;
@@ -717,7 +709,7 @@ pub(crate) async fn admit(
             keep = Some(crate::responses::Keep {
                 store: Arc::clone(store),
                 telemetry: gateway.telemetry.clone(),
-                account: caller.account_id.clone(),
+                account: caller.scope(),
                 input_items: kept_input,
                 instructions,
                 model: entry.id.clone(),
@@ -736,7 +728,7 @@ pub(crate) async fn admit(
         // ADR-AG-0004: after the rate limit and before the balance, so a call over the cap costs neither. A refusal of the
         // balance drops the slot, which gives it back.
         if let Some(cap) = &gateway.in_flight {
-            slot.push(cap.admit(&caller).await?);
+            slot.extend(cap.admit(&caller).await?);
         }
     }
     // The provider's own cap: its slots are full, so the model is busy. A 429 `model_busy` before the balance and the
@@ -1367,14 +1359,16 @@ impl Recorder {
                 }
                 Some(usage) => {
                     let (duration_ms, first_token_ms) = obs.timings();
+                    let billed_to = caller.billed();
                     let event = UsageEvent {
                         billing: entry.billing,
-                        account_id: caller.account_id,
+                        account_id: billed_to.account_id,
+                        project: billed_to.project,
                         model: entry.id.clone(),
                         provider: entry.provider.clone(),
-                        azp: caller.azp,
-                        thread_id: caller.thread_id,
-                        message_id: caller.message_id,
+                        azp: billed_to.azp,
+                        thread_id: billed_to.thread_id,
+                        message_id: billed_to.message_id,
                         event_id,
                         // The debit's `occurredAt` (ADR-AG-0008): taken once, here, where the call is metered.
                         occurred_at: chrono::Utc::now(),

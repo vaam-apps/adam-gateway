@@ -6,7 +6,7 @@
 //! test swaps in [`FakeBilling`] and the owner's standing rule (ports, adapters, configuration) holds.
 //!
 //! * [`Billing`] is the port: what the Another services ask, in Another's own types.
-//! * [`Treasury`] is the adapter over the published `openbilling-sdk`.
+//! * [`Treasury`] is the adapter over the `adam-treasury-sdk`.
 //! * [`FakeBilling`] is an in-memory implementation for tests.
 //!
 //! An account is opened when its owner needs it, never in advance (ADR-0063): the call that needs one in a currency
@@ -25,8 +25,9 @@ mod treasury;
 pub use error::{BillingError, ErrorClass, rule_of};
 pub use fake::{Call, FakeBilling, TopUpFuture, TopUpHook, TopUpRequest};
 pub use port::{
-    AccountBalance, Allowed, Balance, Billing, Caller, Credit, CreditSource, DayUsage, EventAnswer,
-    LIVE_USAGE_KEY_PREFIX, Lot, LotKind, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp,
+    AccountBalance, Allowed, Balance, Billing, BudgetMonth, BudgetQuestion, BudgetSpend,
+    BudgetTerms, Caller, Credit, CreditSource, DayUsage, EventAnswer, LIVE_USAGE_KEY_PREFIX, Lot,
+    LotKind, MemberSpend, MeteredUsage, Opened, Recorded, Settled, Stamp, TopUp,
 };
 pub use treasury::{
     DEFAULT_TIMEOUT, OWNER_HEADER, SUBJECT_HEADER, Settings, Treasury, timeout_from_secs,

@@ -130,6 +130,7 @@ impl InFlightStore for RedisInFlight {
 /// The cap: the most slots, the store and its clock.
 pub struct InFlight {
     max: u64,
+    project_max: u64,
     lease_secs: u64,
     store: Arc<dyn InFlightStore>,
     clock: Arc<dyn Clock>,
@@ -141,10 +142,18 @@ impl InFlight {
     pub fn new(max: u64, store: Arc<dyn InFlightStore>, clock: Arc<dyn Clock>) -> Self {
         Self {
             max,
+            project_max: crate::project::config::DEFAULT_MAX_IN_FLIGHT,
             lease_secs: LEASE_SECS,
             store,
             clock,
         }
+    }
+
+    /// The same with at most `max` calls at once for one shared project, all its members together (`projects.maxInFlight`).
+    #[must_use]
+    pub fn with_project_max(mut self, max: u64) -> Self {
+        self.project_max = max;
+        self
     }
 
     /// The same with leases of `secs` (at least 1), for a test.
@@ -169,27 +178,40 @@ impl InFlight {
         }
     }
 
-    /// Take a slot for `caller`'s call, or refuse the call.
+    /// Take a slot for `caller`'s call, or refuse the call. A call of a shared project takes one of the project's too: many
+    /// members who start at once all see the same spend, and the owner pays for all of them.
     ///
     /// # Errors
-    /// [`GatewayError::TooManyInFlight`] when the account holds `max` slots; [`GatewayError::LimitUnavailable`] when the
-    /// store does not answer (fail closed).
-    pub async fn admit(&self, caller: &Caller) -> Result<Slot, GatewayError> {
-        self.take(&caller.account_id)
-            .await?
-            .ok_or(GatewayError::TooManyInFlight { max: self.max })
+    /// [`GatewayError::TooManyInFlight`] when the account holds `max` slots; [`GatewayError::ProjectBusy`] when the project holds
+    /// its own; [`GatewayError::LimitUnavailable`] when the store does not answer (fail closed).
+    pub async fn admit(&self, caller: &Caller) -> Result<Slots, GatewayError> {
+        let mut slots = Slots::default();
+        slots.push(
+            self.take(&caller.account_id, self.max)
+                .await?
+                .ok_or(GatewayError::TooManyInFlight { max: self.max })?,
+        );
+        if let Some(call) = &caller.project {
+            let holder = format!("{}{}", crate::identity::PROJECT_SCOPE, call.pledge.project);
+            slots.push(self.take(&holder, self.project_max).await?.ok_or(
+                GatewayError::ProjectBusy {
+                    max: self.project_max,
+                },
+            )?);
+        }
+        Ok(slots)
     }
 
     /// Take a slot under `holder`, or `None` when it holds `max` already.
     ///
     /// # Errors
     /// [`GatewayError::LimitUnavailable`] when the store does not answer (fail closed).
-    async fn take(&self, holder: &str) -> Result<Option<Slot>, GatewayError> {
+    async fn take(&self, holder: &str, max: u64) -> Result<Option<Slot>, GatewayError> {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let lease = Self::lease(self.clock.as_ref(), self.lease_secs);
         let taken = self
             .store
-            .take(holder, &id, lease, self.max)
+            .take(holder, &id, lease, max)
             .await
             .map_err(|_| GatewayError::LimitUnavailable)?;
         Ok(taken.then(|| {
@@ -251,7 +273,7 @@ impl ProviderCap {
     /// not answer (fail closed).
     pub async fn admit(&self, model: &str) -> Result<Slot, GatewayError> {
         self.flight
-            .take(&self.provider)
+            .take(&self.provider, self.flight.max)
             .await?
             .ok_or_else(|| GatewayError::ModelBusy {
                 model: model.to_owned(),
@@ -260,7 +282,7 @@ impl ProviderCap {
     }
 }
 
-/// The slots one call holds: the person's, and the provider's. Dropping them gives them back, on every path.
+/// The slots one call holds: the person's, the project's if it has one, and the provider's. Dropping them gives them back, on every path.
 #[derive(Debug, Default)]
 pub struct Slots(Vec<Slot>);
 
@@ -271,6 +293,11 @@ impl From<Option<Slot>> for Slots {
 }
 
 impl Slots {
+    /// Hold what `other` holds too.
+    pub fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
     /// Hold `slot` too.
     pub fn push(&mut self, slot: Slot) {
         self.0.push(slot);

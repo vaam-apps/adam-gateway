@@ -32,6 +32,15 @@ pub enum GatewayError {
     /// The account's balance is spent (enforcing mode only).
     #[error("budget exhausted")]
     BudgetExhausted,
+    /// The call is of a shared project and its owner does not pay for it now ([`crate::project`], ADR-AG-0013, proposed).
+    #[error("the project's owner does not pay for this call now")]
+    ProjectStopped(crate::budget::ProjectStop),
+    /// The project already has `projects.maxInFlight` metered calls in flight.
+    #[error("project busy")]
+    ProjectBusy {
+        /// The most calls one project runs at once.
+        max: u64,
+    },
     /// The balance could not be read, and the gateway enforces (fail closed).
     #[error("budget unavailable")]
     BudgetUnavailable,
@@ -266,6 +275,16 @@ impl GatewayError {
                 "budget_exhausted",
                 None,
                 "The account's balance is spent. Add credit to continue.".to_owned(),
+            ),
+            Self::ProjectStopped(stop) => stopped_parts(*stop),
+            Self::ProjectBusy { max } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limit_error",
+                "project_too_many_in_flight",
+                None,
+                format!(
+                    "The project already has {max} model calls in flight, the most it may run at once. Retry when one of them ends."
+                ),
             ),
             Self::BudgetUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -542,6 +561,44 @@ impl GatewayError {
     }
 }
 
+/// A project whose owner does not pay now: always a 402, so the caller waits and asks again later.
+fn stopped_parts(
+    stop: crate::budget::ProjectStop,
+) -> (
+    StatusCode,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    String,
+) {
+    use crate::budget::ProjectStop;
+    let (code, message) = match stop {
+        ProjectStop::ProjectLimit => (
+            "project_limit_reached",
+            "The project's limit for this month is reached. Its owner can raise it.",
+        ),
+        ProjectStop::PersonLimit => (
+            "project_person_limit_reached",
+            "Your limit in this project for this month is reached. The project's owner can raise it.",
+        ),
+        ProjectStop::OwnerBalance => (
+            "project_owner_exhausted",
+            "The balance of the project's owner is spent. They can add credit or hand the project over.",
+        ),
+        ProjectStop::PledgeRequired => (
+            "project_pledge_required",
+            "The project's owner has to agree to pay for it, on their own device.",
+        ),
+    };
+    (
+        StatusCode::PAYMENT_REQUIRED,
+        "insufficient_quota",
+        code,
+        None,
+        message.to_owned(),
+    )
+}
+
 /// The parts of a refusal of the signed-agent path. None is a 402: who pays is unknown, not out of money.
 fn signed_parts(
     refusal: SignedRefusal,
@@ -611,6 +668,20 @@ fn signed_parts(
             "signature_unavailable",
             None,
             "The signature could not be checked right now. Retry shortly.".to_owned(),
+        ),
+        SignedRefusal::ProjectRefused => denied(
+            "project_refused",
+            "The call does not count for this project: the person, the chat or the owner's statement was refused.",
+        ),
+        SignedRefusal::ProjectPledgeRequired => {
+            stopped_parts(crate::budget::ProjectStop::PledgeRequired)
+        }
+        SignedRefusal::ProjectUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_unavailable",
+            "project_unavailable",
+            None,
+            "The project could not be checked right now. Retry shortly.".to_owned(),
         ),
         SignedRefusal::NotAnAgent => denied(
             "agent_key_required",

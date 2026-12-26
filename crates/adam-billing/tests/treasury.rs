@@ -1,6 +1,6 @@
 //! The adapter against a stand-in of adam-treasury's HTTP surface: what it sends (the token, the owner, the currency, a key
 //! on every write) and how it reads the answers. The stand-in returns canned JSON in the shapes of adam-treasury's schema
-//! (`crates/openbilling-sdk/schema/adam-treasury.cstack` at v0.12.0); it applies no rule.
+//! (`schema/adam-treasury.cstack` of its SDK, at the pinned revision); it applies no rule.
 
 use std::sync::Arc;
 
@@ -716,6 +716,7 @@ fn metered(id: &str, meter: &str, quantity: i64) -> MeteredUsage {
         event_id: id.to_owned(),
         owner: "u1".to_owned(),
         member: "u1".to_owned(),
+        budget: None,
         meter: meter.to_owned(),
         quantity,
         dimensions: vec![("model".to_owned(), "m1".to_owned())],
@@ -851,4 +852,176 @@ async fn an_unpriced_meter_is_a_refusal_that_retrying_does_not_change_and_a_5xx_
         .await
         .unwrap_err();
     assert_eq!(down.class(), ErrorClass::Unavailable);
+}
+
+fn terms() -> adam_billing::BudgetTerms {
+    adam_billing::BudgetTerms {
+        budget: "b1".to_owned(),
+        owner: "owner".to_owned(),
+        currency: "EXA".to_owned(),
+        revision: 7,
+        cap_micros: 5_000_000,
+        member_cap_micros: Some(1_000_000),
+        reference: "ref".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_budget_is_set_with_its_terms_the_owners_headers_and_a_key() {
+    let stand = Stand::default();
+    stand
+        .answer("setBudget", 200, json!({"replayed": false}))
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    let replayed = billing
+        .set_budget(&edge("owner", "owner"), &terms())
+        .await
+        .unwrap();
+    assert!(!replayed);
+    let seen = stand.seen().await;
+    let (_, uri, _, key, body) = &seen[0];
+    assert!(uri.ends_with("/v1/$procs/setBudget"), "{uri}");
+    assert!(key.is_some());
+    assert_eq!(
+        body["args"],
+        json!({"budget": "b1", "owner": "owner", "currency": "EXA", "revision": "7", "capMicros": "5000000",
+               "memberCapMicros": "1000000", "reference": "ref"})
+    );
+    assert_eq!(
+        stand.edge().await[0],
+        (Some("owner".to_owned()), Some("owner".to_owned()))
+    );
+    // An older revision is a conflict that names its rule.
+    stand
+        .answer(
+            "setBudget",
+            409,
+            json!({"code": "CONFLICT", "message": "budget_revision: the budget is at a higher revision"}),
+        )
+        .await;
+    let error = billing
+        .set_budget(&edge("owner", "owner"), &terms())
+        .await
+        .unwrap_err();
+    assert_eq!(error.class(), ErrorClass::Conflict);
+    assert_eq!(error.rule(), Some("budget_revision"));
+}
+
+#[tokio::test]
+async fn a_budgets_verdict_is_asked_for_a_member_and_read_as_a_word() {
+    let stand = Stand::default();
+    let row = |allowed: bool, refused: Option<&str>| {
+        json!({"allowed": allowed, "refused": refused, "spentMicros": "1", "capMicros": "2",
+               "memberSpentMicros": "1", "memberCapMicros": null})
+    };
+    let billing = adapter(&serve(&stand).await);
+    let question = adam_billing::BudgetQuestion {
+        budget: "b1".to_owned(),
+        owner: "owner".to_owned(),
+        currency: "EXA".to_owned(),
+        revision: 7,
+        reference: "ref".to_owned(),
+        member: "u1".to_owned(),
+    };
+    for (allowed, refused, want) in [
+        (true, None, Allowed::Yes),
+        (
+            false,
+            Some("budget_cap"),
+            Allowed::Refused("budget_cap".to_owned()),
+        ),
+    ] {
+        stand
+            .answer("getBudgetAllowed", 200, row(allowed, refused))
+            .await;
+        let answer = billing
+            .budget_allowed(&edge("owner", "u1"), &question)
+            .await
+            .unwrap();
+        assert_eq!(answer, want);
+    }
+    // An answer that contradicts itself is no verdict.
+    stand
+        .answer("getBudgetAllowed", 200, row(false, None))
+        .await;
+    assert!(
+        billing
+            .budget_allowed(&edge("owner", "u1"), &question)
+            .await
+            .is_err()
+    );
+    let (_, _, _, _, body) = &stand.seen().await[0];
+    assert_eq!(
+        body["args"],
+        json!({"budget": "b1", "owner": "owner", "currency": "EXA", "revision": "7", "reference": "ref", "member": "u1"})
+    );
+    assert_eq!(
+        stand.edge().await[0],
+        (Some("owner".to_owned()), Some("u1".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_budgets_month_is_read_per_member() {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "getBudgetUsage",
+            200,
+            json!([{"member": "u1", "amountMicros": "20"}, {"member": "u2", "amountMicros": "3"}]),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    let month = adam_billing::BudgetMonth {
+        budget: "b1".to_owned(),
+        owner: "owner".to_owned(),
+        currency: "EXA".to_owned(),
+        year: 2026,
+        month: 12,
+    };
+    let spends = billing
+        .budget_usage(&edge("owner", "owner"), &month)
+        .await
+        .unwrap();
+    assert_eq!(
+        spends
+            .iter()
+            .map(|s| (s.member.as_str(), s.amount_micros))
+            .collect::<Vec<_>>(),
+        [("u1", 20), ("u2", 3)]
+    );
+    assert_eq!(stand.seen().await[0].4["args"]["month"], 12);
+}
+
+#[tokio::test]
+async fn a_use_on_a_budget_names_the_budget_and_its_currency() {
+    let stand = Stand::default();
+    stand
+        .answer(
+            "recordRawUsage",
+            200,
+            json!({"accepted": 1, "replayed": 0, "answers": []}),
+        )
+        .await;
+    let billing = adapter(&serve(&stand).await);
+    let mut event = metered("e1:input", "tokens.input", 9);
+    event.owner = "owner".to_owned();
+    event.budget = Some(adam_billing::BudgetSpend {
+        budget: "b1".to_owned(),
+        currency: "EXA".to_owned(),
+    });
+    billing
+        .record_usage(&edge("owner", "u1"), &[event])
+        .await
+        .unwrap();
+    let sent = &stand.seen().await[0].4["args"]["events"][0];
+    assert_eq!(
+        (
+            &sent["budget"],
+            &sent["currency"],
+            &sent["owner"],
+            &sent["member"]
+        ),
+        (&json!("b1"), &json!("EXA"), &json!("owner"), &json!("u1"))
+    );
 }

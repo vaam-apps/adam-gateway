@@ -46,8 +46,7 @@ pub(crate) fn entry_of(resolved: &Resolved) -> ModelEntry {
 /// The person whose own keys a caller may use: the person id, and only when the spend is the person's own.
 fn owner(caller: Option<&Caller>) -> Option<&str> {
     let caller = caller?;
-    let person = caller.person_id.as_deref()?;
-    (person == caller.account_id).then_some(person)
+    caller.own_person()
 }
 
 /// The configured catalogue and the caller's own models.

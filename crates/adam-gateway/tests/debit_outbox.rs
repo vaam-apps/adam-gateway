@@ -173,6 +173,7 @@ fn event(id: &str, account: &str) -> UsageEvent {
         azp: None,
         thread_id: None,
         message_id: None,
+        project: None,
         event_id: id.into(),
         occurred_at: chrono::Utc::now(),
         operation: "responses",
@@ -826,4 +827,32 @@ async fn the_redis_outbox_works_on_a_cluster() {
     if let Some(redis) = connect(&url, true).await {
         redis_suite(redis).await;
     }
+}
+
+#[test]
+fn a_debit_that_waits_keeps_its_project_and_one_from_before_projects_still_reads() {
+    let mut usage = event("e1", "acc_owner");
+    usage.project = Some(adam_gateway::usage::ProjectUse {
+        project_id: "00000000-0000-4000-8000-000000000001".into(),
+        member_id: "acc_member".into(),
+        currency: "EXA".into(),
+    });
+    let batch = Batch::of(&usage, Utc::now()).unwrap();
+    let kept: Batch = serde_json::from_str(&serde_json::to_string(&batch).unwrap()).unwrap();
+    assert_eq!(kept, batch);
+    for sent in kept.usage() {
+        assert_eq!(
+            (sent.owner.as_str(), sent.member.as_str()),
+            ("acc_owner", "acc_member")
+        );
+        assert_eq!(
+            sent.budget.unwrap().budget,
+            "00000000-0000-4000-8000-000000000001"
+        );
+    }
+    // A call outside a project is written as before, so a replica of the version before reads it.
+    let plain = serde_json::to_value(self::batch("e2", "acc_a")).unwrap();
+    assert!(plain.get("budget").is_none(), "{plain}");
+    let old: Batch = serde_json::from_value(plain).unwrap();
+    assert_eq!(old.budget, None);
 }

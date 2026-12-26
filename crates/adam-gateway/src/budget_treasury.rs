@@ -53,6 +53,10 @@ impl TreasuryBudget {
 #[async_trait]
 impl BudgetSource for TreasuryBudget {
     async fn check(&self, caller: &Caller) -> Result<BudgetDecision, BudgetUnavailable> {
+        // A project call is never answered from the sender's account: `project::budget::ProjectBudget` asks for it.
+        if caller.project.is_some() {
+            return Err(BudgetUnavailable);
+        }
         let id = &caller.account_id;
         let who = BillingCaller::Edge(Stamp {
             owner: id.clone(),

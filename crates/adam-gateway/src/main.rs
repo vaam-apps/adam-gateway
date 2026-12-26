@@ -20,6 +20,7 @@ use adam_gateway::debit_outbox::{Outbox, OutboxStore, RedisOutbox, Resender};
 use adam_gateway::identity::{CallerIdentity, OpenForDevelopment};
 use adam_gateway::in_flight::{InFlight, ProviderCap, RedisInFlight};
 use adam_gateway::limits::ModelLimits;
+use adam_gateway::project::budget::{ProjectBudget, ProjectLedger};
 use adam_gateway::provider::{ModelProvider, OpenAiCompatible, TransportMode, UpstreamWire};
 use adam_gateway::provider_anthropic::AnthropicMessages;
 use adam_gateway::provider_bedrock::AnthropicBedrock;
@@ -387,6 +388,16 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
             Arc::new(OpenForDevelopment::new(config.edge.clone()))
         }
     };
+    let signed_agents = match &config.signed_agents {
+        Some(settings) => {
+            let signed = signed_agents(settings).await?;
+            Some(Arc::new(match &config.projects {
+                Some(projects) => signed.with_projects(project_access(projects)?),
+                None => signed,
+            }))
+        }
+        None => None,
+    };
     let budget: Arc<dyn BudgetSource> = match &config.treasury {
         Some(settings) => Arc::new(treasury(settings)?),
         None => {
@@ -398,9 +409,18 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
             Arc::new(Unwired)
         }
     };
-    let signed_agents = match &config.signed_agents {
-        Some(settings) => Some(Arc::new(signed_agents(settings).await?)),
-        None => None,
+    let project_ledger = match (&config.projects, &signed_agents, &config.treasury) {
+        (Some(_), Some(signed), Some(settings)) => Some(ProjectLedger::new(
+            Arc::new(treasury_client(settings)?),
+            signed.clone(),
+        )),
+        _ => None,
+    };
+    let budget: Arc<dyn BudgetSource> = match (&project_ledger, &config.treasury) {
+        (Some(ledger), Some(settings)) => {
+            Arc::new(ProjectBudget::new(budget, ledger.clone(), settings.timeout))
+        }
+        _ => budget,
     };
     // The rate limits and the cap on calls in flight (ADR-AG-0004) count in the same Redis, over one connection.
     let (limits, in_flight, provider_caps) = match &config.limits {
@@ -408,7 +428,11 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
             let redis = limits_redis(settings).await?;
             let in_flight = config
                 .max_in_flight
-                .map(|max| in_flight(settings, redis.clone(), max));
+                .map(|max| in_flight(settings, redis.clone(), max))
+                .map(|cap| match &config.projects {
+                    Some(projects) => cap.with_project_max(projects.max_in_flight),
+                    None => cap,
+                });
             let caps = provider_caps(&config.providers, settings, &redis);
             (
                 Some(model_limits(settings, redis, telemetry.clone())),
@@ -455,14 +479,26 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         )),
         None => configured,
     };
-    // The internal API of the own keys: a listener of its own, which the edge never reaches.
-    let internal = match (&own_keys, &signed_agents, &config.own_keys) {
-        (Some(keys), Some(signed), Some(settings)) => Some((
+    // The internal APIs, each on a listener of its own, which the edge never reaches: the own keys' and the projects'.
+    let mut internal: Vec<(&'static str, std::net::SocketAddr, axum::Router)> = Vec::new();
+    if let (Some(keys), Some(signed), Some(settings)) =
+        (&own_keys, &signed_agents, &config.own_keys)
+    {
+        internal.push((
+            "ownKeys",
             settings.internal,
             adam_gateway::own_keys::internal::router(Arc::clone(keys), signed.clone()),
-        )),
-        _ => None,
-    };
+        ));
+    }
+    if let (Some(ledger), Some(signed), Some(settings)) =
+        (project_ledger, &signed_agents, &config.projects)
+    {
+        internal.push((
+            "projects",
+            settings.internal,
+            adam_gateway::project::internal::router(ledger, signed.clone()),
+        ));
+    }
     let gateway = Arc::new(Gateway {
         catalogue,
         own_keys,
@@ -492,22 +528,25 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     let surfaces = config.surfaces.clone();
     let addr = adam_service::config::listen_addr(config.listen)
         .map_err(|error| anyhow!("HOST/PORT are not usable: {error}"))?;
-    // The internal API's port is bound here, before the start goes on: a port that cannot be bound stops the start, instead of a
+    // The internal APIs' ports are bound here, before the start goes on: a port that cannot be bound stops the start, instead of a
     // gateway that lists own models and can never be told to forget a key.
-    let internal_task = match internal {
-        Some((addr, router)) => {
-            let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| {
-                format!("the internal API of the own keys cannot listen on {addr}")
-            })?;
-            tracing::info!("ownKeys is on: the internal API listens on {addr}");
-            Some(tokio::spawn(adam_service::serve::serve_listener(
-                router,
-                listener,
-                adam_service::serve::shutdown_signal(),
-            )))
-        }
-        None => None,
-    };
+    let mut listeners = Vec::new();
+    for (section, addr, router) in internal {
+        let listener = tokio::net::TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("the internal API of {section} cannot listen on {addr}"))?;
+        listeners.push((section, addr, listener, router));
+    }
+    let mut internal_tasks = Vec::new();
+    for (section, addr, listener, router) in listeners {
+        tracing::info!("{section} is on: its internal API listens on {addr}");
+        let task = tokio::spawn(adam_service::serve::serve_listener(
+            router,
+            listener,
+            adam_service::serve::shutdown_signal(),
+        ));
+        internal_tasks.push((section, task));
+    }
     // The catalogue is public, like the probes and the model list: no caller identity (ADR-0070).
     let served = adam_service::serve::serve(
         router_under(&base_path, &surfaces, gateway).merge(catalog.router()),
@@ -515,17 +554,17 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
     )
     .await
     .context("serving");
-    if let Some(task) = internal_task {
-        // A public port that could not be bound, or a server that failed, must not leave the internal API alone and the process
-        // alive: it is stopped with the rest. After a shutdown signal both ports drain on their own, so it is waited for.
+    for (section, task) in internal_tasks {
+        // A public port that could not be bound, or a server that failed, must not leave an internal API alone and the process
+        // alive: it is stopped with the rest. After a shutdown signal every port drains on its own, so it is waited for.
         if served.is_err() {
             task.abort();
         }
         match task.await {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::error!("the internal API of the own keys stopped: {error}"),
+            Ok(Err(error)) => tracing::error!("the internal API of {section} stopped: {error}"),
             Err(error) if error.is_cancelled() => {}
-            Err(error) => tracing::error!("the internal API of the own keys stopped: {error}"),
+            Err(error) => tracing::error!("the internal API of {section} stopped: {error}"),
         }
     }
     // The server has stopped taking calls. Background responses still running end or are stopped first, so their debits
@@ -535,6 +574,23 @@ async fn run(config: Config, telemetry: Telemetry) -> Result<()> {
         queue.flush().await;
     }
     served
+}
+
+/// Who is of a shared project (`projects.access`): the orchestrator's internal listener.
+fn project_access(
+    settings: &adam_gateway::project::config::ProjectsSettings,
+) -> Result<Arc<dyn adam_gateway::project::access::ProjectAccess>> {
+    tracing::info!(
+        "projects is on: a call that carries a project's signed statement is paid by the project's owner"
+    );
+    Ok(Arc::new(
+        adam_gateway::project::access::HttpProjectAccess::new(
+            &settings.access_url,
+            settings.access_token.clone(),
+            settings.access_timeout,
+        )
+        .context("building the client of the projects' access")?,
+    ))
 }
 
 /// The own keys (`ownKeys`): the directory in Redis, the read-only vault, the fixed hosts of the providers.

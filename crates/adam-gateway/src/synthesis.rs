@@ -284,8 +284,8 @@ async fn proxy(
         limits.admit(&caller, &entry.id).await?;
     }
     let slot = match &gateway.in_flight {
-        Some(cap) => Some(cap.admit(&caller).await?),
-        None => None,
+        Some(cap) => cap.admit(&caller).await?,
+        None => crate::in_flight::Slots::default(),
     };
     gateway.budget.admit(&caller).await?;
 
@@ -328,14 +328,16 @@ async fn proxy(
     // The call is metered when the audio has been sent: the usage event goes to the sink from the forwarding task.
     let event_id = crate::billing_id::new_billing_id();
     let billing_id = gateway.usage.debits().then(|| event_id.clone());
+    let billed_to = caller.billed();
     let event = UsageEvent {
         billing: crate::catalogue::Billing::Priced,
-        account_id: caller.account_id,
+        account_id: billed_to.account_id,
+        project: billed_to.project,
         model: entry.id.clone(),
         provider: entry.provider.clone(),
-        azp: caller.azp,
-        thread_id: caller.thread_id,
-        message_id: caller.message_id,
+        azp: billed_to.azp,
+        thread_id: billed_to.thread_id,
+        message_id: billed_to.message_id,
         event_id,
         occurred_at: chrono::Utc::now(),
         operation: Wire::Speech.operation(),
@@ -394,7 +396,7 @@ async fn proxy(
             audio_bytes: Some(total as u64),
             ..event
         };
-        spawn_record(&task_gateway, event, slot.into());
+        spawn_record(&task_gateway, event, slot);
     });
 
     let stream = futures_util::stream::unfold(receiver, |mut rx| async move {

@@ -213,6 +213,9 @@ pub struct MeteredUsage {
     pub owner: String,
     /// The person the use is booked to (for a headers-mode adam-treasury, equal to the stamp's subject).
     pub member: String,
+    /// The budget it is spent on (adam-treasury ADR 0020) and the currency that budget is counted in. `None` for a person's
+    /// own use: adam-treasury then chooses the currency.
+    pub budget: Option<BudgetSpend>,
     /// The meter's name in the price book.
     pub meter: String,
     /// How much was used, in the meter's unit. Positive.
@@ -221,6 +224,77 @@ pub struct MeteredUsage {
     pub dimensions: Vec<(String, String)>,
     /// When the use happened: the price book version in force then rates it.
     pub occurred_at: DateTime<Utc>,
+}
+
+/// The budget a use is spent on. adam-treasury refuses an event that names a budget and no currency, so the two travel
+/// together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetSpend {
+    /// The budget's id.
+    pub budget: String,
+    /// The budget's currency.
+    pub currency: String,
+}
+
+/// The terms of a budget (`setBudget`, adam-treasury ADR 0020): `owner` pays what every member spends on it, up to the caps,
+/// each UTC month. The highest revision wins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetTerms {
+    /// The budget's id.
+    pub budget: String,
+    /// Who pays.
+    pub owner: String,
+    /// The currency of the caps and of the spend.
+    pub currency: String,
+    /// A number that only grows.
+    pub revision: i64,
+    /// The most all members spend in a UTC month together. Zero ends the budget.
+    pub cap_micros: i64,
+    /// The most each member spends in a UTC month, if limited.
+    pub member_cap_micros: Option<i64>,
+    /// Names the proof of the owner's consent. adam-treasury only compares it: the caller has checked the proof.
+    pub reference: String,
+}
+
+/// May `member` spend on a budget now (`getBudgetAllowed`)? The caller names the terms it believes the budget has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetQuestion {
+    /// The budget's id.
+    pub budget: String,
+    /// Who pays.
+    pub owner: String,
+    /// The budget's currency.
+    pub currency: String,
+    /// The budget's revision.
+    pub revision: i64,
+    /// The proof's name, as it was set.
+    pub reference: String,
+    /// The person who would spend.
+    pub member: String,
+}
+
+/// Whose spend is read (`getBudgetUsage`), in one UTC month.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetMonth {
+    /// The budget's id.
+    pub budget: String,
+    /// Who paid. After a hand-over each owner reads what they paid themselves.
+    pub owner: String,
+    /// The currency.
+    pub currency: String,
+    /// The year.
+    pub year: i32,
+    /// The month, 1 to 12.
+    pub month: u32,
+}
+
+/// What one member spent on a budget in a month.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberSpend {
+    /// The member.
+    pub member: String,
+    /// What was debited, positive.
+    pub amount_micros: i64,
 }
 
 /// What adam-treasury answered for one event of a batch: its `eventId` and the word of its answer (`accepted` or
@@ -274,6 +348,26 @@ pub trait Billing: Send + Sync {
         currency: Option<&str>,
         member: &str,
     ) -> Result<Allowed, BillingError>;
+
+    /// Sets a budget's terms, once per revision (`setBudget`). `true` when it already had exactly these. A lower revision, or
+    /// the same one with other terms, is a `Conflict` that names `budget_revision`. The caller has checked the owner's consent.
+    async fn set_budget(&self, who: &Caller, terms: &BudgetTerms) -> Result<bool, BillingError>;
+
+    /// Whether a member may spend on a budget now (`getBudgetAllowed`). The refusals are words: `budget_unset` (set it and ask
+    /// again), `budget_superseded` (a newer revision, or other terms), `budget_cap`, `budget_member_cap`, then the owner's own
+    /// (`unknown_account`, `debt_limit`, `balance`, `member_cap`).
+    async fn budget_allowed(
+        &self,
+        who: &Caller,
+        question: &BudgetQuestion,
+    ) -> Result<Allowed, BillingError>;
+
+    /// What each member spent on a budget in a month, most first (`getBudgetUsage`).
+    async fn budget_usage(
+        &self,
+        who: &Caller,
+        month: &BudgetMonth,
+    ) -> Result<Vec<MemberSpend>, BillingError>;
 
     /// Hands adam-treasury measured usage to rate and charge (`recordRawUsage`), all or nothing, once by each event's id: a
     /// repeat of an event is a replay and charges nothing twice. An unpriced meter or model is refused whole (a

@@ -65,6 +65,9 @@ use bytes::Bytes;
 use http_body_util::BodyExt as _;
 
 use crate::identity::Caller;
+use crate::project::access::ProjectAccess;
+use crate::project::pledge::{Pledge, PledgeError, PledgeVerifier, USE_PLEDGE};
+use crate::project::{self, PROJECT_PLEDGE, ProjectCall, ProjectRefusal};
 
 /// The person's prompt envelope: a `COSE_Sign1` that attaches `p`, base64url.
 pub const PROMPT_SIGNATURE: &str = "prompt-user-signature";
@@ -117,6 +120,12 @@ pub enum SignedRefusal {
     Unavailable,
     /// The key's record is not of kind `agent`.
     NotAnAgent,
+    /// The call names a project it may not count for ([`crate::project`]), or projects are off.
+    ProjectRefused,
+    /// The project has no statement in force.
+    ProjectPledgeRequired,
+    /// The orchestrator did not say who is of the project.
+    ProjectUnavailable,
 }
 
 /// The outcome of the signed path, for the handler: the caller, or why there is none. The handler reads it in place of
@@ -133,6 +142,7 @@ pub struct SignedAgents {
     max_body: u64,
     verify_timeout: Duration,
     any_agent_workloads: Vec<String>,
+    projects: Option<Arc<dyn ProjectAccess>>,
 }
 
 /// What [`SignedAgents::new`] needs beside its verifier.
@@ -172,7 +182,44 @@ impl SignedAgents {
             max_body: settings.max_body,
             verify_timeout: settings.verify_timeout,
             any_agent_workloads: settings.any_agent_workloads,
+            projects: None,
         }
+    }
+
+    /// Take the calls of shared projects, asking `access` who is of one. Without it a call that names a project is refused.
+    #[must_use]
+    pub fn with_projects(mut self, access: Arc<dyn ProjectAccess>) -> Self {
+        self.projects = Some(access);
+        self
+    }
+
+    /// The project a call names, or `None` when it names none. The header there is always a project call: one that cannot be
+    /// read, or that is there twice, is refused and never becomes the sender's own.
+    async fn project(
+        &self,
+        headers: &HeaderMap,
+        thread: &str,
+        sender: &str,
+    ) -> Result<Option<ProjectCall>, SignedRefusal> {
+        if !headers.contains_key(PROJECT_PLEDGE) {
+            return Ok(None);
+        }
+        let Some(access) = &self.projects else {
+            tracing::info!(reason = "off", "a project call was refused");
+            return Err(SignedRefusal::ProjectRefused);
+        };
+        let statement = one(headers, PROJECT_PLEDGE);
+        project::resolve(access.as_ref(), statement, Some(thread), sender)
+            .await
+            .map(Some)
+            .map_err(|refusal| {
+                tracing::info!(reason = ?refusal, "a project call was refused");
+                match refusal {
+                    ProjectRefusal::Refused => SignedRefusal::ProjectRefused,
+                    ProjectRefusal::NoPledge => SignedRefusal::ProjectPledgeRequired,
+                    ProjectRefusal::Unavailable => SignedRefusal::ProjectUnavailable,
+                }
+            })
     }
 
     /// Steps 1 to 3: the prompt headers, cheap before dear.
@@ -279,6 +326,13 @@ impl SignedAgents {
             );
             return (Err(SignedRefusal::PromptInvalid), Bytes::new(), None);
         }
+        let project = match self
+            .project(&parts.headers, &prompt.binding.thread, &account_id)
+            .await
+        {
+            Ok(project) => project,
+            Err(refusal) => return (Err(refusal), Bytes::new(), None),
+        };
         let id = |value: String| crate::identity::usable(&value).then_some(value);
         let caller = Caller {
             // The `sub` of the person's prompt record, which this path verified: the one person id of the call.
@@ -287,11 +341,12 @@ impl SignedAgents {
             azp: Some(identity.device),
             thread_id: id(prompt.binding.thread),
             message_id: id(prompt.binding.msg),
+            project,
         };
         tracing::info!(
             thread_id = caller.thread_id.as_deref().unwrap_or("-"),
             message_id = caller.message_id.as_deref().unwrap_or("-"),
-            "a signed agent call is billed to the person who signed its prompt"
+            "a signed agent call is billed to the person who signed its prompt, or to its project's owner"
         );
         (Ok(caller), bytes, content_type)
     }
@@ -418,6 +473,40 @@ impl SignedAgents {
     }
 }
 
+/// The kinds of key that may sign a pledge: a person's own devices. A `webhook` key signs what arrives from another messenger,
+/// which nobody agreed to payments with.
+const PLEDGE_KINDS: [&str; 4] = ["phone", "phone-direct", "desktop", "web"];
+
+#[async_trait::async_trait]
+impl PledgeVerifier for SignedAgents {
+    async fn signer(&self, pledge: &Pledge) -> Result<String, PledgeError> {
+        let refused = |reason: Reason| {
+            tracing::info!(
+                reason = reason.as_str(),
+                "a project's statement was refused"
+            );
+            match prompt_refused(reason) {
+                SignedRefusal::Unavailable => PledgeError::Unavailable,
+                _ => PledgeError::Refused,
+            }
+        };
+        let msg = cose::parse(&pledge.statement, true).map_err(refused)?;
+        // A statement has no end, but it is not from tomorrow either: its revision is bounded by its own time, and one signed far
+        // ahead would refuse every later statement of the project, the next owner's too.
+        if msg.iat > self.verifier.now().saturating_add(IAT_AHEAD_SECS) {
+            return Err(refused(Reason::Expired));
+        }
+        let record = self
+            .verifier
+            .prompt_record(&msg.kid, &PLEDGE_KINDS)
+            .await
+            .map_err(refused)?;
+        msg.verify(&record.key, USE_PLEDGE, vec![text(&self.prompt_audience)])
+            .map_err(refused)?;
+        Ok(record.sub.clone())
+    }
+}
+
 /// The value of `name` when it is there exactly once and is text.
 fn one<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
@@ -457,6 +546,7 @@ fn is_identity(name: &str) -> bool {
                 | RUN_ID
                 | PROMPT_SIGNATURE
                 | PROMPT_BINDING
+                | PROJECT_PLEDGE
                 | "request-signature"
                 | "stream-header"
         )
@@ -520,6 +610,7 @@ mod tests {
             "x-run-id",
             "prompt-user-signature",
             "prompt-binding",
+            "project-pledge",
             "request-signature",
             "stream-header",
         ] {

@@ -174,6 +174,12 @@ pub(crate) async fn upgrade(
         Ok(caller) => caller,
         Err(error) => return error.into_response(),
     };
+    // The orchestrator is asked once for each request, and a socket stays open for hours: a person who left the project would go
+    // on at its owner's cost. A project call is a request of its own.
+    if caller.project.is_some() {
+        return GatewayError::Signed(crate::signed_agents::SignedRefusal::ProjectRefused)
+            .into_response();
+    }
     let upgrade = match upgrade {
         Ok(upgrade) => upgrade,
         Err(rejection) => return rejection.into_response(),
@@ -714,14 +720,16 @@ impl Session {
     /// The usage event of this session, with the audio and the seconds it reports.
     fn usage_event(&self, audio_ms: u64, billed: u64) -> UsageEvent {
         let duration_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let billed_to = self.caller.clone().billed();
         UsageEvent {
             billing: crate::catalogue::Billing::Priced,
-            account_id: self.caller.account_id.clone(),
+            account_id: billed_to.account_id,
+            project: billed_to.project,
             model: self.entry.id.clone(),
             provider: self.entry.provider.clone(),
-            azp: self.caller.azp.clone(),
-            thread_id: self.caller.thread_id.clone(),
-            message_id: self.caller.message_id.clone(),
+            azp: billed_to.azp,
+            thread_id: billed_to.thread_id,
+            message_id: billed_to.message_id,
             event_id: self.event_id.clone(),
             occurred_at: self.occurred_at,
             operation: Wire::Transcriptions.operation(),

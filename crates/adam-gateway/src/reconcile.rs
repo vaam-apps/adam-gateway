@@ -280,6 +280,8 @@ pub struct UsageRecord {
     pub event_id: String,
     /// The account that paid.
     pub account_id: String,
+    /// The shared project it was spent in, and who spent it there.
+    pub project: Option<crate::usage::ProjectUse>,
     /// The catalogue's model id.
     pub model: String,
     /// Input tokens, cached and written ones included.
@@ -312,6 +314,7 @@ impl UsageRecord {
         Call {
             event_id: &self.event_id,
             account_id: &self.account_id,
+            project: self.project.as_ref(),
             model: &self.model,
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
@@ -335,7 +338,7 @@ impl UsageRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Read {
     /// A usage record.
-    Usage(UsageRecord),
+    Usage(Box<UsageRecord>),
     /// Any other log record of the same stream: not read further.
     Other,
 }
@@ -386,6 +389,27 @@ fn usage_record(record: &Value) -> Option<UsageRecord> {
     let event_id = text(record, "event_id")?.to_owned();
     let account_id = text(record, "account_id")?.to_owned();
     let model = text(record, "model")?.to_owned();
+    // All three or none. A record with some of them is not one the gateway writes: read as a person's own, it would be charged
+    // past the project's limits.
+    let project = match (
+        text(record, "project_id"),
+        text(record, "member_id"),
+        text(record, "currency"),
+    ) {
+        (None, None, None) => None,
+        (Some(project), Some(member), Some(currency)) => Some(crate::usage::ProjectUse {
+            project_id: project.to_owned(),
+            member_id: member.to_owned(),
+            currency: currency.to_owned(),
+        }),
+        _ => {
+            tracing::warn!(
+                event_id,
+                "a usage record names a part of a project: it is not sent again"
+            );
+            return None;
+        }
+    };
     let prompt_tokens = number(record, "prompt_tokens")?;
     let completion_tokens = number(record, "completion_tokens")?;
     let stamped = text(record, OCCURRED_AT_ATTRIBUTE)
@@ -399,6 +423,7 @@ fn usage_record(record: &Value) -> Option<UsageRecord> {
     Some(UsageRecord {
         event_id,
         account_id,
+        project,
         model,
         prompt_tokens,
         completion_tokens,
@@ -441,7 +466,10 @@ pub fn read_records(object: &[u8]) -> Result<Vec<Read>, NotOtlp> {
                     .and_then(Value::as_array)
                     .map_or(&[][..], Vec::as_slice)
                 {
-                    reads.push(usage_record(record).map_or(Read::Other, Read::Usage));
+                    reads.push(
+                        usage_record(record)
+                            .map_or(Read::Other, |usage| Read::Usage(Box::new(usage))),
+                    );
                 }
             }
         }
@@ -790,6 +818,7 @@ mod tests {
             azp: None,
             thread_id: None,
             message_id: None,
+            project: None,
             event_id: "e1".into(),
             occurred_at: at("2026-12-04T10:00:00.123456789Z"),
             operation: "responses",

@@ -8,6 +8,7 @@ fn event(id: &str) -> MeteredUsage {
         event_id: id.to_owned(),
         owner: "u1".to_owned(),
         member: "u1".to_owned(),
+        budget: None,
         meter: "tokens.input".to_owned(),
         quantity: 5,
         dimensions: vec![("model".to_owned(), "m".to_owned())],
