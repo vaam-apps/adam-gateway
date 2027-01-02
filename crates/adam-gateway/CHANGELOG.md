@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.28.1](https://github.com/adam-gateway/adam-gateway/compare/adam-gateway-v6.28.0...adam-gateway-v6.28.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **files:** a chat goes on after an earlier file was removed ([#232](https://github.com/adam-gateway/adam-gateway/issues/232)) ([ca62f66](https://github.com/adam-gateway/adam-gateway/commit/ca62f66255cdd2be494690bdd9c9cfe3af6e2014))
+
+
+### Continuous Integration
+
+* **release:** push the chart to the address of adam-gateway ([#229](https://github.com/adam-gateway/adam-gateway/issues/229)) ([5347a8b](https://github.com/adam-gateway/adam-gateway/commit/5347a8b9a2de539342e6ed3167012d184cff666a))
+
 ## [6.28.0](https://github.com/adam-gateway/adam-gateway/compare/adam-gateway-v6.27.0...adam-gateway-v6.28.0) (2027-01-01)
 
 
