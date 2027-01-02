@@ -122,7 +122,7 @@ zeroize = "1"
 # source like ring's C, so the static musl image is unchanged; on crates.io since 2016, kept by gyscos, 580M downloads.
 # No default features: no legacy formats, no dictionary builder. The lockfile holds zstd-sys at 2.1.2: it has the fix of
 # RUSTSEC-2026-0410 (wasm only), and later ones add BSD-2-Clause, which deny.toml does not allow yet.
-zstd = { version = "0.13.5", default-features = false }
+zstd = { version = "0.14.6", default-features = false }
 
 [profile.dev]
 # Link steps hold the whole ~600-crate graph per test binary; line tables keep backtraces readable
